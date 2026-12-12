@@ -16,7 +16,7 @@
 | `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
 | `tools/target` target harness | ✅ Drives the Steam Frame over ssh (facts, provision-java, sim, launcher, game-run) and `TARGET_LOCAL=1` in the container |
 | First ARM64 device (Steam Frame) | ✅ `nativizer` runs natively, fingerprints the real depot, sim passes headless + windowed (zink/Turnip), ARM measurement works |
-| ARM64 Steamworks JNI | ❌ The one remaining blocker: build `libsteamworks4j.so` for aarch64 (Valve's ARM64 `libsteam_api.so` exists; the JNI wrapper is upstream and unpublished for ARM64) |
+| ARM64 Steamworks JNI | ✅ **Built** (`steamworks4j-build/`, 369/369 exports, SDK 1.64 pair); real Steam init/Workshop validated on the Frame. SteamNetworkingMessages (P2P multiplayer) still stubbed. |
 | `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher + Phase 1.6 measurement done; save bridge/manifest still pending |
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
@@ -56,6 +56,15 @@
   once the ARM64 LWJGL natives are staged (`NATIVIZER_LWJGL_LIBS`,
   `bin/fetch-lwjgl-arm64.sh`) and now fails only on the x86
   `libsteam_api.so`/`libsteamworks4j.so`.
+- **Real ARM64 Steamworks works on the Frame.** `steamworks4j-build/` builds
+  `libsteamworks4j.so` from the pinned submodule + FAIR compat code and pairs it
+  with Valve's SDK 1.64 `linuxarm64` shim (369/369 exports; SDK SHA-256
+  `179bfb24…`). With it installed under
+  `~/.local/share/nativizer/native-overrides/steamworks4j/1.10.2/aarch64`,
+  `nativizer` auto-stages it (`steamworks_lib_kind=override`): `SteamAPI_Init`
+  loads `Steam/linuxarm64/steamclient.so`, the client authenticates, 2 Workshop
+  items and both mods load, and the game runs natively. Only Steam P2P
+  multiplayer (`SteamNetworkingMessages`) is stubbed.
 - **Valve's baseline confirmed as FEX:** an unmodified `steam -applaunch
   1169040` runs `FEX-Emu/fex-compat-tool … Necesse/jre/bin/java -jar
   Necesse.jar`; the guest is `FEX-Emu/usr/bin/FEX` mapping the depot's x86
@@ -129,8 +138,12 @@
 - [x] `steam-stub/` fake Steamworks JNI + `nativizer --steam-stub`; the real
       depot now reaches its menu natively on the Frame (no Steam features).
       Measured 1.14 cores / 2.10 GB RSS / 11.5 W over 182 s.
-- [ ] ARM64 `libsteamworks4j.so` + SDK 1.64 `libsteam_api.so`; then a real
-      native Necesse run on the Frame.
+- [x] ARM64 `libsteamworks4j.so` + SDK 1.64 `libsteam_api.so`
+      (`steamworks4j-build/`, 369/369 exports); on the Frame the game loads
+      `linuxarm64/steamclient.so`, authenticates, loads 2 Workshop items + mods
+      and runs natively (1.18 cores, 2.49 GB RSS over 50 s).
+- [ ] Implement `SteamNetworkingMessages` in `fair-compat.cpp` for Steam P2P
+      multiplayer (the only stubbed FAIR interface).
 - [ ] Steam launch-option wiring for the FEX baseline A/B and gamescope
       `focus=<appid>` FPS attribution on real games.
 
@@ -216,10 +229,16 @@
 
 ## Immediate Next Actions
 
-1. Review/commit this batch: profile generalization (`swapper/src/main.rs`, `launch.rs`, tests), `bin/run-steam-game.sh`, `Justfile`, recon script, docs, `doc/owned` removal and memory bank.
-2. Build the aarch64 `libsteamworks4j.so` per `doc/plans/steamworks4j.md`: upstream ARM64 build script + port the 18 FAIR-only functions + diff against the 369-export list, linked against SDK 1.64 `linuxarm64`. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
-3. On ARM, run Space Haven with the staged LibGDX override; confirm the bundled Steamworks4j absence is graceful or supply an ARM64 pair via `NATIVIZER_STEAMWORKS_LIB`.
-3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` for Necesse (qemu first, then the device).
-4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6; run `just run-n-arm -- --observe --measure ...` for the FEX baseline and the Syx demo once a Java 21 ARM runtime is installed.
+1. Review/commit this batch: `steamworks4j-build/` + submodule, `steam-stub/`,
+   `--steam-stub`, measurement/gamescope work, `tools/target`, docs and memory
+   bank.
+2. Implement `SteamNetworkingMessages` in `steamworks4j-build/fair-compat.cpp`
+   (Steam P2P multiplayer; the only stubbed FAIR interface), then re-diff the
+   369 exports and retest.
+3. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
+   bundled Steamworks JNI initializes on ARM (it can reuse the ARM64 pair).
+4. On ARM, run Space Haven with the staged LibGDX override; confirm the bundled
+   Steamworks4j absence is graceful or supply the ARM64 pair.
+5. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6; run `just run-n-arm -- --observe --measure ...` for the FEX baseline and the Syx demo once a Java 21 ARM runtime is installed.
 5. On-device: verify the battery/temperature/GPU-busy sensors and the A/B report delta; extend measurement with true per-frame timing if needed.
 6. Decide the history remediation for the SteamID in the `doc/owned` capture commit (privacy-rules: rewrite affected refs and force-push) now that the files are out of the worktree.

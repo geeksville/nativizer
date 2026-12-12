@@ -446,11 +446,44 @@ fn find_steam_stub(host_arch: &str) -> Option<PathBuf> {
         .find(|dir| dir.join("libsteamworks4j.so").is_file())
 }
 
-/// Native Steamworks libraries to stage before the JVM starts: an explicit
-/// `NATIVIZER_STEAMWORKS_LIB` pair, or the local no-op stub from
-/// `--steam-stub`. `Err` means the requested stub payload is missing.
+/// An installed ARM64 Steamworks pair for the game's `steamworks4j` version
+/// (`native-overrides/steamworks4j/<version>/<arch>`), built by
+/// `steamworks4j-build/build.sh`. Lets a device work without
+/// `NATIVIZER_STEAMWORKS_LIB` once `bin/install-native-overrides.sh` has run.
+fn find_steamworks4j_pair(host_arch: &str, version: Option<&str>) -> Option<PathBuf> {
+    let version = version?;
+    let mut versions = vec![version.to_string()];
+    if let Some((base, _)) = version.split_once('-') {
+        versions.push(base.to_string());
+    }
+    let mut bases = vec![crate::xdg_path("XDG_DATA_HOME", ".local/share")];
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bases.push(dir.join("../../"));
+        }
+    }
+    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    for base in bases {
+        for version in &versions {
+            let dir = base
+                .join("native-overrides/steamworks4j")
+                .join(version)
+                .join(host_arch);
+            if dir.join("libsteamworks4j.so").is_file() && dir.join("libsteam_api.so").is_file() {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
+/// Native Steamworks libraries to stage before the JVM starts, in order:
+/// `NATIVIZER_STEAMWORKS_LIB`, `--steam-stub`, then an installed ARM64 pair for
+/// the game's `steamworks4j` version. `Err` means the requested stub payload is
+/// missing.
 fn steam_libs_dir(
     host_arch: &str,
+    steamworks4j: Option<&str>,
     opts: &measure::Options,
     report: &mut Report,
 ) -> Result<Option<PathBuf>, &'static str> {
@@ -472,6 +505,11 @@ fn steam_libs_dir(
                 Err("steam-stub-missing")
             }
         };
+    }
+    if let Some(dir) = find_steamworks4j_pair(host_arch, steamworks4j) {
+        report.set("steamworks_lib", dir.display().to_string());
+        report.set("steamworks_lib_kind", "override");
+        return Ok(Some(dir));
     }
     Ok(None)
 }
@@ -1552,15 +1590,21 @@ pub(crate) fn run_command(
                     return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
                 }
             };
-            // Explicit NATIVIZER_STEAMWORKS_LIB pair, or the local no-op stub
-            // requested with --steam-stub.
-            let steam_libs = match steam_libs_dir(host_arch, measure_opts, &mut report) {
-                Ok(dir) => dir,
-                Err(reason) => {
-                    report.set("decision", format!("fallback-{reason}"));
-                    return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
-                }
-            };
+            // Explicit NATIVIZER_STEAMWORKS_LIB pair, the local no-op stub
+            // (--steam-stub), or an installed ARM64 pair matching the game's
+            // steamworks4j version.
+            let steamworks4j = probe
+                .fingerprint
+                .as_ref()
+                .and_then(|fingerprint| fingerprint.steamworks4j.as_deref());
+            let steam_libs =
+                match steam_libs_dir(host_arch, steamworks4j, measure_opts, &mut report) {
+                    Ok(dir) => dir,
+                    Err(reason) => {
+                        report.set("decision", format!("fallback-{reason}"));
+                        return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
+                    }
+                };
             let native_plan = match probe.fingerprint.as_ref() {
                 Some(fingerprint) => {
                     match prepare_native_plan(

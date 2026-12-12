@@ -18,6 +18,10 @@ swapper/native-overrides/lwjgl/
 steam-stub/build/
 swapper/native-overrides/steam-stub/
 
+# Real ARM64 Steamworks pair (steamworks4j-build/build.sh); build inputs live
+# under artifacts/ and are never committed.
+swapper/native-overrides/steamworks4j/
+
 # Locally supplied vendor/game jars (never commit these)
 probes/necesse-sim/libs/*.jar
 

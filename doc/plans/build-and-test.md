@@ -57,6 +57,7 @@ shows the recipes). It wraps the commands used below:
 | `just test` | PII guard, `cargo fmt --check`/`clippy`/`test`, sim `installDist` + a headless run, `shellcheck` |
 | `just build-sim` / `just build-launcher` / `just build-launcher-arm` | the three builds (section 3 and 5) |
 | `just build-steam-stub` | fake Steamworks JNI for `nativizer --steam-stub` (aarch64 + x86_64) |
+| `just build-steamworks4j` | real ARM64 pair (pinned submodule + SDK 1.64; needs network) |
 | `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |
 | `just run-n-swapped [SECS] [JAVA] [game args]` | the same with `NATIVIZER_FORCE_SWAP=1` and an optional `NATIVIZER_JAVA` |
 | `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `TARGET_LOCAL=1`) |
@@ -472,6 +473,13 @@ GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 120
 # same, but with the fake Steamworks JNI (steam-stub/; no Steam features):
 just build-steam-stub
 GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game-stub 1169040 45
+
+# the real ARM64 Steamworks pair (first build needs network for the SDK/jnigen):
+just build-steamworks4j
+just install-native-overrides          # or rsync native-overrides/ to the device
+GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 60
+# expect `steamworks_lib_kind=override`, SteamAPI_Init loading
+# .../Steam/linuxarm64/steamclient.so, Workshop items + mods
 ```
 
 On the Frame the measurement report uses the gamescope stats pipe

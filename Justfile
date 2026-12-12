@@ -48,6 +48,12 @@ install-native-overrides:
 build-steam-stub:
     steam-stub/build.sh
 
+# Real ARM64 Steamworks pair: pinned submodule + Valve SDK 1.64 linuxarm64.
+# Needs network on the first run (SDK mirror + jnigen jars).
+[doc('Build the real ARM64 libsteamworks4j.so (submodule + SDK; needs network)')]
+build-steamworks4j:
+    steamworks4j-build/build.sh
+
 # shellcheck is limited to warnings because the existing scripts carry a few
 # info-level notes.
 [doc('PII guard, fmt/clippy/tests, sim build + headless run, measurement smoke, shellcheck')]
@@ -56,7 +62,7 @@ test: build-sim build-launcher build-steam-stub
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
-    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
     swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \

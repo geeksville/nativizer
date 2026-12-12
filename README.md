@@ -40,10 +40,13 @@ SM8650, Adreno 750). `just target-check` / `target-java` / `target-sim` /
 runs natively, fingerprints the installed depot (`decision=swap`), the reproducer
 passes headless and on-screen (zink/Turnip, OpenAL), and the measurement report
 has real ARM data: gamescope's own FPS, the hottest of 19 CPU thermal sensors,
-GPU clock from devfreq, and SoC power summed from the PMIC rails. The real depot
-now gets as far as `SteamPlatform.initialize` and stops at the x86 Steamworks
-natives — building the ARM64 `libsteamworks4j.so` is the next task
-(`doc/plans/steamframe.md`).
+GPU clock from devfreq, and SoC power summed from the PMIC rails. The ARM64
+Steamworks gap is closed: `steamworks4j-build/` builds a real
+`libsteamworks4j.so` from the pinned upstream submodule plus the functions the
+depot's FAIR build calls, paired with Valve's SDK 1.64 `linuxarm64` shim. On the
+Frame the unmodified game now authenticates through the ARM64 Steam client,
+loads its Workshop mods and runs natively (multiplayer over Steam P2P is not
+implemented yet). See `doc/plans/steamworks4j.md`.
 
 ## Targets
 

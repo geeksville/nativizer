@@ -1,105 +1,98 @@
-# Plan: an ARM64 `libsteamworks4j.so` for Necesse
+# ARM64 `libsteamworks4j.so`: built and validated
 
-Status: **queued** (after the first Steam Frame session; see
-`doc/plans/steamframe.md`). This note captures the approach so it is not lost.
+Status: **implemented** (2026-12-12). The real depot now initialises Steamworks
+natively on the Steam Frame: `SteamAPI_Init()` loads the ARM64
+`steamclient.so`, the client authenticates, Workshop items and mods load, and
+the game runs its menu on the ARM64 JVM with no FEX.
 
-## 1. Why this is needed
+Two libraries are involved, and only one is Valve's:
 
-Steamworks on Linux needs **two** libraries:
-
-| Library | Origin | ARM64 (`linuxarm64`) status |
+| Library | Origin | How we get an ARM64 copy |
 | --- | --- | --- |
-| `libsteam_api.so` | Valve, Steamworks SDK | **Released** since SDK 1.63; 1.64 has exact interface parity with Necesse's x86 copy. On the Frame, Factorio's ARM64 build ships an AArch64 copy. |
-| `libsteamworks4j.so` | `code-disaster/steamworks4j` (MIT), the JNI wrapper | **No published binary.** Upstream merged an ARM64 build script (`build-natives/build-linux-arm64.{sh,lua}`, commit `0161e4a`, 2026-11-01; draft PR #151 closed in its favour) but the repo resources and the Maven 1.10.0 artifact are x86-64 only, and the changelog only mentions the macOS fat dylib. |
+| `libsteam_api.so` | Valve, Steamworks SDK | official `linuxarm64` payload since SDK 1.63; fetched (build input only) |
+| `libsteamworks4j.so` | `code-disaster/steamworks4j` (MIT JNI wrapper) | **we build it** from the pinned upstream + FAIR compatibility code |
 
-The depot (`steamapps/common/Necesse/lib/steamworks4j-1.10.2-FAIR.jar`) is a
-**private Fair Games build**, not upstream: 369 `Java_*` exports vs upstream
-1.10.0's 351, with 18 FAIR-only functions:
+## 1. Pinned dependency
 
-```text
-SteamAppsNative_createCallback
-SteamControllerNative_activateActionSetLayer / deactivateActionSetLayer /
-  deactivateAllActionSetLayers / getActiveActionSetLayers
-SteamNetworkingMessagesNative_acceptSessionWithUser / closeChannelWithUser /
-  closeSessionWithUser / createCallback / receiveMessagesOnChannel /
-  releaseMessage / sendMessageToUser
-SteamNetworkingUtilsNative_createCallback / enableDebugOutputHook
-SteamUserStatsNative_getAchievementAndUnlockTime
-SteamUtilsNative_showGamepadTextInput / getEnteredGamepadTextLength /
-  getEnteredGamepadTextInput
+`vendor/steamworks4j` is a git submodule at upstream tag **1.10.0**
+(commit `84790ac`), the base the depot's private `1.10.2-FAIR` build derives
+from. Upstream master also has an ARM64 build script (`0161e4a`), but we compile
+directly so the exact native source is pinned and reproducible.
+
+The FAIR jar differs from upstream 1.10.0 in two ways (verified with `javap`
+on both jars):
+
+* **18 extra natives** — `SteamNetworkingMessages*`, Steam Input action-set
+  layers, `SteamUserStats.getAchievementAndUnlockTime`, the gamepad text-input
+  trio, `SteamApps.createCallback`, `SteamNetworkingUtils` callback/debug hook.
+  Necesse references the networking and Steam Input classes.
+* **two changed natives** — `SteamUGC.getNumSubscribedItems()` and
+  `getSubscribedItems(long[], int)` have no `includeLocallyDisabled` argument
+  (upstream 1.10.0 added one). The build patches upstream's Java sources before
+  generating C so the JNI signatures match the depot's Java.
+
+## 2. Build pipeline (`steamworks4j-build/build.sh`)
+
+1. `fetch-sdk.sh` downloads the Steamworks SDK **1.64 `linuxarm64`** payload
+   from the public CI mirror (`julianxhokaxhiu/SteamworksSDKCI`); the resulting
+   `libsteam_api.so` SHA-256 is `179bfb24…`, exactly the build ID recorded in
+   `doc/plans/recon/steamworks-sdk-linuxarm64.txt`. Only build inputs are
+   downloaded; Valve's binaries are never committed.
+2. The upstream sources are copied to `artifacts/steamworks4j-build/src` and
+   the SteamUGC signatures are patched.
+3. Upstream generates its interface natives with libgdx **jnigen**
+   (`gdx-jnigen 2.3.1` + `javaparser-core 3.14.14`, fetched from Maven Central).
+4. `steamworks4j-build/fair-compat.cpp` adds the 18 FAIR-only functions:
+   * **implemented**: achievement unlock times, gamepad text input
+     (`ShowGamepadTextInput`, `GetEnteredGamepadTextLength/Input`), Steam Input
+     action-set layers (`ActivateActionSetLayer`, …);
+   * **safe no-ops**: `SteamNetworkingMessages` (multiplayer P2P), the SteamApps
+     callback, the SteamNetworkingUtils debug callback.
+5. Everything is cross-compiled with `aarch64-linux-gnu-g++` against SDK 1.64,
+   linked with `-lsteam_api -Wl,-rpath,'$ORIGIN'`, and the export set is
+   compared with `steam-stub/symbols.txt` (the 369 FAIR `Java_*` names): the
+   build fails unless all 369 are present.
+
+Output: `swapper/native-overrides/steamworks4j/1.10.2/aarch64/`
+(`libsteamworks4j.so` + the SDK's `libsteam_api.so`), git-ignored.
+
+## 3. Staging and discovery
+
+`nativizer` stages the pair exactly like `NATIVIZER_STEAMWORKS_LIB`: into the
+LWJGL extraction directory and the staged native-override directory that is put
+on `org.lwjgl.librarypath`/`java.library.path`. Resolution order in a swap:
+
+1. `NATIVIZER_STEAMWORKS_LIB=<dir>` (explicit),
+2. `--steam-stub` (the fake JNI in `steam-stub/`),
+3. an installed pair matching the fingerprint's `steamworks4j` version:
+   `~/.local/share/nativizer/native-overrides/steamworks4j/<version>/<arch>`
+   (`bin/install-native-overrides.sh` publishes it), or the repo build output.
+
+Facts in `last-run.log`: `steamworks_lib`, `steamworks_lib_kind=explicit|override`,
+`steam_stub`, `steamworks_shadowed`.
+
+## 4. Validation (Steam Frame, 2026-12-12)
+
+```bash
+steamworks4j-build/build.sh        # 369/369 exports, aarch64
+GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 60
 ```
 
-`Necesse.jar` references `SteamNetworkingMessages` (multiplayer), the action-set
-layer calls (Steam Input) and `getAchievementAndUnlockTime`, so a plain upstream
-build would be missing entry points the game can reach.
+* `steamworks_lib_kind=override`, `decision=swap`.
+* `[S_API] SteamAPI_Init(): Loaded '…/Steam/linuxarm64/steamclient.so' OK.`
+* client authenticated, **2 subscribed Workshop items**, both mods loaded, menu
+  reached — all on the ARM64 Temurin JVM (no FEX).
+* measured 1.18 cores, 2.49 GB RSS (50 s); earlier stub runs: 1.14 cores,
+  2.10 GB, 11.5 W.
 
-While the real pair is being built, `steam-stub/` + `nativizer --steam-stub`
-provide a no-op JNI so the game can be run and measured visually. It is a
-development/demo tool, not a Steam implementation, and does not replace this
-plan.
+## 5. Known gaps and caveats
 
-## 2. Build steps
-
-1. **Toolchain**: devcontainer already has `g++-aarch64-linux-gnu`; add
-   `premake5` (upstream scripts use it) or translate the build to a plain
-   `aarch64-linux-gnu-g++ -shared` invocation. Upstream expects the repo layout
-   `steamworks4j/{java-wrapper,jnigen,loader,server}` with `sdk/` beside it.
-2. **SDK**: Valve's Steamworks SDK (partner download) or the public CI mirror
-   used in `doc/plans/steamworks-arm64-recon.md` (`SteamworksSDK-v1.6x_arm64`
-   payload). Need `public/steam/*.h` and `redistributable_bin/linuxarm64/`.
-   Pin **SDK 1.64** (interface versions match the game; 1.63 also exports the
-   14 symbols the JNI imports).
-3. **Build upstream ARM64**:
-   ```bash
-   # inside a checkout of code-disaster/steamworks4j with sdk/ in place
-   ./build-natives/build-linux-arm64.sh     # premake5 + make, aarch64
-   # emits libsteamworks4j-arm64.so
-   ```
-4. **Port the 18 FAIR functions** into the upstream sources (they are thin
-   wrappers over the Steamworks headers):
-   * `SteamNetworkingMessages` — new callback class + 7 functions, follows the
-     existing `SteamNetworkingSockets` pattern;
-   * `SteamController` action-set layers — 4 calls on `SteamInput()` handles;
-   * `SteamUserStats::GetAchievementAndUnlockTime`;
-   * `SteamUtils` gamepad text input trio (`ShowGamepadTextInput`,
-     `GetEnteredGamepadTextLength`, `GetEnteredGamepadTextInput`);
-   * `SteamApps` callback + `SteamNetworkingUtils` callback/debug hook.
-5. **Rename/copy for the loader**: the game's `GameSteamLibraryLoader` asks
-   LWJGL for `steamworks4j` and `steam_api` (unsuffixed). Ship
-   `libsteamworks4j.so` + `libsteam_api.so` (both AArch64) and stage them via
-   `NATIVIZER_STEAMWORKS_LIB` (already copied into both the LWJGL extraction
-   dir and the LibGDX/LWJGL override dirs).
-6. **Verify**:
-   ```bash
-   nm -D --defined-only libsteamworks4j.so | grep -c '^.*Java_'   # >= 369
-   comm -23 <(cut -d' ' -f3 recon.txt | sort) <(nm -D ... | ...)   # empty
-   readelf -d libsteamworks4j.so | grep NEEDED                     # libsteam_api.so
-   ```
-   then on the Frame: `NATIVIZER_STEAMWORKS_LIB=<dir> just target-game 1169040`
-   and confirm `SteamAPI.init=true` instead of the `UnsatisfiedLinkError`
-   fallback.
-
-## 3. Licensing / distribution
-
-`libsteamworks4j.so` is our build of MIT code (safe to ship). Valve's
-`libsteam_api.so` is not open source: the SDK grants redistribution only as
-part of a Steamworks game. Options, in order of preference:
-
-1. build/run against a **user-provided SDK** (`NATIVIZER_STEAMWORKS_LIB` points
-   at it), never committing its binaries;
-2. for local validation only, use the AArch64 `libsteam_api.so` from an
-   installed ARM64 Steam game on the device (Factorio has one) — never
-   redistribute it;
-3. ask Armada OS to ship the SDK pair system-wide (they already ship ARM64
-   Steam), and have nativizer consume it.
-
-## 4. Open questions
-
-* Does upstream master already contain the newer interfaces (the 404 on
-  `SteamNetworkingMessagesNative.java` says no), or is the FAIR build based on
-  a private branch? Porting is the safe route either way.
-* JNI ABI drift: the 18 functions must match FAIR's `*Native` method signatures
-  exactly (the jar's classes are the contract). Extract them with `javap -p`
-  from the FAIR jar before writing C++.
-* Steam Input action-set layers on the Frame talk to Steam's own Input API; a
-  first native boot only needs the symbols to exist, not to work perfectly.
+* **Multiplayer over Steam P2P does not work yet**: `SteamNetworkingMessages`
+  is a no-op in `fair-compat.cpp`. Single-player, achievements, stats and
+  Workshop are real.
+* The SteamApps app-change callback and the networking debug hook are no-ops.
+* The game refuses to start when it finds a recent `hs_err_pid*.log` next to
+  `Necesse.jar` (a modal dialog). Test runs killed by `timeout` can leave one;
+  delete those game-written logs before the next run.
+* A SIGTERM stop can log a harmless `NullPointerException` from the menu tick
+  thread while the game tears down; results are already written.

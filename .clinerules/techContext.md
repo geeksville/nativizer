@@ -19,6 +19,7 @@
 | ARM64 JVM on the target | `target.sh provision-java` → Temurin 17.0.21.1+2 aarch64 | Pinned release + SHA-256 in `provision-java.sh`; lands in `~/.local/share/nativizer/runtimes/`; the Steam Frame has no system JVM. |
 | ARM native payloads | `native-overrides/libgdx/<v>/linux-arm64` (committed) and `native-overrides/lwjgl/<v>/linux-arm64` (`bin/fetch-lwjgl-arm64.sh`, git-ignored) | Staged into `~/.local/share/nativizer/native-overrides/.../<arch>` and injected via `-Djava.library.path`/`-Dorg.lwjgl.librarypath`; `NATIVIZER_LIBGDX_LIBS`/`NATIVIZER_LWJGL_LIBS` override. |
 | Fake Steamworks JNI (dev) | `steam-stub/build.sh` → `swapper/native-overrides/steam-stub/<arch>` (git-ignored) | `nativizer --steam-stub` / `NATIVIZER_STEAM_STUB` stages `libsteamworks4j.so` (369 no-op exports + startup overrides) and an empty `libsteam_api.so`; no achievements/Workshop/multiplayer. |
+| Real Steamworks ARM64 pair | `steamworks4j-build/build.sh` + `vendor/steamworks4j` (pinned submodule @1.10.0) + SDK 1.64 `linuxarm64` (fetched) + libgdx jnigen | Output `swapper/native-overrides/steamworks4j/1.10.2/aarch64` (git-ignored); 369/369 `Java_*` exports; installed via `bin/install-native-overrides.sh` and auto-discovered for a `steamworks4j=1.10.2-FAIR` fingerprint. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
 ## Development Environment (observed 2026-12-12)
