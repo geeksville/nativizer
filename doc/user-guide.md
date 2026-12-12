@@ -1,0 +1,183 @@
+# nativizer user guide
+
+`nativizer` lets a bytecode-based Steam game run on a native runtime instead of
+under x86 emulation. This guide covers installing it, adding it to a Steam game
+and understanding what it logs.
+
+## What it does today
+
+The current build (Phase 1.5) proves the swap mechanism on an **Intel** host and
+is ready to attempt the real ARM64 swap on a handheld. One component is
+substituted: the **JVM**.
+
+| Your CPU | Default behaviour | With `NATIVIZER_FORCE_SWAP=1` |
+| --- | --- | --- |
+| x86_64 (Intel/AMD) | Fingerprints the game, prints what it found, then runs Steam's original command untouched. **Nothing is replaced.** | Replaces Steam's bundled JRE with the JVM from your system (for example Temurin 17). Same architecture, so this proves the mechanism, not the performance win. |
+| aarch64 (ARM64 handheld) | Replaces the game's x86_64 JRE with an ARM64 runtime, then watches for early failures and re-runs the original command if anything is wrong. | Same swap with extra diagnostics and no automatic fallback, for debugging. |
+
+The game's files are never modified. All logs and runtimes live in your own
+directories, so Steam's "verify integrity of game files" stays a no-op and
+removing the launch option fully reverts everything.
+
+## Requirements
+
+- A Steam game that is just bytecode plus native libraries. Today the verified
+  target is **Necesse** (appid `1169040`, build `27112537`).
+- On ARM64: an ARM64 Steam client (Armada OS) and an ARM64 JRE in nativizer's
+  runtime directory (see [ARM64 runtimes](#arm64-runtimes)).
+- The `nativizer` binary somewhere on your `PATH`, e.g.
+  `~/.local/bin/nativizer`. No root, no installation into the game folder.
+
+## Build it
+
+Everything builds inside the repo devcontainer (see `doc/plans/build-and-test.md`).
+
+```bash
+# Intel / native
+(cd swapper && cargo build --release)
+# -> swapper/target/release/nativizer
+
+# ARM64 (cross-build, validated under qemu)
+(cd swapper && cargo build --release --target aarch64-unknown-linux-gnu)
+# -> swapper/target/aarch64-unknown-linux-gnu/release/nativizer
+```
+
+Copy the binary wherever you keep tools:
+
+```bash
+install -Dm755 swapper/target/release/nativizer ~/.local/bin/nativizer
+```
+
+## Use it with Steam
+
+1. Open the game's **Properties → General → Launch Options**.
+2. Enter:
+
+   ```text
+   nativizer %command%
+   ```
+
+   `%command%` is replaced by Steam with the exact command it would have run.
+   nativizer either runs that command unchanged or substitutes the runtime
+   inside it, keeping the working directory, JVM flags, `-jar Necesse.jar` and
+   your own game arguments (including `-datadir`) intact.
+3. Start the game. On Intel, nothing should change; that is the point of the
+   observation mode. On ARM64 the game should start on the ARM64 runtime.
+
+To revert, delete the launch option. Nothing else on disk was changed.
+
+### Trying the swap on an Intel machine
+
+Set the developer flag in the launch options:
+
+```text
+NATIVIZER_FORCE_SWAP=1 nativizer %command%
+```
+
+nativizer then runs the game's own command with the system JVM instead of the
+JRE bundled in the Steam depot. In the logs you will see the original JVM
+(`depot_java=.../jre/bin/java`) and the replacement (`java=/usr/lib/jvm/...`).
+
+## Logs and diagnostics
+
+nativizer writes two files under `~/.local/state/nativizer/`:
+
+| File | Contents |
+| --- | --- |
+| `last-run.log` | Key/value facts for the most recent launch (overwritten each time): host architecture, command, fingerprint, decision, chosen runtime, child exit code. |
+| `last-fallback.log` | One appended line per fallback, with the reason and the original command. |
+
+The same facts are printed to stderr with a `nativizer:` prefix, so they also
+appear in the Steam console log and in `bin/run-necesse.sh` output.
+
+### `decision=` values
+
+| Decision | Meaning |
+| --- | --- |
+| `inspect-only` | Observation mode (x86_64 without the force flag). The original command was executed untouched. |
+| `swap` | A replacement runtime was used and the game was supervised. |
+| `already-native` | The installed game already ships an ARM64 runtime; nothing to swap. |
+| `fallback-<reason>` | The swap was skipped or abandoned and the original command was re-executed. |
+
+Common fallback reasons:
+
+| Reason | What to do |
+| --- | --- |
+| `no-jvm-in-command` | The command is not a Java launch; nativizer cannot substitute anything. |
+| `version-mismatch` | The game build no longer matches the pinned versions (Steam updated the game). Wait for a profile update, or use the original launch command. |
+| `fingerprint-failed` | The game directory could not be read; check that the launch option runs with the game's working directory. |
+| `runtime-missing` / `host-jvm-missing` | No ARM64 runtime (or host JVM) was found. Install one, or set `NATIVIZER_JAVA`. |
+| `runtime-arch-mismatch` | The selected JVM does not match the host CPU. |
+| `failure-marker:<text>` | The game printed a known fatal startup message (for example `Could not load platform`); nativizer stopped it and re-ran the original command. |
+| `early-exit:<code>` | The swapped game exited non-zero within the 10 s watchdog window. |
+| `spawn-error` | The replacement JVM could not be started. |
+
+## Developer environment variables
+
+These are for testing and debugging. Leave them unset in normal use.
+
+| Variable | Effect |
+| --- | --- |
+| `NATIVIZER_FORCE_SWAP=1` | On x86_64 (and as an override on ARM64): attempt a swap even when one would normally not happen. |
+| `NATIVIZER_JAVA=<path>` | Use exactly this `bin/java` as the runtime. The architecture must match the host. |
+| `NATIVIZER_NO_FALLBACK=1` | Do not re-exec the original command when the swap fails; exit instead so the failure is visible. |
+| `NATIVIZER_STEAMWORKS_LIB=<dir>` | Copy the `.so` files from this directory into LWJGL's shared extraction directory before launch (Steamworks JNI shadowing experiment). Best effort: a jar-aware loader may re-extract its own copy. |
+| `NATIVIZER_EXTRACT_DIR=<dir>` | Override the LWJGL extraction directory instead of `/tmp/lwjgl_<user>/<version>/<arch>`. |
+| `NATIVIZER_LWJGL_VERSION=<v>` | Version component of the extraction directory (default `3.4.1+2`). |
+
+### ARM64 runtimes
+
+On an ARM64 host nativizer looks for a runtime in this order:
+
+1. `NATIVIZER_JAVA` if set;
+2. the first `<dir>/bin/java` under `~/.local/share/nativizer/runtimes/` whose
+   `release` file reports `OS_ARCH=aarch64`;
+3. the system `java` (or `JAVA_HOME`) as a fallback.
+
+For the verified ARM64 target the directory should hold a Temurin
+`17.0.21.1+2` aarch64 JRE. If the runtime is missing or reports the wrong
+architecture, nativizer falls back to Steam's original command rather than
+risking the game.
+
+
+## Testing the wrapper without Steam
+
+The reproducer is the fast test bed:
+
+```bash
+# observation mode: prints facts, runs the sim untouched
+nativizer run -- <depot>/jre/bin/java -cp '<sim>/lib/*' nativizer.sim.NecesseSim \
+  --headless --no-audio --no-steam
+
+# forced JVM swap on Intel
+NATIVIZER_FORCE_SWAP=1 nativizer <depot>/jre/bin/java -cp '<sim>/lib/*' \
+  nativizer.sim.NecesseSim --headless --no-audio --no-steam
+
+# fallback and watchdog paths
+NATIVIZER_FORCE_SWAP=1 nativizer <depot>/jre/bin/java -cp '<sim>/lib/*' \
+  nativizer.sim.NecesseSim --headless --no-audio --steam-init-fail=exit
+```
+
+The real depot can be run through the wrapper on Intel too:
+
+```bash
+bin/run-necesse.sh --no-install --timeout 25 \
+  --nativizer swapper/target/release/nativizer
+```
+
+## Privacy
+
+The game's own logs (`~/.config/Necesse/latest-log.txt`) and the console copies
+kept under `~/.local/state/nativizer/necesse-run/` contain your Steam account
+identity. They are runtime artifacts: do not paste them into issues, docs or
+commits. See `.clinerules/privacy-rules.md`.
+
+## What this phase does not do yet
+
+- No performance claim: the Intel swap is the same architecture. ARM64
+  performance (and a FEX-free launch) is measured in Phase 2.
+- No save bridge yet: `-datadir` is passed through untouched.
+- No Armada manifest integration or Steam proxy.
+- ARM64 Steamworks still needs the rebuilt `libsteamworks4j.so` pair (Phase 2);
+  `NATIVIZER_STEAMWORKS_LIB` only exercises the shadowing path.
+

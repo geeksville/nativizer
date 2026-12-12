@@ -15,7 +15,7 @@
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
 | `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
 | `tools/odin` target harness | ✅ Works in local mode (`ODIN_LOCAL=1`); device run pending the Odin 3 |
-| `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟡 Fingerprinter + CLI done and tested; resolver/watchdog/fallback not started |
+| `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher done: `%command%` wrapper, JVM swap, env sanitising, marker/early-exit watchdog + `exec` fallback, Steamworks `.so` shadowing; save bridge/manifest still pending |
 | `steam-proxy/` (fallback only) | ❌ Not started; likely unnecessary on Armada's ARM64 Steam |
 | Manifests (`manifests/`, Armada `native-swap.json`) | ❌ Not started |
 | `mock-depot/` (CI fixture) | ❌ Not started |
@@ -37,7 +37,7 @@
 - The **real game** runs in the devcontainer: `bin/run-necesse.sh` asks the running Steam client to install appid 1169040 if missing, then launches the unmodified depot with its own JRE (`17.0.21.1`), LWJGL 3.4.1+2 and FAIR Steamworks JNI. Validated: GL 4.6 on the Radeon 8060S (Mesa 25.2.8), authenticated client start, 2 Workshop mods loaded, 90 s soak → `verdict=PASS`.
 - A real `SteamAPI.init()` succeeds in the devcontainer (Steam installed on demand with `bin/install-steam.sh`, logged in): `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. A full-stack `--steam` run passes with window/GL/audio/gamepad. This is the behavioural baseline the ARM64 build must reproduce.
 - `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
-- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 7 unit tests, `cargo fmt`/`clippy` clean.
+- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 24 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
 - `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; real ARM64 validation still needs the device.
 
 ## What's Left to Build (roadmap checklist)
@@ -59,6 +59,15 @@
 - [ ] `mock-depot/` with x86_64 JRE for wrapper/fingerprint tests.
 - [ ] Baseline run under FEX-Emu; then native ARM64 run with official ARM64 Steamworks.
 - [ ] Validate on Odin 3 / Retroid Pocket 6: official ARM64 Steamworks init, rendering, `drm_info` direct scanout, gamepad, audio; A/B Freedreno vs. Zink.
+
+### Phase 1.5 — First real `nativizer` (Intel runtime swap) — ✅ DONE 2026-12-12
+- [x] `swapper/src/launch.rs`: wrapper mode (`nativizer %command%`, `run -- <cmd>`), host-arch decision matrix, runtime resolver (`NATIVIZER_JAVA` → `~/.local/share/nativizer/runtimes/*/bin/java` arch-checked → system JVM), `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitising.
+- [x] Watchdog: known failure markers (`Could not load platform`, `UnsatisfiedLinkError`, `SteamAPI.init=false`, `steamfailed`), 10 s early-exit window, `exec` fallback, `NATIVIZER_NO_FALLBACK`, `PR_SET_PDEATHSIG`.
+- [x] Steamworks `.so` shadowing via `NATIVIZER_STEAMWORKS_LIB` into the LWJGL extraction dir (`NATIVIZER_EXTRACT_DIR`/`NATIVIZER_LWJGL_VERSION` overrides).
+- [x] Logs (`last-run.log`, `last-fallback.log`), stderr facts, 24 unit tests, fmt/clippy clean, aarch64 cross-build + qemu fallback check.
+- [x] `bin/run-necesse.sh --nativizer`, `doc/user-guide.md`, README/build-and-test updates.
+- [x] Intel validation: real depot observation `PASS`; forced host-JVM swap `PASS` with Steamworks ok; sim swap `PASS`; crash/marker fallbacks; 0.15 s hang kill; no orphaned child after timeout.
+- [ ] ARM64: rebuild the Steamworks pair, ship the ARM64 runtime through `SIM_PREEXTRACT`/runtime dir, validate on the Odin 3 (Phase 2).
 
 ### Phase 2 — Manual native run of real Necesse (Week 2)
 - [x] Intel baseline for the real game: `bin/run-necesse.sh` installs the depot on demand and launches it in the devcontainer (validated: GL 4.6, Steamworks auth, Workshop mods, 90 s soak).
@@ -123,6 +132,7 @@
 - 2026-12-12 — **Gradle wrapper bumped to 9.7.1** (`d2a453c`) and the Cline extension was added to the devcontainer.
 - 2026-12-12 — **PII purge + history rewrite.** A Steam account ID/SteamID64 and the Steam login name had leaked into docs and memory-bank notes. Redacted them, added `.clinerules/privacy-rules.md` and `tools/check-no-pii.sh`, and rewrote local history (`git filter-branch --tree-filter`) over `refs/heads/main` and the Cline checkpoint refs. Consequence: every commit from `phase 0 recon` onward was renumbered (`089141c` → `d2a453c`, `86f0217` → `1194827`, `061ef5b` → `108d49e`); SHAs before the leak (`ede9bcd`, `04d80f1`, `d8e4ff3`) are unchanged. The branch was force-pushed the same day (`origin/main` `86f0217` → `39bc8ce`) and the old objects pruned locally; the pre-purge rollback bundle is kept (git-ignored) in `artifacts/` and can be deleted.
 - 2026-12-12 — **Roadmap gains Phase 1.5.** `doc/plans/idea.md` now puts the first real `nativizer` implementation between the sim milestone and the on-device launch: the launcher is invoked as `nativizer %command%`; on Intel it is observation-only by default (fingerprint + `exec` the original command) and swaps in a host JVM (and optionally an alternative Steamworks `.so` pair) only under the developer env flag `NATIVIZER_FORCE_SWAP=1`, which proves the swap mechanism — same-arch, so not the ARM64 perf claim — against `necesse-sim` first and the real depot second. `doc/user-guide.md` is a Phase 1.5 deliverable. Flags and behaviour are specified, not yet implemented.
+- 2026-12-12 — **Phase 1.5 implemented and validated on Intel.** `swapper/src/launch.rs` now provides wrapper mode, the host-arch decision matrix (`inspect-only` on x86_64, swap with `NATIVIZER_FORCE_SWAP=1`, ARM64 swap on aarch64), runtime resolution with arch checks, env sanitising, Steamworks `.so` shadowing, failure-marker/early-exit supervision with `exec` fallback, `PR_SET_PDEATHSIG`, and logs under `~/.local/state/nativizer/`. The real depot passed observation and forced-host-JVM runs (`verdict=PASS`, `steam=ok`), the sim passed forced-swap and fault-injection runs, and the aarch64 cross-build falls back cleanly under qemu. `bin/run-necesse.sh --nativizer` and `doc/user-guide.md` landed with it; ARM64 is now purely a Phase 2 payload problem.
 - 2026-12-12 — **Steam is installed on demand, not baked in.** `bin/install-steam.sh` enables i386, installs `steam-installer`, links `steam`, and `bin/` is on `PATH` (`on-shell-start.sh` + `remoteEnv`). Client state is container-local, so a rebuild re-installs and re-logs in.
 - 2026-12-12 — **Steamworks verified in the devcontainer.** With Steam installed on demand (`bin/install-steam.sh`) and logged in, `necesse-sim` passes `--steam-optional` and a full-stack `--steam` run: `initEx=OK`, `init=true`, AppBuildId 27112537, 51 achievements, 2 UGC, plus window/GL/audio/gamepad. This restores the pre-container Intel baseline inside the container.
 

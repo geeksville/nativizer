@@ -211,6 +211,20 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 ### Phase 1.5: First Real `nativizer` — Runtime Swap Proven on an Intel Host (Days 5–10)
 
+> **Status 2026-12-12:** implemented in `swapper/` (`src/launch.rs`): wrapper
+> mode for `nativizer %command%`, the host-architecture decision matrix,
+> host/ARM64 runtime resolution, the developer env flags
+> (`NATIVIZER_FORCE_SWAP`, `NATIVIZER_JAVA`, `NATIVIZER_STEAMWORKS_LIB`,
+> `NATIVIZER_NO_FALLBACK`), `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitising, Steamworks
+> `.so` shadowing into the LWJGL extraction dir, failure-marker/early-exit
+> supervision with `exec` fallback, and `PR_SET_PDEATHSIG` so a killed wrapper
+> does not orphan the game. Validated on Intel: observation pass-through and a
+> forced host-JVM swap both reached a real-depot `PASS` (`steam=ok`), the sim
+> swapped and passed, `--crash-early` and `--steam-init-fail` fell back, the
+> simulated steamfailed hang was killed in ~0.15 s, and the aarch64 cross-build
+> falls back cleanly under qemu. `doc/user-guide.md` is written; ARM64
+> performance and the rebuilt Steamworks pair remain Phase 2.
+
 Phase 1 proves each subsystem in isolation inside the sim; this phase turns the `swapper/` fingerprinter into a **real, if provisional, `nativizer` launcher** and proves the complete swap mechanism end-to-end on the Intel workstation, before ARM64 hardware exists. The ARM64 payload is wired in wherever it can be built; the question this phase answers is "does runtime swapping work at all?", not "how much faster is ARM64?".
 
 **Invocation contract.** `nativizer` is a *wrapper*: the user changes the game's Steam launch options to `nativizer %command%` (Armada may chain it from `armada-game-launch` later). Everything after `nativizer` is exactly the command Steam would otherwise have run — the depot's JRE, its nine JVM flags, `-jar Necesse.jar`, the user's game arguments. `nativizer` either substitutes the runtime component that is swapped, keeping cwd, flags, entry point and arguments identical, or `exec`s the original command verbatim.

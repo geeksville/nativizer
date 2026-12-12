@@ -27,6 +27,7 @@
 #   --dry-run         print the resolved environment and command, then exit
 #   --timeout SECS    stop the game after SECS (0 = wait for it to exit)
 #   --datadir DIR     game `-datadir` (save/config root; must follow the jar)
+#   --nativizer BIN   launch through the nativizer wrapper (`nativizer %command%`)
 #   -h, --help        show this help
 #
 # Environment overrides:
@@ -35,6 +36,7 @@
 #   NECESSE_INSTALL_TIMEOUT=1800   seconds to wait for the depot download
 #   NECESSE_RUN_STATE_DIR=...      where console logs are kept
 #                                  (default ~/.local/state/nativizer/necesse-run)
+#   NATIVIZER_BIN=...              default for --nativizer
 #
 # Exit status: 0 = the game started and stayed up (quit or stopped by
 # --timeout), 1 = install/launch failure, 2 = bad usage.
@@ -51,6 +53,7 @@ VIA_STEAM=0
 DRY_RUN=0
 TIMEOUT=0
 DATADIR=""
+NATIVIZER="${NATIVIZER_BIN:-}"
 GAME_ARGS=()
 
 say() { printf '== %s\n' "$*"; }
@@ -75,12 +78,23 @@ while (($#)); do
       [[ -n "${1:-}" ]] || usage_die "--datadir needs a path"
       DATADIR="$1"
       ;;
+    --nativizer)
+      shift
+      [[ -n "${1:-}" ]] || usage_die "--nativizer needs a path to the launcher"
+      NATIVIZER="$1"
+      ;;
     -h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; exit 0 ;;
     --) shift; GAME_ARGS=("$@"); break ;;
     *) usage_die "unknown argument: $1" ;;
   esac
   shift
 done
+
+# The game runs with cwd = install dir, so a relative launcher path would break.
+if [[ -n "$NATIVIZER" ]]; then
+  NATIVIZER="$(readlink -f "$NATIVIZER" || true)"
+  [[ -n "$NATIVIZER" ]] || die "cannot resolve the nativizer path"
+fi
 
 # --- Steam discovery (same precedence as probes/inspect-necesse.sh) ----------
 
@@ -259,6 +273,9 @@ build_launch() { # -> LAUNCH_ENV[] LAUNCH_RUNNER[] LAUNCH_CMD[]
     LAUNCH_ENV+=("MESA_SHADER_CACHE_DIR=$LIB/steamapps/shadercache/$APPID")
   fi
   if (( VIA_STEAM )); then
+    if [[ -n "$NATIVIZER" ]]; then
+      usage_die "--nativizer cannot be combined with --via-steam"
+    fi
     if [[ -n "$DATADIR" ]]; then
       usage_die "--datadir cannot be used with --via-steam (Steam's own launch config)"
     fi
@@ -275,6 +292,11 @@ build_launch() { # -> LAUNCH_ENV[] LAUNCH_RUNNER[] LAUNCH_CMD[]
   fi
   if [[ ${#GAME_ARGS[@]} -gt 0 ]]; then
     LAUNCH_CMD+=("${GAME_ARGS[@]}")
+  fi
+  # Wrapper mode: nativizer receives exactly the command Steam would have run.
+  if [[ -n "$NATIVIZER" ]]; then
+    [[ -x "$NATIVIZER" ]] || die "nativizer binary is not executable: $NATIVIZER"
+    LAUNCH_CMD=("$NATIVIZER" "${LAUNCH_CMD[@]}")
   fi
   LAUNCH_RUNNER=()
   if (( TIMEOUT > 0 )); then
@@ -293,7 +315,11 @@ print_command() {
 
 launch_direct() { # $1 = console log; returns the game's exit status
   local log="$1" rc
-  say "launching the depot JVM (cwd=$GAME)"
+  if [[ -n "$NATIVIZER" ]]; then
+    say "launching through nativizer (cwd=$GAME)"
+  else
+    say "launching the depot JVM (cwd=$GAME)"
+  fi
   ( cd "$GAME" && exec env "${LAUNCH_ENV[@]}" "${LAUNCH_RUNNER[@]}" "${LAUNCH_CMD[@]}" ) \
     2>&1 | tee -a "$log"
   rc="${PIPESTATUS[0]}"

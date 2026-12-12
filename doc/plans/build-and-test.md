@@ -187,6 +187,40 @@ decision=swap
 is what the wrapper will do (`swap`, `already-native`, or one of the
 `fallback-*` values).
 
+### Run the launcher (`nativizer %command%`)
+
+The wrapper takes the exact command Steam would have run. On x86_64 it observes
+by default; the swap needs `NATIVIZER_FORCE_SWAP=1`. On aarch64 it swaps by
+default and falls back on failure.
+
+```bash
+# observation: print facts, then exec the depot JVM untouched
+swapper/target/release/nativizer \
+  "$HOME/.steam/steam/steamapps/common/Necesse/jre/bin/java" -version
+
+# forced JVM swap on Intel (real game command shape; run from the install dir)
+cd "$HOME/.steam/steam/steamapps/common/Necesse"
+NATIVIZER_FORCE_SWAP=1 /workspaces/nativizer/swapper/target/release/nativizer \
+  ./jre/bin/java -XX:+UseG1GC -Xmx4G -jar Necesse.jar
+
+# the sim through the wrapper (headless, no Steam)
+NATIVIZER_FORCE_SWAP=1 swapper/target/release/nativizer \
+  "$HOME/.steam/steam/steamapps/common/Necesse/jre/bin/java" \
+  -cp 'probes/necesse-sim/build/install/necesse-sim/lib/*' \
+  nativizer.sim.NecesseSim --headless --no-audio --no-steam
+
+# watchdog/marker behaviour: kill on `Could not load platform` instead of hanging
+NATIVIZER_FORCE_SWAP=1 NATIVIZER_NO_FALLBACK=1 swapper/target/release/nativizer \
+  "$HOME/.steam/steam/steamapps/common/Necesse/jre/bin/java" \
+  -cp 'probes/necesse-sim/build/install/necesse-sim/lib/*' \
+  nativizer.sim.NecesseSim --headless --no-audio --steam-init-fail=hang
+```
+
+Facts land on stderr as `nativizer: key=value` and in
+`~/.local/state/nativizer/last-run.log`; fallbacks append to
+`last-fallback.log`. The real Intel depot can be exercised through the wrapper
+with `bin/run-necesse.sh --nativizer swapper/target/release/nativizer`.
+
 ### Cross-compile for ARM64
 
 `swapper/.cargo/config.toml` already points the target at
@@ -275,11 +309,12 @@ ssh odin '~/nativizer/bin/nativizer version && \
           ~/nativizer/bin/nativizer fingerprint'
 ```
 
-The launcher is not wired into Steam yet: it only fingerprints. When the
-watchdog exists, the intended invocation is a Steam launch option
-(`nativizer %command%`) or a chain from
-`/usr/libexec/armada/armada-game-launch`, with logs in
-`~/.local/state/nativizer/`.
+The launcher is not wired into Armada/Steam system configuration yet. The
+supported invocation is the per-game Steam launch option
+(`nativizer %command%`); a chain from
+`/usr/libexec/armada/armada-game-launch` comes with Armada integration. Logs
+live in `~/.local/state/nativizer/`, and on ARM64 the runtime is resolved from
+`~/.local/share/nativizer/runtimes/*/bin/java` (or `NATIVIZER_JAVA`).
 
 ### 6.4 Running inside Game Mode
 

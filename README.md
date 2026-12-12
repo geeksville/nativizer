@@ -43,11 +43,32 @@ bin/                       helper scripts (install-steam.sh, run-necesse.sh)
 probes/inspect-necesse.sh  read-only Phase 0 recon script
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/odin/                deploy/run/collect harness for the ARM64 target
-swapper/                   the launcher itself (Rust; fingerprinter so far)
+swapper/                   the launcher itself (Rust; fingerprinter + Phase 1.5 runtime swap)
 steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
 manifests/                 per-game compatibility profiles
 doc/plans/                 design doc, target spec, recon notes, build & test guide
+doc/user-guide.md          install, Steam launch option, logs, developer flags
 ```
+
+## Trying the launcher
+
+The launcher is `swapper/target/release/nativizer`. The intended use is a Steam
+launch option:
+
+```text
+nativizer %command%
+```
+
+On Intel it fingerprints the game, prints what it found and runs Steam's command
+untouched. To exercise the swap itself on an Intel machine:
+
+```text
+NATIVIZER_FORCE_SWAP=1 nativizer %command%
+```
+
+That replaces the depot's JRE with the system JVM and supervises the game. On
+ARM64 the same binary performs the real swap. Full instructions, log locations,
+fallback reasons and developer variables: `doc/user-guide.md`.
 
 ## Building and testing
 

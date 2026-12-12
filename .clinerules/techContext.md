@@ -56,5 +56,5 @@
 ## Tool Usage Patterns
 
 - Git: single `main` branch, terse lowercase commit subjects (existing: `initial plan`).
-- No CI, linters, or formatters configured yet; no build tooling committed yet. Rust formatting/clippy available for future `swapper/` work.
+- No CI yet; Rust formatting/clippy are used manually in `swapper/` (24 unit tests).
 - Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`.

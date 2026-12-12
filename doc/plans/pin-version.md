@@ -1,0 +1,1 @@
+related idea: (to investigate in a different project) a tool to allow pinning a steam game to a particular version (to supress auto updating from publisher)?

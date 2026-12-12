@@ -7,6 +7,8 @@
 //! Deliberately std-only: the launcher has a <15 ms startup budget and must be
 //! trivially cross-compilable for aarch64.
 
+mod launch;
+
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -72,21 +74,28 @@ fn main() -> ExitCode {
             print_env();
             ExitCode::SUCCESS
         }
-        Some("fingerprint") => match cmd_fingerprint(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("nativizer: {err}");
-                ExitCode::from(1)
-            }
-        },
+        Some("fingerprint") => finish(cmd_fingerprint(&args[1..]).map(|()| ExitCode::SUCCESS)),
+        Some("run") => finish(launch::cmd_run(&args[1..])),
         None | Some("help") | Some("-h") | Some("--help") => {
             usage();
             ExitCode::SUCCESS
         }
-        Some(other) => {
-            eprintln!("nativizer: unknown command: {other}");
+        Some(other) if other.starts_with('-') => {
+            eprintln!("nativizer: unknown option: {other}");
             usage();
             ExitCode::from(2)
+        }
+        // Wrapper mode: the arguments are Steam's `%command%`.
+        Some(_) => finish(launch::run_wrapper(&args)),
+    }
+}
+
+fn finish(result: io::Result<ExitCode>) -> ExitCode {
+    match result {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("nativizer: {err}");
+            ExitCode::from(1)
         }
     }
 }
@@ -102,9 +111,27 @@ fn usage() {
     println!("commands:");
     println!("  fingerprint [--steam-root DIR | --game-dir DIR]");
     println!("                inspect a Necesse install and print pinned facts");
+    println!("  run [--steam-root DIR | --game-dir DIR] -- <command> [args...]");
+    println!("                launch a command through the runtime swapper");
     println!("  env         print resolved XDG paths and build facts");
     println!("  version     print the version");
     println!("  help        this text");
+    println!();
+    println!("wrapper mode (Steam launch option `nativizer %command%`):");
+    println!("  nativizer <command> [args...]");
+    println!("    x86_64 host: fingerprint, print facts, exec the command untouched");
+    println!("    aarch64 host: swap in the ARM64 runtime, fall back on failure");
+    println!();
+    println!("environment:");
+    println!("  NATIVIZER_FORCE_SWAP=1       x86_64 only: swap in a host JVM anyway");
+    println!("  NATIVIZER_JAVA=<path>        pin the runtime's bin/java");
+    println!("  NATIVIZER_STEAMWORKS_LIB=<dir>");
+    println!("                               copy .so files into the LWJGL extraction dir");
+    println!("  NATIVIZER_NO_FALLBACK=1      do not re-exec the original command on failure");
+    println!("  NATIVIZER_EXTRACT_DIR=<dir>  override the LWJGL extraction dir");
+    println!("  NATIVIZER_LWJGL_VERSION=<v>  extraction dir version (default 3.4.1+2)");
+    println!();
+    println!("logs: ~/.local/state/nativizer/last-run.log, last-fallback.log");
     println!();
     println!("fingerprint prints key=value lines; 'match=true' means the install");
     println!("matches the pinned (appid, buildid, lwjgl, steamworks4j) tuple.");
