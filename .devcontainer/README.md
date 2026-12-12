@@ -6,7 +6,7 @@ project off-device:
 | Piece | Why |
 | --- | --- |
 | **Temurin 17 JDK** | `probes/necesse-sim` build/run (matches the game's JVM line) |
-| **Gradle 8.14.3** | committed wrapper in `probes/necesse-sim/`, warmed by `post-create.sh` |
+| **Gradle 9.7.1** | committed wrapper in `probes/necesse-sim/`, warmed by `post-create.sh` |
 | **Rust 1.96** (`cargo`, `clippy`, `rustfmt`, `rust-analyzer`) | the `swapper/` launcher |
 | **`aarch64-unknown-linux-gnu` target + `gcc/g++/binutils-aarch64-linux-gnu`** | cross-builds `swapper/`; `aarch64-linux-gnu-nm -D` diffs JNI exports |
 | **`qemu-user-static`** | runs the aarch64 launcher without the device |
@@ -38,10 +38,10 @@ without the real jar.
 
 `tools/odin/odin.sh check|deploy|run|collect` work unchanged from inside the
 container as long as the host `~/.ssh` is mounted (it is) and the host SSH
-agent is shared via `SSH_AUTH_SOCK`. The `build` step and `ODIN_LOCAL=1` mode
-assume the `ubuntu-dev2` distrobox, which is not present here: build with
-`./probes/necesse-sim/gradlew -p probes/necesse-sim installDist` and then use
-`odin.sh deploy` / `odin.sh run`.
+agent is shared via `SSH_AUTH_SOCK`. `build` and `ODIN_LOCAL=1` now run
+directly in this container instead of shelling out to a distrobox, so
+`ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam`
+exercises the whole loop here without touching the host.
 
 ## Host assumptions
 
@@ -56,5 +56,6 @@ assume the `ubuntu-dev2` distrobox, which is not present here: build with
 
 * The Steam client, `libsteam_api.so`, FEX-Emu, Gamescope, Mesa GPU drivers for
   Adreno: those are validated on the ARM64 device (`doc/plans/build-and-test.md`
-  section 9).
+  section 9). If Intel-side Steam testing becomes useful, ask the human about
+  adding Steam to this image (never install it on the host).
 * The copyrighted game depot / FAIR jar.

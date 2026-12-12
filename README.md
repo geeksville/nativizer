@@ -20,10 +20,12 @@ in frame times and battery drain, not in dialogs.
 
 Early days, but the reproducer is real now. `probes/necesse-sim` is a small
 Java + LWJGL + Steamworks app that mirrors Necesse's runtime stack, builds with
-a pinned Gradle wrapper, and runs on the Intel dev box against the actual game
-libraries (including a real `SteamAPI.init()`). `tools/odin` deploys and runs it
-on an ARM64 target over SSH and collects the logs. `swapper/` has a working
-fingerprinter; the watchdog and fallback are next.
+a pinned Gradle wrapper, and was validated on Intel against the actual game
+libraries (including a real `SteamAPI.init()`). The devcontainer carries the
+toolchain; the Steam client itself is not in it, so Steamworks runs happen on
+the device. `tools/odin` deploys and runs the sim on an ARM64 target over SSH
+and collects the logs. `swapper/` has a working fingerprinter; the watchdog and
+fallback are next.
 
 ## First target
 
@@ -56,14 +58,12 @@ the container and run:
 tools/odin/odin.sh check
 ```
 
-Without a devcontainer, everything Java/Rust-built runs in the `ubuntu-dev2`
-distrobox (the Bazzite host stays pristine):
+Without a devcontainer, nothing works by design — the Bazzite host never gets
+packages, and the old `ubuntu-dev2` distrobox is retired. `ODIN_LOCAL=1` runs
+the target harness in this same container, so the deploy/run/collect loop can
+be exercised without the Odin 3:
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && ./gradlew installDist'
-
-cd swapper && cargo test
 ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam
 ```
 

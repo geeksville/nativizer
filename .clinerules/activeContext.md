@@ -3,18 +3,19 @@
 ## Current Focus (as of 2026-12-12)
 
 **Phase 1 scaffolding is done and validated on Intel.** `probes/necesse-sim`
-(the renamed `necesse-probe`) is a real reproducer: Gradle wrapper 8.14.3,
+(the renamed `necesse-probe`) is a real reproducer: Gradle wrapper 9.7.1,
 pinned LWJGL 3.4.1 (both x64 and arm64 natives), the game's
 `steamworks4j-1.10.2-FAIR` jar, and subsystems for env/classpath precedence,
 GLFW+OpenGL, gamepads, OpenAL, Steamworks and native-extraction (`/proc/self/maps`).
-It passes end-to-end on the dev box, including a **real Steamworks init**
-(SteamID `<redacted:steamid64>`, `AppBuildId=27112537`, 51 achievements, 2 UGC
-items).
+It passes end-to-end in the devcontainer, and a **real Steamworks init** was
+captured on the pre-container Intel setup (SteamID `<redacted:steamid64>`,
+`AppBuildId=27112537`, 51 achievements, 2 UGC items); the image itself has no
+Steam client.
 
 `tools/odin` adds the SSH deploy/run/collect harness for the ARM64 target
 (`check`, `build`, `deploy`, `run`, `deploy-run`, `collect`, `logs`), with
-`ODIN_LOCAL=1` running the whole flow in `ubuntu-dev2` so it can be validated
-without the device. `swapper/` now holds the Rust launcher skeleton: a
+`ODIN_LOCAL=1` running the whole flow inside the devcontainer so it can be
+validated without the device. `swapper/` now holds the Rust launcher skeleton: a
 dependency-free fingerprinter that reports `match=true`, `decision=swap` against
 the installed depot, with a validated `aarch64-unknown-linux-gnu` cross-build
 (325 KB stripped) and a qemu smoke test.
@@ -30,24 +31,26 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 - 2026-12-12: `ede9bcd initial plan` committed `doc/plans/idea.md` (178 lines) by Kevin Hester.
 - 2026-12-12: `04d80f1 add bank` committed the initial memory bank.
-- 2026-12-12: Added `.clinerules/environment-rules.md` — **host package installs are forbidden**; all deb/apt toolchain work (JDK, clang, aarch64 cross-gcc) goes through the `ubuntu-dev2` distrobox until a devcontainer exists. Cross-referenced from `techContext.md`, `activeContext.md`, `progress.md`.
+- 2026-12-12: Added `.clinerules/environment-rules.md` — **host package installs are forbidden**; all deb/apt toolchain work (JDK, clang, aarch64 cross-gcc) goes through a container. *(Historical: initially the `ubuntu-dev2` distrobox; since the devcontainer landed, that is `.devcontainer/` — see the 2026-12-12 deprecation entry below.)*
 - 2026-12-12: **Phase 0 complete.** Wrote/validated `probes/inspect-necesse.sh`; captured the live Steam launch command, env, dependency matrix, native loading and Steam-init failure behaviour; wrote `doc/plans/target-spec-necesse.md`; checked in raw hashes/symbols/ELF metadata under `doc/plans/recon/`. Changes uncommitted.
-- 2026-12-12: Installed OpenJDK 17 JDK (17.0.21.1) **inside `ubuntu-dev2`** for `javac`/`javap`; host untouched. Note: distrobox `/tmp` is private, compile into a home-shared dir.
+- 2026-12-12: Installed OpenJDK 17 JDK (17.0.21.1) for `javac`/`javap` *(historical: done inside the now-retired `ubuntu-dev2` distrobox; the devcontainer image now ships Temurin 17)*.
 - 2026-12-12: Reconciled `doc/plans/idea.md` with Phase 0: corrected versions (Temurin 17.0.21.1+2, LWJGL 3.4.1, steamworks4j 1.10.2-FAIR), removed the offline-start assumption, fixed `-datadir`/native-loader/watchdog details, and added a post-recon feasibility assessment with kill/continue criteria.
 - 2026-12-12: **Steamworks ARM64 recon.** Valve's SDK 1.63 (2025-11-19) added `linuxarm64`/`androidarm64`; SDK 1.64 (2026-03-11) has exact interface parity with Necesse's x86 lib; SDK 1.65 (2026-07-24) adds Steam Frame/Machine/Deck APIs. Armada ships ARM64 Steam + `sdkarm64` symlink. Recorded in `doc/plans/steamworks-arm64-recon.md` (+ raw metadata in `doc/plans/recon/steamworks-sdk-linuxarm64.txt`); updated idea/target spec. This demotes the stub/proxy to fallback; the official SDK 1.64 ARM64 library is the primary v0.1 path.
 - 2026-12-12: **Renamed the project to `nativizer`** (the `armada-native-swap` working name is retired across docs, memory bank and `probes/inspect-necesse.sh`). Added `README.md` and a GPL-3.0 `LICENSE` at the repo root. Armada's own integration path `/etc/armada/native-swap.json` keeps its name.
 - 2026-12-12: **`probes/necesse-sim` landed** (renamed from `necesse-probe`): committed Gradle wrapper 8.14.3, `build.gradle` pinned to LWJGL 3.4.1 (x64 + arm64 natives) and the FAIR jar (auto-detected from the game, `libs/`, `-PnecesseDir` or `NECESSE_DIR`), Java sources under `nativizer.sim` (`NecesseSim`, `Options`, `SimLog`, `Result`, `EnvReport`, `NativeReport`, `RenderTest`, `GamepadTest`, `AudioTest`, `SteamTest`), README + `libs/README.md`, `.gitignore`.
 - 2026-12-12: **Sim validated on Intel**: full run passes (GL 4.6 compat, OpenAL 48 kHz, 10 joysticks visible), classpath resource precedence is reported per jar, and `extraction` confirms all natives come from `/tmp/lwjgl_<user>/3.4.1+2/x64/`. Real Steamworks init verified (`--steam-optional`, SteamID/AppBuildId/51 achievements/2 UGC).
-- 2026-12-12: **`tools/odin` harness added**: `odin.sh` + `remote/facts.sh` + `remote/run-sim.sh`; artifacts under `artifacts/odin/`; `ODIN_LOCAL=1` swaps ssh for `ubuntu-dev2`. Verified locally: `check`, `deploy-run`, `run` and a `--steam-init-fail` hang correctly collected as exit 124.
+- 2026-12-12: **`tools/odin` harness added**: `odin.sh` + `remote/facts.sh` + `remote/run-sim.sh`; artifacts under `artifacts/odin/`; `ODIN_LOCAL=1` swaps ssh for a local run *(originally `ubuntu-dev2`; now the devcontainer — `ODIN_BOX` removed)*. Verified locally: `check`, `deploy-run`, `run` and a `--steam-init-fail` hang correctly collected as exit 124.
 - 2026-12-12: **`swapper/` Rust skeleton**: std-only CLI (`version`, `env`, `fingerprint`) with `.acf`/`vdf`/`jre/release`/zip-central-directory parsers and 7 unit tests; `cargo fmt`/`clippy` clean; `fingerprint` returns `match=true`, `decision=swap` on the installed depot.
-- 2026-12-12: **ARM64 cross-build validated**: `aarch64-unknown-linux-gnu` target + `gcc-aarch64-linux-gnu` + `qemu-user-static` installed in `ubuntu-dev2`; `cargo build --release --target aarch64-unknown-linux-gnu` → 325 KB stripped binary; runs under `qemu-aarch64-static -L /usr/aarch64-linux-gnu` and fingerprints the depot correctly.
+- 2026-12-12: **ARM64 cross-build validated**: `aarch64-unknown-linux-gnu` target + `gcc-aarch64-linux-gnu` + `qemu-user-static` *(originally installed in `ubuntu-dev2`; now part of the devcontainer image)*; `cargo build --release --target aarch64-unknown-linux-gnu` → 325 KB stripped binary; runs under `qemu-aarch64-static -L /usr/aarch64-linux-gnu` and fingerprints the depot correctly.
 - 2026-12-12: **`doc/plans/build-and-test.md`** written: toolchain, sim build/run, Rust cross-build + qemu, SSH setup, odin.sh commands, on-device checklist, troubleshooting, off-device limits.
 - 2026-12-12: **Devcontainer rewritten** from the cloned template (`.devcontainer/`): Temurin 17.0.21.1+2, Rust 1.96 (clippy/rustfmt/rust-analyzer + `aarch64-unknown-linux-gnu`), `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static`, `rsync`/`ssh`/`jq`/`shellcheck`, and X11/GL/ALSA/Pulse/Wayland client libs; removed astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/Python and the `just` feature. Image built with podman and validated in-container: `cargo test` (7/7), cross-build + qemu run, `./gradlew installDist` against the real FAIR jar, and `necesse-sim` headless + window/GL/OpenAL (llvmpipe, 48 kHz) runs. Found that the documented "upstream steamworks4j 1.10.0" fallback in `build.gradle` does **not** compile (`SteamApps(null)`, no-arg `getNumSubscribedItems()` are FAIR-only).
 - 2026-12-12: `devcontainer up` validated the config/features/mounts; `devcontainer-lock.json` trimmed to git + github-cli.
+- 2026-12-12: Gradle wrapper bumped to **9.7.1** (`089141c`, along with the Cline extension in the devcontainer). The wrapper is self-contained; the 8.14.3 mentions elsewhere are historical.
+- 2026-12-12: **The devcontainer is now the dev environment; distrobox is deprecated.** `environment-rules.md` was rewritten around `.devcontainer/` (Temurin 17, Gradle 9.7.1 wrapper, Rust 1.96 + aarch64 target, cross binutils, qemu, ssh/rsync/jq, GL/X11/audio libs; `REMOTE_CONTAINERS=true` marks a container shell), with an explicit "Distrobox is deprecated" section and a note to *ask the human* if Intel-side Steam should be added to the image. `tools/odin/odin.sh` no longer shells out to `distrobox`: `build` and `ODIN_LOCAL=1` run directly in the current container (`ODIN_BOX` removed), and `remote/{facts,run-sim}.sh`, the READMEs, `doc/plans/build-and-test.md`, `swapper/.cargo/config.toml`, `probes/SteamInitProbe.java` and the memory bank were updated to match. The image still has no Steam client/depot, so the Intel Steamworks baseline cannot be re-run here.
 
 ## Next Steps (ordered)
 
-1. Review and commit this batch: `probes/necesse-sim/`, `tools/odin/`, `swapper/`, `doc/plans/build-and-test.md`, the README updates and these memory-bank changes.
+1. Review and commit this batch: the devcontainer/distrobox-deprecation changes, `probes/necesse-sim/`, `tools/odin/`, `swapper/`, `doc/plans/build-and-test.md`, the README updates and these memory-bank changes.
 2. Build the aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and link it against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**; diff exported `Java_*` symbols against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`.
 3. Ship the pair through `SIM_PREEXTRACT` (or a shadow jar) and re-run the sim with `--steam` — first under qemu, then on the Odin 3 when it arrives.
 4. Add the watchdog/fallback to `swapper/` and drive it from `tools/odin/odin.sh` using the sim's `--crash-early`, `--bad-jni` and `--steam-init-fail` flags.
@@ -57,14 +60,15 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 | Topic | Status / notes |
 | --- | --- |
-| Implementation language: Rust vs. Go | **Leaning Rust** — proposal allows either; host already has Rust 1.96 with `cargo`/`clippy`/`rustfmt`, Go is not installed. Not formally decided. |
+| Implementation language: Rust vs. Go | **Leaning Rust** — proposal allows either; the devcontainer already has Rust 1.96 with `cargo`/`clippy`/`rustfmt`, Go is not installed. Not formally decided. |
 | Product/binary naming | **Resolved: `nativizer`.** The `armada-native-swap` working name is retired; XDG paths are `~/.config/nativizer/`, `~/.local/share/nativizer/runtimes/`, `~/.local/state/nativizer/`. Armada's own system registry stays `/etc/armada/native-swap.json`. |
-| Probe build tooling | **Resolved.** Committed Gradle wrapper **8.14.3** (`probes/necesse-sim/gradlew`); JDK 17 (17.0.21.1) in `ubuntu-dev2`; output to `build/install/necesse-sim/`. `./gradlew printSteamworksJar` reports which FAIR jar was resolved. |
+| Dev environment | **Resolved: the repo devcontainer.** `.devcontainer/` is the only dev environment; the `ubuntu-dev2` distrobox is retired (see `environment-rules.md`). `REMOTE_CONTAINERS=true` + `/workspaces/nativizer` identify a container shell. |
+| Probe build tooling | **Resolved.** Committed Gradle wrapper **9.7.1** (`probes/necesse-sim/gradlew`); Temurin 17 in the devcontainer; output to `build/install/necesse-sim/`. `./gradlew printSteamworksJar` reports which FAIR jar was resolved. |
 | Pinned target versions | **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`), **steamworks4j 1.10.2-FAIR**, **Steamworks SDK 1.64 ARM64 `libsteam_api.so`**. Captured in `doc/plans/target-spec-necesse.md`; do not substitute "latest". |
 | Steamworks ARM64 availability | **Solved for ARM64 Steam clients.** SDK 1.63+ ships `linuxarm64`; SDK 1.64 (SHA `179bfb24…`, BuildID `08cecd5b…`) has exact interface parity with the game's x86 lib and exports all 14 JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`). |
 | Steamworks failure mode | **No offline start / no `--nosteam`.** `SteamAPI.init()` false → `NoticeJFrame`, `Could not load platform`, NPE on dispose, process hangs. On ARM64 Steam use the official SDK 1.64 lib and verify init; keep the stub/proxy only for x86-only Steam fallback. |
 | GLFW/window backend | Depot `libglfw.so` is X11-only (live maps show libX11/libGLX, no libwayland). Plan XWayland for v0.1; Wayland-native build only if Game Mode scanout requires it. |
-| ARM64 cross-compilation strategy | **Resolved.** `rustup target add aarch64-unknown-linux-gnu` + `gcc-aarch64-linux-gnu` in `ubuntu-dev2`; linker pinned in `swapper/.cargo/config.toml`; smoke test via `qemu-aarch64-static -L /usr/aarch64-linux-gnu`; real validation on-device. `cross`/zig not needed. |
+| ARM64 cross-compilation strategy | **Resolved.** `aarch64-unknown-linux-gnu` target + `aarch64-linux-gnu-gcc` from the devcontainer image; linker pinned in `swapper/.cargo/config.toml`; smoke test via `qemu-aarch64-static -L /usr/aarch64-linux-gnu`; real validation on-device. `cross`/zig not needed. |
 | Rust linking model (glibc vs. musl static) | Proposal wants a "single static ARM64 binary"; musl avoids glibc version coupling on Armada OS. Unvalidated. |
 | Steamworks scope for v0.1 | **Official ARM64 SDK first** on Armada/Steam Frame-style clients; rebuild the FAIR JNI and ship it with SDK 1.64 `libsteam_api.so`. Stub/proxy is fallback for x86-only Steam and fault injection, not the primary v0.1 goal. Startup still must not NPE (no offline mode). |
 | Manifest schema | Must align with `/etc/armada/game-tweaks.json`; schema not yet drafted. |
@@ -76,7 +80,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - **Reproducer-first**: every risky subsystem (JNI, scanout, input, audio, saves, watchdog) must be proven in `necesse-sim` before touching real Necesse.
 - **Non-destructive by construction**: no writes into `steamapps/common/*`; runtime artifacts go to `~/.local/share/nativizer/runtimes/`, state/logs to `~/.local/state/nativizer/`, user config to `~/.config/nativizer/`.
 - **Fallback is a feature**, not an error path — it must be deterministic, fast, and logged.
-- **Never install packages on the host** (Bazzite 45/rpm-ostree; no rpm/deb installs). Any deb/apt need (JDK, clang, aarch64 cross toolchain) goes through `distrobox enter ubuntu-dev2 -- ...`; full rule in `environment-rules.md`. A devcontainer will take over later.
+- **Never install packages on the host** (Bazzite 45/rpm-ostree; no rpm/deb installs). Work in the devcontainer: add what you need to `.devcontainer/Dockerfile` and rebuild. `distrobox` (`ubuntu-dev2`) is retired; full rule in `environment-rules.md`. If Intel-side Steam would help, ask the human about adding it to the image.
 - **Version pinning everywhere** (JDK, LWJGL, steamworks4j) — no "latest" resolution.
 - Single `main` branch; commit messages are short lowercase summaries (e.g. `initial plan`).
 
@@ -94,7 +98,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - **There is no Steam-less/offline mode.** A failed `SteamAPI.init()` shows a dialog, NPEs during dispose, and the process hangs — so the wrapper's watchdog must detect failure without waiting for exit.
 - `-datadir <path>` is a *game* argument: single dash, after `-jar Necesse.jar`. `--datadir` is silently mis-parsed and a pre-`-jar` `-datadir` breaks the JVM launch.
 - The depot's GLFW is X11-only; Wayland scanning is a later experiment. The depot also carries an old `hs_err_pid6777.log` (Mesa/gallium SIGSEGV after 14 min), a reminder to soak-test graphics.
-- Distrobox gotcha: `ubuntu-dev2` has a **private `/tmp`**; share build outputs via `$HOME` (e.g. `~/.cache/...`), not `/tmp`.
+- Devcontainer gotchas: `/tmp` is a tmpfs, so LWJGL's `/tmp/lwjgl_<user>/` extraction is fresh every launch; the FAIR jar is not in the image (git-ignored), so a build without `libs/steamworks4j-1.10.2-FAIR.jar` or `-PnecesseDir=` falls back to upstream 1.10.0 and fails to compile; `REMOTE_CONTAINERS=true` tells scripts they are inside the container.
 - `org.lwjgl.system.Platform.mapLibraryNameBundled("lwjgl")` returns a bare `lwjgl` on this LWJGL; use `System.mapLibraryName("lwjgl")` → `liblwjgl.so` when reconstructing natives-jar resource paths.
 - LWJGL's shared extraction dir is `${java.io.tmpdir}/lwjgl_<user>/<org.lwjgl.Version.getVersion()>/<arch>` (`3.4.1+2`, `x64`/`arm64`); steamworks4j's own natives land in the same directory. `/proc/self/maps` is the reliable way to prove where each `.so` actually came from — the sim reports it as the `extraction` subsystem.
 - The sim confirms on Intel that resource precedence is plain classpath order: `getResources(path)` returns the shadowing jar first, so ARM64 jars ahead of the depot jars will win.

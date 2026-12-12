@@ -40,10 +40,11 @@ if [[ -f "$HOME/.gitconfig" ]]; then
 fi
 
 # --- Warm the pinned Gradle wrapper -------------------------------------------
-# Gradle 8.14.3 is not preinstalled; the wrapper fetches it once into
-# ~/.gradle. Doing it here keeps the first `installDist` fast. A network miss
-# should not fail container creation, so only warn.
-echo "-- warming the Gradle 8.14.3 wrapper"
+# Gradle is not preinstalled; the wrapper fetches the version in
+# gradle-wrapper.properties once into ~/.gradle. Doing it here keeps the first
+# `installDist` fast. A network miss should not fail container creation, so only
+# warn.
+echo "-- warming the Gradle wrapper"
 (cd "$REPO/probes/necesse-sim" && ./gradlew --version >/dev/null) \
     || echo "   warning: could not warm the Gradle wrapper (run ./gradlew manually later)"
 
@@ -56,7 +57,7 @@ cargo --version
 echo "   rust targets: $(rustup target list --installed | tr '\n' ' ')"
 aarch64-linux-gnu-gcc --version | head -n1
 qemu-aarch64-static --version | head -n1
-echo "   gradle wrapper: probes/necesse-sim/gradlew (8.14.3)"
+echo "   gradle wrapper: probes/necesse-sim/gradlew (9.7.1)"
 
 # The game's steamworks4j jar is not redistributable; remind the developer if
 # the build cannot use the real one. The upstream 1.10.0 fallback in

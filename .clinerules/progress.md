@@ -7,7 +7,7 @@
 | Design proposal | ✅ Written (`doc/plans/idea.md`, `ede9bcd`); revised post-recon with verified pins + feasibility assessment |
 | Memory bank | ✅ Committed (`04d80f1 add bank`); `environment-rules.md` added, edits uncommitted |
 | Repo root docs | ✅ `README.md` + GPL-3.0 `LICENSE` |
-| Devcontainer (`.devcontainer/`) | ✅ JDK 17 + Rust + aarch64 cross + qemu + harness tools; image and config validated in-container |
+| Devcontainer (`.devcontainer/`) | ✅ The dev environment (JDK 17, Rust + aarch64 cross, qemu, harness tools); distrobox retired |
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ✅ Written, validated against the local install |
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
@@ -24,13 +24,13 @@
 
 - A concrete, de-risked plan exists that mirrors Necesse's stack in a testable reproducer and sequences work Phase 0 → 5.
 - Documentation/continuity structure in place (`doc/plans/` + committed `.clinerules/` memory bank).
-- Environment rule established: `ubuntu-dev2` distrobox is the only place for deb/apt installs and Linux dev toolchains; the Bazzite host stays pristine (no rpm/deb installs).
+- Environment rule established: the **devcontainer** (`.devcontainer/`) is the only place for toolchains; the Bazzite host stays pristine (no rpm/deb installs) and the former `ubuntu-dev2` distrobox is retired.
 - A **devcontainer** (`.devcontainer/`) now carries the pinned toolchain — Temurin 17.0.21.1+2, Rust 1.96 with clippy/rustfmt/rust-analyzer and the aarch64 target, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static`, ssh/rsync/jq, and X11/GL/ALSA/Pulse runtime libs. The image and its config were validated by building it and running `cargo test`/cross-build/qemu, `./gradlew installDist` against the real FAIR jar, and `necesse-sim` headless + window/GL/audio runs in-container.
-- Host toolchain supports immediate Rust work and containerized ARM64 cross-builds; `qemu-aarch64` is available for cheap smoke tests.
+- The devcontainer supports immediate Rust work and ARM64 cross-builds; `qemu-aarch64-static` is available for cheap smoke tests.
 - Phase 0 facts are pinned: Linux depot 1169045 / build 27112537, game 1.4.0, Temurin 17.0.21.1+2, LWJGL 3.4.1+2 (core/glfw/opengl/openal/stb), `steamworks4j-1.10.2-FAIR` (369 JNI symbols), exact JVM flags, launch/env contract, native extraction path, and the Steam-init failure path.
-- JDK 17 (17.0.21.1) is installed inside `ubuntu-dev2` (`javac`/`javap`); host remains untouched.
+- JDK 17 is installed in the devcontainer (`javac`/`javap`); the host remains untouched.
 - Steamworks ARM64 is verified as official: SDK 1.63+ ships `linuxarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib and exports every `libsteam_api` symbol the JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`).
-- `probes/necesse-sim` builds with the committed Gradle 8.14.3 wrapper and runs on the Intel box: GLFW/OpenGL 4.6, OpenAL, gamepad enumeration, classpath-precedence report, and `/proc/self/maps` extraction proof.
+- `probes/necesse-sim` builds with the committed Gradle **9.7.1** wrapper and runs in the container: GLFW/OpenGL 4.6, OpenAL, gamepad enumeration, classpath-precedence report, and `/proc/self/maps` extraction proof.
 - A real `SteamAPI.init()` succeeds in the sim on Intel (`--steam-optional`): SteamID `<redacted:steamid64>`, `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. This is the behavioural baseline the ARM64 build must reproduce.
 - `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
 - `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 7 unit tests, `cargo fmt`/`clippy` clean.
@@ -45,8 +45,8 @@
 - [ ] Re-confirm official ARM64 Steamworks init, depot selection, FEX/Gamescope specifics on Odin 3 / Retroid Pocket 6.
 
 ### Phase 1 — Build & validate `necesse-sim` (Days 3–7)
-- [x] JDK 17 installed **in the `ubuntu-dev2` distrobox** (17.0.21.1, `javac`/`javap`).
-- [x] Committed Gradle **wrapper 8.14.3**; scaffolded `probes/necesse-sim/` pinned to the Target Spec (LWJGL 3.4.1 x64+arm64, FAIR jar auto-detection).
+- [x] JDK 17 in the devcontainer (Temurin 17, `javac`/`javap`).
+- [x] Committed Gradle **wrapper 9.7.1** (bumped from 8.14.3); scaffolded `probes/necesse-sim/` pinned to the Target Spec (LWJGL 3.4.1 x64+arm64, FAIR jar auto-detection).
 - [x] Devcontainer (`.devcontainer/`) with JDK 17, Rust 1.96 + aarch64 target, cross binutils, qemu and the odin harness tools; built and exercised in-container.
 - [x] `NecesseSim`: LWJGL load path, GLFW GL render + `GL_RENDERER`/`GL_VERSION`, gamepad polling, OpenAL tone, `SteamAPI.loadLibraries(loader)` / `restartAppIfNecessary(1169040)` / `initEx()` / `init()` + SteamUser/SteamApps/SteamUserStats/SteamUGC readout, `/proc/self/maps` extraction report.
 - [x] Fault flags `--crash-early`, `--bad-jni`, `--steam-init-fail[=hang|exit]`, `--slow-start`.
@@ -91,7 +91,7 @@
 | Mesa/gallium instability (depot contains `hs_err_pid6777.log`: SIGSEGV in `libgallium-25.2.4.so` after 14 min) | Random crashes mid-game | Long soak tests, Freedreno/Zink A/B, driver pinning on Armada OS. |
 | FEX software TSO overhead | Perf claims hard to quantify | Benchmark CPU-heavy late-game scenario, not just menus. |
 | Version drift after game updates | Silent breakage | Strict match on `(appid, buildid, lwjgl version, steamworks4j version, steamworks SDK/libsteam_api version)` → automatic fallback; fingerprint must stay <20 ms. |
-| Host is x86_64 without an ARM64 JNI toolchain | Cannot build/test natively | JDK now in `ubuntu-dev2`; add `aarch64-linux-gnu-gcc`/clang, containerized builds + `qemu-aarch64` smoke tests + on-device validation. |
+| Host is x86_64 without an ARM64 JNI toolchain | Cannot build/test natively | Devcontainer ships the JDK, `aarch64-linux-gnu-gcc` and clang-capable `build-essential`; containerized builds + `qemu-aarch64` smoke tests + on-device validation. |
 | Probe requires copyrighted game assets | CI cannot use real depot | `mock-depot/` fixture with x86_64 JRE. |
 | `build.gradle`'s upstream `steamworks4j 1.10.0` fallback is not API-compatible with the sim | The documented "compile check" path actually fails to compile without the FAIR jar (`SteamApps(null)`, no-arg `getNumSubscribedItems()` are FAIR-only) | Supply `probes/necesse-sim/libs/steamworks4j-1.10.2-FAIR.jar` or build with `-PnecesseDir=`; the devcontainer README/post-create say so. Fix or remove the fallback next time `build.gradle` is touched. |
 
@@ -101,7 +101,7 @@
 - 2026-12-12 — Old "Section 7 recon" promoted to **Phase 0** so reconnaissance drives all downstream version pinning.
 - 2026-12-12 — Roadmap renumbered Phase 0–5 with the Steamworks IPC proxy split into v0.1 stub then v0.2 proxy.
 - 2026-12-12 — Memory bank established; implementation language choice (Rust vs. Go) left open.
-- 2026-12-12 — **Host installs forbidden** (Bazzite rpm-ostree). All deb/apt needs (JDK 17, clang, `aarch64-linux-gnu-gcc`) run inside the `ubuntu-dev2` distrobox via `distrobox enter ubuntu-dev2 -- ...`; a devcontainer supersedes this later (`environment-rules.md`).
+- 2026-12-12 — **Host installs forbidden** (Bazzite rpm-ostree). *(Historical: deb/apt needs initially ran in the `ubuntu-dev2` distrobox; the devcontainer superseded it on the same day — see the last entry.)*
 - 2026-12-12 — `.clinerules/` committed as `04d80f1 add bank`.
 - 2026-12-12 — **Phase 0 completed.** Verified AppID 1169040, Linux depot 1169045, build 27112537; actual stack is Temurin 17.0.21.1+2 + LWJGL **3.4.1+2** + custom **steamworks4j 1.10.2-FAIR** (superseding the proposal's 3.3.x / stock steamworks4j assumption).
 - 2026-12-12 — **Steamworks is mandatory at startup** (no `--nosteam`/offline); v0.1 plan changed from "offline/LAN stub" to "stub that makes init succeed and survives startup API calls".
@@ -113,11 +113,13 @@
 - 2026-12-12 — **Steamworks subsystem is opt-in in the sim** (`--steam`, `--steam-optional`), because headless CI runs cannot depend on a logged-in Steam client; `--steam-init-fail` remains for watchdog tests.
 - 2026-12-12 — **Target testing gets its own harness** (`tools/odin`), not ad-hoc ssh commands: artifacts are always collected, and `ODIN_LOCAL=1` makes the flow testable without the device.
 - 2026-12-12 — **Rust is confirmed as the launcher language in practice** (`swapper/` crate, std-only, `cargo fmt`/`clippy`/`test` clean), with the ARM64 cross-build path proven.
-- 2026-12-12 — **Day-to-day builds move to a devcontainer.** The cloned `.devcontainer/` was rewritten for this project: Temurin 17, Rust 1.96 + aarch64 toolchain, qemu, ssh/rsync/jq, GL/X11/audio libs; the template's Python/astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/`just` stack was removed. `ubuntu-dev2` stays the fallback and the rule against host package installs is unchanged.
+- 2026-12-12 — **Day-to-day builds move to a devcontainer.** The cloned `.devcontainer/` was rewritten for this project: Temurin 17, Rust 1.96 + aarch64 toolchain, qemu, ssh/rsync/jq, GL/X11/audio libs; the template's Python/astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/`just` stack was removed. The rule against host package installs is unchanged.
+- 2026-12-12 — **Distrobox is deprecated; the devcontainer is the dev environment.** `environment-rules.md` now points everything at `.devcontainer/` (no `ubuntu-dev2`, no `ODIN_BOX`), `tools/odin/odin.sh` runs `build` and `ODIN_LOCAL=1` directly in the current container, and the READMEs/`doc/plans/build-and-test.md` dropped their `distrobox enter` prefixes. Intel-side Steam is still absent from the image; if it becomes useful, ask the human about adding it there rather than on the host.
+- 2026-12-12 — **Gradle wrapper bumped to 9.7.1** (`089141c`) and the Cline extension was added to the devcontainer.
 
 ## Immediate Next Actions
 
-1. Review/commit this batch: `.devcontainer/`, `probes/necesse-sim/`, `tools/odin/`, `swapper/`, `doc/plans/build-and-test.md`, README updates, memory-bank updates.
+1. Review/commit this batch: the devcontainer/distrobox-deprecation changes, `.devcontainer/`, `probes/necesse-sim/`, `tools/odin/`, `swapper/`, `doc/plans/build-and-test.md`, README updates, memory-bank updates.
 2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports against the recon symbol list.
 3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` (qemu first, then the device).
 4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6.

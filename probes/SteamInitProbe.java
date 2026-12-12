@@ -4,11 +4,10 @@
 // It mimics Necesse's GameSteamLibraryLoader and reports what SteamAPI.init()
 // does in the current environment. Does not launch the game or write saves.
 //
-// Build (JDK lives inside the ubuntu-dev2 distrobox; use a home-shared output
-// dir because the distrobox /tmp is private):
+// Build (inside the devcontainer, which ships JDK 17):
 //   G=~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Necesse
 //   mkdir -p ~/.cache/nj-steamprobe
-//   distrobox enter ubuntu-dev2 -- javac \
+//   javac \
 //     -cp "$G/lib/steamworks4j-1.10.2-FAIR.jar:$G/lib/lwjgl-3.4.1.jar" \
 //     -d ~/.cache/nj-steamprobe probes/SteamInitProbe.java
 //

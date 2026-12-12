@@ -32,8 +32,7 @@ decision=swap
 ## Cross-compiling
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd swapper && cargo build --release --target aarch64-unknown-linux-gnu'
+cd swapper && cargo build --release --target aarch64-unknown-linux-gnu
 ```
 
 Full instructions (toolchain setup, qemu smoke test, deploying to the Odin 3):

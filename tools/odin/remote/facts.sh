@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # facts.sh -- environment report from a test target.
 #
-# Runs on the device (streamed over ssh by odin.sh) or inside the local
-# distrobox. Read-only: never modifies the Steam install.
+# Runs on the device (streamed over ssh by odin.sh) or inside the devcontainer
+# (ODIN_LOCAL=1). Read-only: never modifies the Steam install.
 set -uo pipefail
 
 say() { printf '%-24s %s\n' "$1" "$2"; }

@@ -13,27 +13,25 @@
 | Input | Steam Input / **InputPlumber** virtual controllers, read through GLFW | |
 | Emulation (fallback + v0.2 proxy) | **FEX-Emu**, Proton/Wine for Windows depots | Fallback target: original `%command%`. |
 | JNI shim build | C/C++ toolchain targeting `aarch64` linux | `libsteamworks4j.so` compiled against the pinned `steamworks4j` headers/version and linked to Valve's SDK 1.64 ARM64 `libsteam_api.so`. |
-| Probe build | Java + **Gradle wrapper 8.14.3**, packaged under `probes/necesse-sim/` | Uses the game's `steamworks4j-1.10.2-FAIR.jar` (auto-detected) and LWJGL 3.4.1 for both arches. |
-| Target harness | Bash: `tools/odin/odin.sh` + streamed remote scripts | Deploys/runs/collects over ssh; `ODIN_LOCAL=1` runs the same flow in `ubuntu-dev2`. |
+| Probe build | Java + **Gradle wrapper 9.7.1**, packaged under `probes/necesse-sim/` | Uses the game's `steamworks4j-1.10.2-FAIR.jar` (auto-detected) and LWJGL 3.4.1 for both arches. |
+| Target harness | Bash: `tools/odin/odin.sh` + streamed remote scripts | Deploys/runs/collects over ssh; `ODIN_LOCAL=1` runs the same flow in the devcontainer. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
 ## Development Environment (observed 2026-12-12)
 
-- **Host:** Bazzite 45 (`ID=bazzite`, Kinoite/Fedora-based), `x86_64`, kernel `7.3.6-ogc4.1.fc45.x86_64`. **Not** the ARM64 target and **not** Armada OS — on-device testing is mandatory for graphics/Steamworks/input validation.
-- **Rust:** `rustc`/`cargo` **1.96.0**, rustup with `x86_64-unknown-linux-gnu` **and `aarch64-unknown-linux-gnu`** installed; `cargo-clippy`, `rustfmt`, `rust-analyzer`, `cargo-miri` present. `swapper/.cargo/config.toml` pins the ARM64 linker.
-- **C/C++:** `gcc` 16.2.1 (host only). No clang on the host; `gcc-aarch64-linux-gnu` 13.3.0 is installed in `ubuntu-dev2`.
-- **Java ecosystem:** no host JDK/Gradle, but **OpenJDK 17.0.21.1 (`javac`/`javap`) is installed in `ubuntu-dev2`**. The Gradle **wrapper (8.14.3) is committed** in `probes/necesse-sim/`. Distrobox `/tmp` is private; compile into `$HOME`.
-- **Go:** not installed.
-- **Containers/emulation:** `podman` 6.2.1, `docker` 29.10.1, `distrobox` 1.8.2.5, host `qemu-aarch64` 11.1.3, container `qemu-aarch64-static` (user-mode; can run ARM64 test binaries, not GPU/Steam paths).
-- **`ubuntu-dev2` distrobox (Ubuntu 24.04, running):** the fallback when the devcontainer cannot be used; the sanctioned place for ad-hoc deb/apt installs. Invoke as `distrobox enter ubuntu-dev2 -- bash -lc '...'`; cwd and home are shared; passwordless sudo inside. Verified 2026-12-12: gcc 13.3.0, rustc/cargo 1.96, python 3.12.3, **OpenJDK 17.0.21.1**, **gcc-aarch64-linux-gnu 13.3.0**, **qemu-user-static**, rust target `aarch64-unknown-linux-gnu`. Still missing: clang, Go, Gradle on PATH (use the wrapper). Other distroboxes (`fedora-dev`, `nix-devshell`) are exited and unsanctioned. **Host rpm/deb installs are forbidden — see `environment-rules.md`.**
-- **Devcontainer (`.devcontainer/`, added 2026-12-12):** based on `mcr.microsoft.com/devcontainers/base:noble`, rewritten from a cloned template. Installs **Temurin 17.0.21.1+2** (`JAVA_HOME` set), **Rust 1.96.0** with `clippy`/`rustfmt`/`rust-analyzer` and the `aarch64-unknown-linux-gnu` target, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static`, `gdb-multiarch`, `rsync`/`openssh-client`/`jq`/`shellcheck`, and X11/GL/ALSA/Pulse/Wayland client runtime libs so `necesse-sim` can open a window and play a tone. Features: git + GitHub CLI. Host mounts: X11 socket, `/run/user/1000`, dbus, `~/.gitconfig` (copied, not modified), `~/.ssh`; uid 1000 with `--userns=keep-id` (Podman; drop that line for Docker). VS Code extensions: Java (redhat.java, Gradle, java-debug), rust-analyzer, cpptools, TOML, shellcheck, mermaid. Validated by building the image and running `cargo test`/cross-build/qemu, `./gradlew installDist`, and `necesse-sim --headless` and window/GL/audio runs inside it.
-- **Other:** Python 3.15.2, git repo on `main` with a single commit.
+- **The devcontainer is the dev environment.** `.devcontainer/` (image built from `mcr.microsoft.com/devcontainers/base:noble`) is where every build, test and `tools/odin` run happens. A shell inside it reports `REMOTE_CONTAINERS=true` and the repo is mounted at `/workspaces/nativizer`.
+- **Container toolchain:** Temurin **17** (`javac`/`javap`), Gradle **9.7.1** through the committed wrapper, Rust **1.96.0** with `clippy`/`rustfmt`/`rust-analyzer` and the `aarch64-unknown-linux-gnu` target, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static` plus the `/usr/aarch64-linux-gnu` sysroot, `gdb-multiarch`, `rsync`/`openssh-client`/`jq`/`shellcheck`, and X11/GL/ALSA/Pulse/Wayland client libs so `necesse-sim` can open a window and play a tone.
+- **Host:** Bazzite 45 (rpm-ostree, x86_64), kernel `7.3.6-ogc4.1.fc45.x86_64`. It only runs the container runtime (podman) and VS Code; **no packages are ever installed on it**. It is neither the ARM64 target nor Armada OS, so on-device validation remains mandatory for graphics/Steamworks/input.
+- **Distrobox is retired.** `ubuntu-dev2` (and `fedora-dev`, `nix-devshell`) is no longer used; tools run directly inside the devcontainer. Notes and docs that still mention distrobox are historical, and `tools/odin/odin.sh` no longer has an `ODIN_BOX`.
+- **Not in the image:** Steam client / game depot / `libsteam_api.so`, FEX-Emu, Gamescope, Adreno drivers. The `steamworks4j-1.10.2-FAIR.jar` is copyrighted and git-ignored; copy it into `probes/necesse-sim/libs/` or bind-mount a Steam library and build with `-PnecesseDir=`. If Intel-side Steam becomes useful, ask the human about adding Steam to the devcontainer (never the host).
+- **`/tmp` is a tmpfs** in the container: LWJGL's `/tmp/lwjgl_<user>/...` extraction is re-created on every launch (fine) and disappears on rebuild/restart.
+- **Other:** git repo on `main`, terse lowercase commit subjects.
 
 ### Implications
 
-- ARM64 builds use `rustup target add aarch64-unknown-linux-gnu` + `gcc-aarch64-linux-gnu` in `ubuntu-dev2` **or the devcontainer**; the linker is pinned in `swapper/.cargo/config.toml`. `qemu-aarch64-static` runs ARM64 smoke tests; FEX-vs-native benchmarks, Gamescope scanout and Steamworks init still require the device.
-- JDK 17 and the Gradle wrapper are in place; `probes/necesse-sim` builds with `./gradlew installDist` in the devcontainer (or `ubuntu-dev2`).
-- JNI shim cross-compilation should happen in a controlled aarch64 container, not via ad-hoc host flags.
+- Everything runs in the container: `./probes/necesse-sim/gradlew -p probes/necesse-sim installDist`, `(cd swapper && cargo test)`, `tools/odin/odin.sh check`, and `ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- ...` (local mode runs in this same container instead of a distrobox).
+- ARM64 builds use the container's `aarch64-unknown-linux-gnu` target and `aarch64-linux-gnu-gcc` (pinned in `swapper/.cargo/config.toml`); `qemu-aarch64-static` runs ARM64 smoke tests. FEX-vs-native benchmarks, Gamescope scanout and Steamworks init still require the device.
+- JNI shim cross-compilation happens in the container against the pinned headers/SDK, not with ad-hoc host flags.
 
 ## Technical Constraints
 

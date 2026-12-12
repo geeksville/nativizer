@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # run-sim.sh -- run necesse-sim on the target.
 #
-# Invoked by odin.sh (streamed over ssh, or in the distrobox for ODIN_LOCAL=1).
+# Invoked by odin.sh (streamed over ssh, or run directly in the devcontainer
+# for ODIN_LOCAL=1).
 # Does the target-specific part: pick the JVM, sanitize the environment,
 # optionally pre-populate the LWJGL extraction dir with ARM64 natives, run the
 # sim under a timeout, and leave the logs in <dist>/last-run/.

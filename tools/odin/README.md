@@ -25,7 +25,7 @@ ODIN_HOST=odin tools/odin/odin.sh logs
 
 | Command | Does |
 | --- | --- |
-| `build` | `./gradlew installDist` inside `ubuntu-dev2` |
+| `build` | `./gradlew installDist` in this container |
 | `check` / `facts` | connectivity + environment report (Java, Steam, depot, DRM, Gamescope) |
 | `deploy` | rsync `build/install/necesse-sim` to `$ODIN_WORKDIR/necesse-sim` |
 | `run [-- args]` | run the sim on the target with a timeout, stream output, collect artifacts |
@@ -66,8 +66,7 @@ Every command writes `artifacts/odin/<UTC timestamp>-<command>/`:
 | `ODIN_WORKDIR` | `~/nativizer` | remote work dir |
 | `ODIN_TIMEOUT` | `120` | seconds before the sim is killed |
 | `ODIN_ARTIFACTS` | `<repo>/artifacts/odin` | local artifact root |
-| `ODIN_LOCAL` | `0` | `1` = run the "remote" side in `ubuntu-dev2` (no ssh) |
-| `ODIN_BOX` | `ubuntu-dev2` | distrobox for `build` and local mode |
+| `ODIN_LOCAL` | `0` | `1` = run the "remote" side in this container (no ssh) |
 | `SIM_JAVA` | `java` | JVM on the target |
 | `SIM_RUNTIME` | `system` | `depot` = the game's bundled `jre/bin/java` |
 | `SIM_DEPOT` | auto-detected | Necesse install dir on the target |
@@ -79,8 +78,8 @@ Every command writes `artifacts/odin/<UTC timestamp>-<command>/`:
 
 ## Testing the harness without the device
 
-`ODIN_LOCAL=1` swaps ssh for `distrobox enter ubuntu-dev2`, so the whole
-deploy/run/collect flow can be exercised on the Intel box:
+`ODIN_LOCAL=1` swaps ssh for the current container, so the whole deploy/run/collect
+flow can be exercised before the Odin 3 arrives:
 
 ```bash
 ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam --no-audio

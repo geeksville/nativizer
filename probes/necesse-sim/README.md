@@ -29,8 +29,8 @@ Taken from `doc/plans/target-spec-necesse.md`; do not substitute "latest".
 * **steamworks4j 1.10.2-FAIR** — not on Maven Central. Resolved from, in order:
   1. `probes/necesse-sim/libs/steamworks4j-1.10.2-FAIR.jar`
   2. `-PnecesseDir=<install>` / `$NECESSE_DIR` / a default Steam path
-* **JDK 17** for the build (the repo rule is: no host packages; use
-  `distrobox enter ubuntu-dev2 -- ...`).
+* **JDK 17** for the build — the devcontainer ships Temurin 17; never install
+  packages on the host.
 
 If the FAIR jar is missing the build falls back to upstream
 `steamworks4j:1.10.0` from Maven Central. That artifact does not implement the
@@ -41,9 +41,8 @@ FAIR API the sim uses (`SteamApps(Pointer)`, no-arg
 ## Build
 
 ```bash
-# from the repo root; JDK 17 lives in the container, not on the host
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && ./gradlew --console=plain installDist'
+# from the repo root; JDK 17 lives in the devcontainer, not on the host
+cd probes/necesse-sim && ./gradlew --console=plain installDist
 ```
 
 Output: `probes/necesse-sim/build/install/necesse-sim/{bin,lib}`.
@@ -54,26 +53,31 @@ Output: `probes/necesse-sim/build/install/necesse-sim/{bin,lib}`.
 ## Run on the Intel dev box
 
 ```bash
+cd probes/necesse-sim
+
 # facts only, no window, no audio
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && java -cp "build/install/necesse-sim/lib/*" \
-     nativizer.sim.NecesseSim --headless --no-steam --no-audio'
+java -cp "build/install/necesse-sim/lib/*" \
+  nativizer.sim.NecesseSim --headless --no-steam --no-audio
 
-# full stack (window + gamepads + OpenAL); needs DISPLAY/wayland on the host
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && java -cp "build/install/necesse-sim/lib/*" \
-     nativizer.sim.NecesseSim --seconds 2 --gamepad-seconds 0.5'
-
-# Steamworks against the real (flatpak) Steam client
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && SteamAppId=1169040 SteamGameId=1169040 \
-     java -cp "build/install/necesse-sim/lib/*" \
-     nativizer.sim.NecesseSim --headless --no-audio --steam-optional'
+# full stack (window + gamepads + OpenAL); needs DISPLAY/wayland from the host
+java -cp "build/install/necesse-sim/lib/*" \
+  nativizer.sim.NecesseSim --seconds 2 --gamepad-seconds 0.5
 ```
 
-The last one is the baseline: on the development workstation it reports
-`SteamAPI.init=true`, SteamID `<redacted:steamid64>`, `AppBuildId=27112537`,
-51 achievements and 2 subscribed Workshop items.
+The Steamworks run needs a logged-in Steam client, which the devcontainer does
+not have. On a Steam-capable machine (ask the human about adding Steam to the
+devcontainer if you need it on Intel):
+
+```bash
+cd probes/necesse-sim
+SteamAppId=1169040 SteamGameId=1169040 java \
+  -cp "build/install/necesse-sim/lib/*" \
+  nativizer.sim.NecesseSim --headless --no-audio --steam-optional
+```
+
+That baseline was captured on the Intel workstation before the devcontainer
+existed: `SteamAPI.init=true`, SteamID `<redacted:steamid64>`,
+`AppBuildId=27112537`, 51 achievements and 2 subscribed Workshop items.
 
 ## Flags
 

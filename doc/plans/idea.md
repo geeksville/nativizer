@@ -113,7 +113,7 @@ nativizer/
 │   ├── inspect-necesse.sh          # Phase 0 recon script (validated)
 │   ├── SteamInitProbe.java         # minimal SteamAPI.init() probe against the game's jars
 │   └── necesse-sim/                # Phase 1 Java + LWJGL + Steamworks reproducer
-│       ├── gradlew + gradle/wrapper/  # committed Gradle 8.14.3 wrapper
+│       ├── gradlew + gradle/wrapper/  # committed Gradle 9.7.1 wrapper
 │       ├── build.gradle            # Pinned to exact JDK, LWJGL, steamworks4j versions from Phase 0
 │       ├── src/main/java/nativizer/sim/  # NecesseSim + env/classpath/render/audio/gamepad/steam
 │       └── mock-depot/             # (planned) mimics Necesse's x86_64 layout for wrapper tests
@@ -190,16 +190,17 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 ### Phase 1: Build & Validate `necesse-sim` (Days 3–7)
 
 > **Status 2026-12-12:** the app and build system landed as
-> `probes/necesse-sim` (Gradle wrapper 8.14.3, pinned LWJGL 3.4.1 +
-> steamworks4j 1.10.2-FAIR) and runs on the Intel dev box, including a real
-> Steamworks init against the installed Steam client. `tools/odin` adds the
-> SSH deploy/run/collect harness for the ARM64 target, and `swapper/` has a
+> `probes/necesse-sim` (Gradle wrapper 9.7.1, pinned LWJGL 3.4.1 +
+> steamworks4j 1.10.2-FAIR) and was validated on the Intel dev box, including a
+> real Steamworks init against the installed Steam client (captured before the
+> devcontainer landed; the image itself has no Steam client). `tools/odin` adds
+> the SSH deploy/run/collect harness for the ARM64 target, and `swapper/` has a
 > working Rust fingerprinter (`match=true`, `decision=swap` on the installed
 > depot) with a validated `aarch64-unknown-linux-gnu` cross-build. Remaining:
 > the aarch64 `libsteamworks4j.so`, `mock-depot/`, and everything on-device.
 > Build/run instructions: `doc/plans/build-and-test.md`.
 
-* JDK 17 (**17.0.21.1**) is already installed inside the `ubuntu-dev2` distrobox; add a committed Gradle wrapper (apt Gradle is too old) and scaffold `probes/necesse-sim/` pinned to **Temurin 17.0.21.1+2**, **LWJGL 3.4.1**, **steamworks4j 1.10.2-FAIR**.
+* JDK 17 is provided by the devcontainer (Temurin 17, the 17.0.21.1 line); the committed Gradle wrapper (**9.7.1**) and `probes/necesse-sim/` are pinned to **Temurin 17.0.21.1+2**, **LWJGL 3.4.1**, **steamworks4j 1.10.2-FAIR**.
 * Build the first aarch64 `libsteamworks4j.so` from 1.10.2 source and link it against **Valve's SDK 1.64 ARM64 `libsteam_api.so`** (all 14 required imports are present); diff the JNI exports against the checked-in 369-symbol list.
 * Make the probe mimic *Necesse*'s real entry path (`StartSteamClient`, `GameSteamLibraryLoader`, classpath order, JVM flags, cwd) and prove classpath shadowing or pre-populated `/tmp/lwjgl_<user>/3.4.1+2/arm64/` extraction before touching the real jar.
 * Package `mock-depot/` with an x86_64 JRE so the probe runs first under FEX-Emu (baseline) and then natively under ARM64 Temurin + LWJGL + the official ARM64 Steamworks library.

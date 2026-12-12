@@ -48,7 +48,7 @@ nativizer/                        # repo root
 │   ├── inspect-necesse.sh        # Phase 0 recon script vs. real Steam install
 │   ├── SteamInitProbe.java       # minimal SteamAPI.init() probe against the game's jars
 │   └── necesse-sim/              # Phase 1 reproducer (Java + LWJGL + Steamworks)
-│       ├── gradlew + gradle/wrapper/     # committed Gradle 8.14.3 wrapper
+│       ├── gradlew + gradle/wrapper/     # committed Gradle 9.7.1 wrapper
 │       ├── build.gradle          # pinned LWJGL 3.4.1 / FAIR jar auto-detection
 │       ├── src/main/java/nativizer/sim/  # NecesseSim + subsystems
 │       └── libs/                 # local FAIR jar drop dir (git-ignored)

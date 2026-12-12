@@ -191,8 +191,9 @@ BUILD_INFO           OS: Linux Version: 6.8.0-1070-azure
 `java.security.jgss`, `jdk.crypto.ec`, `jdk.charsets`, `jdk.jfr`.
 
 Note: the image is *JRE-shaped* — it has no `javap`/`jdk.jdeps` tool even though
-the `release` MODULES field lists many modules. Bytecode inspection during
-recon was done with a distrobox JDK 17 (`javap`).
+the `release` MODULES field lists many modules. Bytecode inspection during recon
+was done with a separate JDK 17 (`javap`); the devcontainer now provides Temurin
+17 for this.
 
 JVM flags actually used by the game are listed in §1.2 (G1GC, 512 MB initial /
 4 GB max heap, 32 MB G1 regions, 50 ms pause target).
@@ -584,13 +585,13 @@ for p in $(pgrep -f 'Necesse\.jar'); do
 done
 ```
 
-Micro-probe for `SteamAPI.init()` (compile with a JDK in `ubuntu-dev2`; note
-that the distrobox `/tmp` is private, so use a home-shared output dir):
+Micro-probe for `SteamAPI.init()` (compile in the devcontainer; the class files
+go to a home-shared dir so the game's JVM can read them):
 
 ```bash
 G=~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Necesse
 mkdir -p ~/.cache/nj-steamprobe
-distrobox enter ubuntu-dev2 -- javac \
+javac \
   -cp "$G/lib/steamworks4j-1.10.2-FAIR.jar:$G/lib/lwjgl-3.4.1.jar" \
   -d ~/.cache/nj-steamprobe probes/SteamInitProbe.java
 

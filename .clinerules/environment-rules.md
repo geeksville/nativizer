@@ -1,61 +1,76 @@
 # Environment Rules (IMPORTANT — read before running any command)
 
-## Golden rule
+## Golden rule: work in the devcontainer
 
-This project is developed inside a **devcontainer** (`.devcontainer/`), which
-carries the JDK, Rust, aarch64 cross toolchain, qemu and the SSH harness tools.
-Cline still sometimes runs on the developer's main machine, which is
-**Bazzite 45 / rpm-ostree (Fedora-based)** and effectively read-only for
-package management:
+The development environment is the repo **devcontainer** (`.devcontainer/`).
+A shell inside it shows `REMOTE_CONTAINERS=true` and the repo mounted at
+`/workspaces/nativizer`. It carries everything the project needs:
 
-- **Cline MUST NOT install rpms or debs on the host** (`dnf`, `rpm -i`, `apt`, `dpkg`, `pip --system`, etc. are forbidden outside containers).
-- Do not ask the user to install host packages either — use the devcontainer, or the distrobox below.
-- If a task cannot run in the devcontainer (e.g. the container runtime is down), use the `ubuntu-dev2` distrobox.
+| Tool | Version / purpose |
+| --- | --- |
+| Temurin JDK | **17** (`javac`, `javap`) for `probes/necesse-sim` |
+| Gradle | **9.7.1** via the committed wrapper `probes/necesse-sim/gradlew` |
+| Rust | **1.96.0** + `clippy`, `rustfmt`, `rust-analyzer`, target `aarch64-unknown-linux-gnu` |
+| aarch64 cross toolchain | `aarch64-linux-gnu-gcc` / `g++` / binutils (`nm -D` for JNI export diffs) |
+| qemu | `qemu-aarch64-static` plus the `/usr/aarch64-linux-gnu` sysroot |
+| harness | `ssh`, `rsync`, `jq`, `shellcheck`, `ripgrep`, `file`, `gdb-multiarch` |
+| GUI/audio | X11/GL/ALSA/Pulse/Wayland **client** libs, so `necesse-sim` can open a window and play a tone |
 
-## Use the `ubuntu-dev2` distrobox when the devcontainer is unavailable
-
-`ubuntu-dev2` is a running distrobox (`quay.io/toolbx/ubuntu-toolbox:24.04`, Ubuntu 24.04). It shares the home directory, preserves the current working directory, and has passwordless sudo for installs **inside the container only**.
+Run builds and tests directly in the container — **do not prefix commands with
+`distrobox enter ...` any more**:
 
 ```bash
-# invoke a command non-interactively
-distrobox enter ubuntu-dev2 -- pwd
-
-# run a shell payload (preferred for multi-step work: one entry, one startup cost)
-distrobox enter ubuntu-dev2 -- bash -lc 'command1; command2'
-
-# install debs inside the container — never on the host
-distrobox enter ubuntu-dev2 -- sudo apt-get update
-distrobox enter ubuntu-dev2 -- sudo apt-get install -y openjdk-17-jdk-headless
+./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
+(cd swapper && cargo fmt --check && cargo clippy --all-targets && cargo test)
+tools/odin/odin.sh check                 # ODIN_LOCAL=1 runs it right here
 ```
 
-Examples of what belongs inside `ubuntu-dev2`:
+Container-local installs: prefer editing `.devcontainer/Dockerfile` and
+rebuilding. A throw-away `sudo apt-get install` inside the running container is
+acceptable while experimenting, but anything a build or test depends on must be
+baked into the Dockerfile (and mirrored in `doc/plans/build-and-test.md`).
 
-- **JDK 17 / `javac` / Java builds** (`openjdk-17-jdk-headless` = 17.0.19 on 24.04) — needed for `probes/necesse-sim`.
-- **Clang / aarch64 cross toolchains** (`gcc-aarch64-linux-gnu`, `clang`) for `libsteamworks4j.so` / JNI shim cross-compilation.
-- Any other `apt`-only dependency of the build or test tooling.
+## Distrobox is deprecated
 
-## Verified state of `ubuntu-dev2` (2026-12-12)
+`ubuntu-dev2` — and every other distrobox (`fedora-dev`, `nix-devshell`) — is
+**retired** for this project. Do not run `distrobox enter ubuntu-dev2 -- ...`,
+do not add distrobox steps to scripts or docs, and do not reintroduce
+`ODIN_BOX`-style helpers. Older notes that mention it are historical; the
+commands themselves work unchanged inside the devcontainer (just drop the
+prefix).
 
-| Tool | Status |
-| --- | --- |
-| `apt-get` + `sudo -n` | ✅ works non-interactively |
-| `gcc` | ✅ 13.3.0 |
-| `rustc` / `cargo` | ✅ 1.96.0 (shared `~/.cargo`, same as host) |
-| `python3` | ✅ 3.12.3 |
-| `java` / `javac` | ✅ OpenJDK **17.0.21.1** (`openjdk-17-jdk-headless`) |
-| Gradle | ❌ on PATH — use the committed **wrapper 8.14.3** in `probes/necesse-sim/` |
-| `gcc-aarch64-linux-gnu` | ✅ 13.3.0 (ARM64 cross-linker) |
-| `rustup target` | ✅ `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (shared `~/.rustup`) |
-| `qemu-user-static` | ✅ `qemu-aarch64-static` for ARM64 smoke tests |
-| `clang`, `go` | ❌ not installed — install via apt if needed |
+## The host is off-limits for package installs
 
-Other distroboxes exist but are **not** the sanctioned dev environment: `fedora-dev` (exited), `nix-devshell` (exited).
+The developer's main machine is **Bazzite 45 / rpm-ostree (Fedora-based)** and
+effectively read-only for package management:
 
-## What this means in practice
+- **Cline MUST NOT install rpms or debs on the host** (`dnf`, `rpm -i`, `apt`, `dpkg`, `pip --system`, etc.).
+- Do not ask the user to install host packages either.
+- The host only needs to run the container runtime (podman) and VS Code; all toolchain work happens in the devcontainer.
 
-- **Host (outside the distrobox): use only what is already installed** — `rustc`/`cargo` 1.96 (only the `x86_64-unknown-linux-gnu` target), host `gcc` 16.2.1, `git`, `python3`, `qemu-aarch64`, `podman`/`docker`, `distrobox`. No installs, ever.
-- **Anything Java/Gradle/JNI/cross-compilation → wrap in `distrobox enter ubuntu-dev2 -- ...`.**
-- Prefer single `bash -lc '...'` payloads (each `distrobox enter` has ~1 s startup overhead); put the canonical invocation in repo scripts/README rather than hard-coding host-only paths.
-- The home directory is shared, so files created/edited inside the container are the same files in the repo — no copying needed.
-- When the devcontainer arrives, prefer it for all toolchain work; this distrobox rule remains the fallback until then.
-- Things that need host kernel/GPU/Steam (FEX-Emu, Gamescope, `drm_info`, Steam Input, Steamworks init) cannot be validated here at all — those require on-device testing on Armada OS (Odin 3 / Retroid Pocket 6).
+## If something is missing or broken in the container
+
+Fix the container instead of falling back to a distrobox: add the package to
+`.devcontainer/Dockerfile` and rebuild (`Dev Containers: Rebuild Container`),
+or start it with the `devcontainer` CLI. If the container runtime itself is
+down, stop and tell the human — there is no sanctioned host/distrobox
+workaround any more.
+
+## Steam on Intel (open question)
+
+The image intentionally has **no Steam client, no game depot and no
+`libsteam_api.so`**. So the sim's real `SteamAPI.init()` path — the behavioural
+baseline recorded in `probes/necesse-sim/README.md` — cannot be re-run here,
+and neither can any Steam game.
+
+If running Steam or a Steam game on Intel would help (Steamworks regression
+testing, reading the FAIR jar/JNI straight from the depot, fingerprinting a real
+install), **ask the human about adding Steam to the devcontainer**. Never
+install it on the host.
+
+## What still cannot be validated off-device
+
+FEX-Emu, the ARM64 Steam client / `steamclient.so`, Gamescope direct scanout,
+Adreno Freedreno/Turnip rendering, Steam Input/InputPlumber naming and real
+frame times/wattage require the ARM64 device (Odin 3 / Retroid Pocket 6,
+Armada OS). qemu only proves that a binary runs.

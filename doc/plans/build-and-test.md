@@ -3,48 +3,50 @@
 How to build `necesse-sim` and the `nativizer` launcher, run them on the Intel
 dev machine, and deploy/run them on the ARM64 test target (Odin 3 / Armada OS).
 
-Status: valid as of 2026-12-12. Verified on Bazzite 45 x86_64 with the
-`ubuntu-dev2` distrobox; the target section is written but not yet executed
-because the Odin 3 has not arrived.
+Status: valid as of 2026-12-12. Verified inside the repo **devcontainer**
+(`.devcontainer/`); the target section is written but not yet executed because
+the Odin 3 has not arrived.
 
 ## 1. Environment rules (recap)
 
-* **Never install packages on the Bazzite host.** The toolchain now lives in the
-  repo's **devcontainer** (`.devcontainer/`, see `.devcontainer/README.md`),
-  which carries the same JDK, Rust, aarch64 cross toolchain and qemu. When
-  developing inside it, drop the `distrobox enter ubuntu-dev2 -- bash -lc '...'`
-  prefix from every command below.
-* The `ubuntu-dev2` distrobox remains the fallback when no container runtime is
-  available (see `.clinerules/environment-rules.md`).
-* The home directory is shared with the distrobox, so build outputs and the
-  Gradle cache persist across `distrobox enter` calls.
-* The distrobox `/tmp` is private: compile into `$HOME`, not `/tmp`.
+* **Run everything in the devcontainer.** `.devcontainer/` carries the JDK,
+  Rust, aarch64 cross toolchain, qemu and the SSH harness tools. A shell inside
+  it shows `REMOTE_CONTAINERS=true` and the repo at `/workspaces/nativizer`;
+  the commands below run as written.
+* **Never install packages on the Bazzite host**, and do not use the retired
+  `ubuntu-dev2` distrobox. Missing tooling goes into `.devcontainer/Dockerfile`
+  and the image is rebuilt (see `.clinerules/environment-rules.md`).
+* The repo is bind-mounted, so build outputs and the Gradle cache persist
+  across container restarts.
+* Container `/tmp` is a tmpfs: LWJGL's extraction dir is re-created on every
+  launch, so do not keep anything durable there.
 
 ## 2. Verified toolchain
 
 | Tool | Where | Version |
 | --- | --- | --- |
-| `java` / `javac` | `ubuntu-dev2` | OpenJDK **17.0.21.1** (matches the depot build line) |
-| Gradle | repo wrapper | **8.14.3** (`probes/necesse-sim/gradlew`) |
-| `rustc` / `cargo` | host + container (shared `~/.cargo`, `~/.rustup`) | **1.96.0** |
-| `aarch64-linux-gnu-gcc` | `ubuntu-dev2` | gcc **13.3.0** |
-| `qemu-user-static` | `ubuntu-dev2` | `qemu-aarch64-static` for ARM64 smoke tests |
+| `java` / `javac` | devcontainer image | Temurin **17** (games' 17.0.21.1 line) |
+| Gradle | repo wrapper | **9.7.1** (`probes/necesse-sim/gradlew`) |
+| `rustc` / `cargo` | devcontainer image | **1.96.0** |
+| `aarch64-linux-gnu-gcc` | devcontainer image | gcc **13.3.0** (Ubuntu noble) |
+| `qemu-user-static` | devcontainer image | `qemu-aarch64-static` for ARM64 smoke tests |
 | `qemu-aarch64` | host | 11.1.3 (also usable with `-L`) |
-| rust target | shared rustup | `aarch64-unknown-linux-gnu` (added in the container) |
+| rust target | devcontainer image | `aarch64-unknown-linux-gnu` |
 
-Reproduce the container setup:
+These are the relevant lines from `.devcontainer/Dockerfile` if you need to
+rebuild or audit the image:
 
 ```bash
-distrobox enter ubuntu-dev2 -- sudo apt-get install -y \
-  openjdk-17-jdk-headless gcc-aarch64-linux-gnu qemu-user-static
-distrobox enter ubuntu-dev2 -- rustup target add aarch64-unknown-linux-gnu
+apt-get install -y temurin-17-jdk \
+  gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+  qemu-user-static
+rustup target add aarch64-unknown-linux-gnu
 ```
 
 ## 3. Build `necesse-sim`
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && ./gradlew --console=plain installDist'
+cd probes/necesse-sim && ./gradlew --console=plain installDist
 ```
 
 The build resolves `steamworks4j-1.10.2-FAIR.jar` from
@@ -52,8 +54,7 @@ The build resolves `steamworks4j-1.10.2-FAIR.jar` from
 default Steam path (in that order). Check which one won:
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd probes/necesse-sim && ./gradlew -q printSteamworksJar'
+cd probes/necesse-sim && ./gradlew -q printSteamworksJar
 ```
 
 Distribution: `probes/necesse-sim/build/install/necesse-sim/lib/` contains the
@@ -64,23 +65,23 @@ sim jar, the FAIR jar, the LWJGL jars and **both** `natives-linux` and
 
 ```bash
 cd probes/necesse-sim
-J='distrobox enter ubuntu-dev2 -- bash -lc'
 
 # facts + classpath precedence, no window/audio
-$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
-    --headless --no-steam --no-audio'
+java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-steam --no-audio
 
 # window + GL + gamepads + OpenAL (uses the host X11/Wayland session)
-$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
-    --seconds 2 --audio-seconds 0.3 --gamepad-seconds 0.5'
+java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --seconds 2 --audio-seconds 0.3 --gamepad-seconds 0.5
 
-# Steamworks baseline against the installed Steam client
-$J 'SteamAppId=1169040 SteamGameId=1169040 java \
+# Steamworks baseline: needs a logged-in Steam client, which the devcontainer
+# does not have. Run this on a Steam-capable machine instead:
+SteamAppId=1169040 SteamGameId=1169040 java \
     -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
-    --headless --no-audio --steam-optional'
+    --headless --no-audio --steam-optional
 ```
 
-Expected on the dev workstation (x86_64, Mesa 26.x, flatpak Steam):
+Expected output (captured on the original Intel workstation with a Steam client):
 
 ```text
 GL_RENDERER=...  GL_VERSION=4.6 (Compatibility Profile) ...
@@ -95,12 +96,12 @@ the LWJGL extraction directory, not the Steam depot, supplies the natives.
 Fault injection:
 
 ```bash
-$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
-    --headless --no-audio --crash-early'      # exit 139
-$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
-    --headless --no-audio --bad-jni'          # exit 20, UnsatisfiedLinkError
-$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
-    --headless --no-audio --steam-init-fail'  # hangs; kill it
+java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --crash-early      # exit 139
+java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --bad-jni          # exit 20, UnsatisfiedLinkError
+java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --steam-init-fail  # hangs; kill it
 ```
 
 ## 5. Build the Rust launcher (`swapper/`)
@@ -142,8 +143,8 @@ is what the wrapper will do (`swap`, `already-native`, or one of the
 `aarch64-linux-gnu-gcc`:
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd swapper && cargo build --release --target aarch64-unknown-linux-gnu'
+cd swapper
+cargo build --release --target aarch64-unknown-linux-gnu
 ls -lh target/aarch64-unknown-linux-gnu/release/nativizer   # ~325 KB, stripped
 ```
 
@@ -151,9 +152,9 @@ Smoke-test the ARM64 binary under qemu (the aarch64 sysroot comes from
 `gcc-aarch64-linux-gnu`):
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd swapper && qemu-aarch64-static -L /usr/aarch64-linux-gnu \
-     ./target/aarch64-unknown-linux-gnu/release/nativizer version'
+cd swapper
+qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+  ./target/aarch64-unknown-linux-gnu/release/nativizer version
 # -> nativizer 0.1.0
 ```
 
@@ -215,8 +216,7 @@ Artifacts (`console.log`, `exit-code`, `result.json`, `last-run/`) land in
 ### 6.3 The launcher binary
 
 ```bash
-distrobox enter ubuntu-dev2 -- bash -lc \
-  'cd swapper && cargo build --release --target aarch64-unknown-linux-gnu'
+cd swapper && cargo build --release --target aarch64-unknown-linux-gnu && cd ..
 
 ssh odin 'mkdir -p ~/nativizer/bin'
 rsync -a swapper/target/aarch64-unknown-linux-gnu/release/nativizer \
@@ -266,13 +266,13 @@ natives. That is the next Phase 1 task.
 
 | Symptom | Likely cause / fix |
 | --- | --- |
-| `java: command not found` in local mode | Local mode runs inside `ubuntu-dev2`; make sure the distrobox is up (`distrobox list`) |
-| Gradle wants to download a distribution | The wrapper is pinned to 8.14.3 and the cache normally already has it; if not, allow network once |
+| `java: command not found` in local mode | You are outside the devcontainer; open the repo in the container (`.devcontainer/`) or rebuild it |
+| Gradle wants to download a distribution | The wrapper is pinned to 9.7.1 and the cache normally already has it; if not, allow network once |
 | `steamworks4j 1.10.2-FAIR not found` at build time | Install the game, or `cp` the jar into `probes/necesse-sim/libs/`, or pass `-PnecesseDir=` |
-| `glfwInit()` fails on the dev box | No display in this shell; use `--headless`, or run from a desktop terminal (X11/Wayland) |
+| `glfwInit()` fails in the container | No display passed through; use `--headless`, or start the container with the X11 mounts from `devcontainer.json` |
 | `classpath=FAIL (lwjgl=absent)` | Wrong arch or the natives jars are missing from `build/install/.../lib`; rebuild |
 | `extraction=FAIL ... Steam depot` | A native was loaded from `steamapps/`; do not proceed, the swap is writing into the depot |
-| `SteamAPI.init=false` on the dev box | Steam not running/logged in, or `~/.steam/sdk64/steamclient.so` missing; `--steam-optional` keeps the run green |
+| `SteamAPI.init=false` | No Steam client in the devcontainer (expected); test Steamworks on the device or a Steam-capable machine |
 | `SIM_RUN_EXIT=124` | The timeout killed it: expected for `--steam-init-fail`; otherwise raise `ODIN_TIMEOUT` or check for a dialog |
 | `ssh: Permission denied (publickey)` | `ssh-copy-id`; `ODIN_SSH_OPTS` deliberately runs in `BatchMode` |
 | Long deploy times | The distribution is ~7 MB; check Wi-Fi, or rsync once and use `run` |
@@ -296,7 +296,8 @@ natives. That is the next Phase 1 task.
    sim with `--steam` on the device.
 3. Add the watchdog/fallback to `swapper/` and drive it from
    `tools/odin/odin.sh` using the fault-injection flags.
-4. Move the toolchain into a devcontainer and add CI for the parts that do not
-   need a device (Rust tests, sim build, fingerprint against a mock depot).
+4. Add CI for the parts that do not need a device (Rust tests, sim build,
+   fingerprint against a mock depot); the devcontainer is already in place for
+   the job.
 
 

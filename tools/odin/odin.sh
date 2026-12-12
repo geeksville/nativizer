@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # odin.sh -- deploy and test nativizer builds on an ARM64 test target (Odin 3)
-# over SSH, or locally in the ubuntu-dev2 distrobox.
+# over SSH, or locally in the current devcontainer.
 #
 # The point is a fast, repeatable loop:
 #
@@ -19,8 +19,7 @@
 #   ODIN_WORKDIR    remote work dir                      (default: ~/nativizer)
 #   ODIN_TIMEOUT    seconds before the sim is killed     (default: 120)
 #   ODIN_ARTIFACTS  local artifact root                  (default: <repo>/artifacts/odin)
-#   ODIN_LOCAL=1    skip ssh; run the "remote" side in the ubuntu-dev2 distrobox
-#   ODIN_BOX        distrobox for ODIN_LOCAL and build   (default: ubuntu-dev2)
+#   ODIN_LOCAL=1    skip ssh; run the "remote" side in this container
 #   SIM_DIST        installDist dir to deploy
 #   SIM_JAVA        java binary on the target            (default: `java` on PATH)
 #   SIM_RUNTIME     system|depot (depot = bundled JRE, for the FEX baseline)
@@ -42,7 +41,6 @@ ODIN_DEST="${ODIN_USER:+$ODIN_USER@}${ODIN_HOST}"
 ODIN_SSH_OPTS="${ODIN_SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=10 -T}"
 ODIN_TIMEOUT="${ODIN_TIMEOUT:-120}"
 ODIN_LOCAL="${ODIN_LOCAL:-0}"
-ODIN_BOX="${ODIN_BOX:-ubuntu-dev2}"
 ODIN_ARTIFACTS="${ODIN_ARTIFACTS:-$REPO_ROOT/artifacts/odin}"
 SIM_DIST="${SIM_DIST:-$REPO_ROOT/probes/necesse-sim/build/install/necesse-sim}"
 
@@ -55,7 +53,7 @@ fi
 die() { printf 'odin.sh: %s\n' "$*" >&2; exit 1; }
 info() { printf '== %s\n' "$*"; }
 is_local() { [[ "$ODIN_LOCAL" == "1" ]]; }
-mode_label() { if is_local; then echo "local ($ODIN_BOX)"; else echo "ssh ($ODIN_DEST)"; fi; }
+mode_label() { if is_local; then echo "local (this container)"; else echo "ssh ($ODIN_DEST)"; fi; }
 
 expand_home() {
     # ~ is deliberately quoted: the local shell must not expand it; this helper
@@ -71,7 +69,7 @@ expand_home() {
 remote_sh() {
     local cmd="$1"
     if is_local; then
-        distrobox enter "$ODIN_BOX" -- bash -c "$cmd"
+        bash -c "$cmd"
     else
         # shellcheck disable=SC2086
         ssh $ODIN_SSH_OPTS "$ODIN_DEST" "$cmd"
@@ -85,7 +83,7 @@ remote_script() {
     shift
     [[ -f "$script" ]] || die "missing script: $script"
     if is_local; then
-        distrobox enter "$ODIN_BOX" -- bash "$script" "$@"
+        bash "$script" "$@"
     else
         local quoted="" arg
         for arg in "$@"; do
@@ -145,9 +143,10 @@ state_dir_target() { printf '%s\n' '~/.local/state/nativizer/necesse-sim'; }
 
 cmd_build() {
     [[ -d "$REPO_ROOT/probes/necesse-sim" ]] || die "probes/necesse-sim is missing"
-    info "building necesse-sim in $ODIN_BOX"
-    distrobox enter "$ODIN_BOX" -- bash -lc \
-        "cd '$REPO_ROOT/probes/necesse-sim' && ./gradlew --console=plain installDist"
+    command -v java >/dev/null 2>&1 || \
+        die "java not found -- run this inside the devcontainer (see .devcontainer/)"
+    info "building necesse-sim (current container)"
+    (cd "$REPO_ROOT/probes/necesse-sim" && ./gradlew --console=plain installDist)
 }
 
 cmd_check() {
@@ -227,7 +226,7 @@ cmd_collect() {
 
 cmd_shell() {
     if is_local; then
-        exec distrobox enter "$ODIN_BOX" -- bash
+        exec "${SHELL:-bash}" -l
     fi
     # shellcheck disable=SC2086
     exec ssh $ODIN_SSH_OPTS "$ODIN_DEST"
@@ -266,7 +265,7 @@ odin.sh -- run necesse-sim on the ARM64 test target
 usage: $0 <command> [options] [-- sim-args...]
 
 commands:
-  build          ./gradlew installDist in $ODIN_BOX
+  build          ./gradlew installDist in this container
   check          connectivity + environment facts from the target
   facts          alias for check
   deploy         rsync the installDist to the target work dir
@@ -281,14 +280,14 @@ commands:
 defaults for run: --steam --seconds 5
 
 examples:
-  ODIN_LOCAL=1 $0 check                      # validate the harness on Intel
+  ODIN_LOCAL=1 $0 check                      # validate the harness in this container
   ODIN_LOCAL=1 $0 deploy-run -- --headless --no-steam
   $0 check                                   # real device (ssh odin)
   $0 deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
   ODIN_TIMEOUT=30 $0 run -- --steam-init-fail   # verify the hang is detected
 
 configuration: ODIN_HOST, ODIN_USER, ODIN_WORKDIR, ODIN_TIMEOUT, ODIN_ARTIFACTS,
-ODIN_LOCAL, ODIN_BOX, SIM_DIST, SIM_JAVA, SIM_RUNTIME, SIM_DEPOT, SIM_MODE,
+ODIN_LOCAL, SIM_DIST, SIM_JAVA, SIM_RUNTIME, SIM_DEPOT, SIM_MODE,
 SIM_PREEXTRACT, SIM_EXTRA_CP
 EOF
 }

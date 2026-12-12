@@ -2,7 +2,7 @@
 #
 # The project builds two very different stacks:
 #
-#   * probes/necesse-sim -- Java 17 + the committed Gradle 8.14.3 wrapper,
+#   * probes/necesse-sim -- Java 17 + the committed Gradle 9.7.1 wrapper,
 #     compiling against LWJGL 3.4.1 and the game's steamworks4j 1.10.2-FAIR jar.
 #   * swapper/           -- the Rust launcher (std-only), also cross-compiled
 #     for aarch64-unknown-linux-gnu and smoke-tested under qemu.
@@ -91,7 +91,7 @@ USER ${USERNAME}
 RUN mkdir -p /home/${USERNAME}/.local/bin
 ENV PATH="/home/${USERNAME}/.local/bin:${PATH}"
 
-# The Gradle wrapper (probes/necesse-sim/gradlew) downloads Gradle 8.14.3 into
+# The Gradle wrapper (probes/necesse-sim/gradlew) downloads Gradle 9.7.1 into
 # ~/.gradle on first use; post-create.sh warms it so the first build is quick.
 
 WORKDIR /workspaces/nativizer

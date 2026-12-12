@@ -86,6 +86,7 @@
 				"redhat.java",
 				"vscjava.vscode-gradle",
 				"vscjava.vscode-java-debug",
+				"vscjava.vscode-java-pack",
 				// Rust launcher (rust-analyzer is installed in the image)
 				"rust-lang.rust-analyzer",
 				// C/C++ for the future libsteamworks4j.so JNI shim
