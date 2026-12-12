@@ -24,12 +24,13 @@
 - **Java ecosystem:** **no `java`, `javac`, or `gradle`** — must be installed (or run in a container) before the probe can be built.
 - **Go:** not installed.
 - **Containers/emulation:** `podman` 6.2.1, `docker` 29.10.1, `distrobox` 1.8.2.5, `qemu-aarch64` 11.1.3 (user-mode; can run ARM64 test binaries, not GPU/Steam paths).
+- **`ubuntu-dev2` distrobox (Ubuntu 24.04, running):** the sanctioned place for **all deb/apt installs** and Linux dev toolchains — JDK 17, clang, `aarch64-linux-gnu-gcc`, etc. Invoke as `distrobox enter ubuntu-dev2 -- bash -lc '...'`; cwd and home are shared; passwordless sudo inside. Verified 2026-12-12: gcc 13.3.0, rustc/cargo 1.96, python 3.12.3; JDK 17 available via apt; no Java/Gradle/clang/cross-gcc/Go installed yet. Other distroboxes (`fedora-dev`, `nix-devshell`) are exited and unsanctioned. **Host rpm/deb installs are forbidden — see `environment-rules.md`.**
 - **Other:** Python 3.15.2, git repo on `main` with a single commit.
 
 ### Implications
 
 - ARM64 builds require either `rustup target add aarch64-unknown-linux-gnu` + an `aarch64-linux-gnu-gcc` linker (container/distrobox is the low-friction route; podman/docker/distrobox already available), or building on-device.
-- The probe's Gradle/JDK 17 setup is currently missing entirely; pin the toolchain (e.g. Gradle wrapper committed in-repo) so the build is reproducible.
+- The probe's Gradle/JDK 17 setup is currently missing on the host; install JDK 17 **inside the `ubuntu-dev2` distrobox** (`environment-rules.md`) and pin Gradle with a committed wrapper — the distrobox apt Gradle is 4.4.1, too old.
 - JNI shim cross-compilation should happen in a controlled aarch64 container, not via ad-hoc host flags.
 - `qemu-aarch64` can smoke-test CLI/fingerprinter logic, but FEX-vs-native benchmarks, Gamescope scanout, and Steamworks init can only be validated on Odin 3 / Retroid Pocket 6.
 

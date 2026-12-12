@@ -5,7 +5,7 @@
 | Area | Status |
 | --- | --- |
 | Design proposal | ✅ Written and committed (`doc/plans/idea.md`, `ede9bcd`) |
-| Memory bank | ✅ Initialized this session (`.clinerules/`, currently untracked) |
+| Memory bank | ✅ Committed (`04d80f1 add bank`); `environment-rules.md` added, edits uncommitted |
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ❌ Not started |
 | Target Spec (pinned dependency matrix) | ❌ Not captured |
 | `probes/necesse-probe` app | ❌ Not started |
@@ -18,7 +18,8 @@
 ## What Works Today
 
 - A concrete, de-risked plan exists that mirrors Necesse's stack in a testable reproducer and sequences work Phase 0 → 5.
-- Documentation/continuity structure in place (`doc/plans/` + `.clinerules/` memory bank).
+- Documentation/continuity structure in place (`doc/plans/` + committed `.clinerules/` memory bank).
+- Environment rule established: `ubuntu-dev2` distrobox is the only place for deb/apt installs and Linux dev toolchains; the Bazzite host stays pristine (no rpm/deb installs).
 - Host toolchain supports immediate Rust work and containerized ARM64 cross-builds; `qemu-aarch64` is available for cheap smoke tests.
 
 ## What's Left to Build (roadmap checklist)
@@ -28,7 +29,7 @@
 - [ ] Record findings as a Target Spec doc; pin all dependency versions.
 
 ### Phase 1 — Build & validate `necesse-probe` (Days 3–7)
-- [ ] Install/pin JDK 17 + Gradle (wrapper committed); scaffold `probes/necesse-probe/`.
+- [ ] Install/pin JDK 17 **in the `ubuntu-dev2` distrobox** + commit a Gradle wrapper; scaffold `probes/necesse-probe/`.
 - [ ] Implement `Probe.java`: LWJGL load path, GLFW fullscreen GL render + `GL_RENDERER`/`GL_VERSION` logging, gamepad polling, OpenAL tone, `SteamAPI.loadLibraries()/init()` + SteamID/AppBuildId readout, on-screen PASS/FALLBACK.
 - [ ] Fault flags `--crash-early`, `--bad-jni`.
 - [ ] `mock-depot/` with x86_64 JRE for wrapper/fingerprint tests.
@@ -74,9 +75,11 @@
 - 2026-12-12 — Old "Section 7 recon" promoted to **Phase 0** so reconnaissance drives all downstream version pinning.
 - 2026-12-12 — Roadmap renumbered Phase 0–5 with the Steamworks IPC proxy split into v0.1 stub then v0.2 proxy.
 - 2026-12-12 — Memory bank established; implementation language choice (Rust vs. Go) and product naming (`nativizer` vs. `armada-native-swap`) left open.
+- 2026-12-12 — **Host installs forbidden** (Bazzite rpm-ostree). All deb/apt needs (JDK 17, clang, `aarch64-linux-gnu-gcc`) run inside the `ubuntu-dev2` distrobox via `distrobox enter ubuntu-dev2 -- ...`; a devcontainer supersedes this later (`environment-rules.md`).
+- 2026-12-12 — `.clinerules/` committed as `04d80f1 add bank`.
 
 ## Immediate Next Actions
 
-1. Commit `.clinerules/` memory bank.
+1. Commit the `.clinerules/` update (new `environment-rules.md` + references).
 2. Draft and run `probes/inspect-necesse.sh` against a real Steam Necesse install; write the Target Spec.
-3. Install/pin JDK 17 + Gradle for Phase 1 scaffolding.
+3. Install/pin JDK 17 (inside `ubuntu-dev2`) + Gradle wrapper for Phase 1 scaffolding.
