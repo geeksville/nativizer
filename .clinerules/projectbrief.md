@@ -28,7 +28,7 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 ## Goals (v0.1)
 
 1. **Zero mutation of Steam files** — `steamapps/common/Necesse` is never modified/overwritten; Steam verification, updates and Workshop downloads stay intact.
-2. **Reproducer-first validation** — mirror Necesse's exact dependency versions and native-loading behavior in a tiny open-source app, `probes/necesse-probe` (Java + LWJGL GUI + Steamworks), which doubles as the regression suite.
+2. **Reproducer-first validation** — mirror Necesse's exact dependency versions and native-loading behavior in a tiny open-source app, `probes/necesse-sim` (Java + LWJGL GUI + Steamworks), which doubles as the regression suite.
 3. **Deterministic fingerprinting (<20 ms) + safe fallback** — inspect the install, and on any version mismatch or early crash automatically fall back to the original `%command%` (FEX-Emu).
 4. **First-class Armada OS integration** — hook into the launch pipeline while preserving **Gamescope zero-copy direct DRM scanout** (`msm` DPU).
 5. **Reusable adapter architecture** — fingerprinter, runtime cache, save bridge and crash watchdog structured so later adapters (LÖVE2D, .NET/FNA, Godot, Unity Mono) plug into the same binary.
@@ -39,27 +39,35 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 - No support for kernel-level anti-cheat games.
 - No root privileges required at game launch.
 
-## Planned Workspace Layout (from the design doc)
+## Planned Workspace Layout (from the design doc, updated to the actual tree)
 
 ```text
-nativizer/                        # repo root (matches the design-doc tree)
+nativizer/                        # repo root
 ├── probes/
 │   ├── inspect-necesse.sh        # Phase 0 recon script vs. real Steam install
 │   ├── SteamInitProbe.java       # minimal SteamAPI.init() probe against the game's jars
-│   └── necesse-probe/            # Phase 1 Java + LWJGL + Steamworks test app
-│       ├── build.gradle          # pinned to Phase 0 JDK / LWJGL / steamworks4j versions
-│       ├── src/main/java/Probe.java
-│       └── mock-depot/           # mimics Necesse's x86_64 layout for wrapper tests
-├── swapper/                      # production launcher CLI + watchdog (Rust/Go)
+│   └── necesse-sim/              # Phase 1 reproducer (Java + LWJGL + Steamworks)
+│       ├── gradlew + gradle/wrapper/     # committed Gradle 8.14.3 wrapper
+│       ├── build.gradle          # pinned LWJGL 3.4.1 / FAIR jar auto-detection
+│       ├── src/main/java/nativizer/sim/  # NecesseSim + subsystems
+│       └── libs/                 # local FAIR jar drop dir (git-ignored)
+├── tools/odin/                   # deploy/run/collect harness for the ARM64 target
+│   ├── odin.sh
+│   └── remote/{facts.sh,run-sim.sh}
+├── swapper/                      # Rust launcher (fingerprinter so far)
+│   ├── Cargo.toml
+│   ├── .cargo/config.toml        # aarch64 linker
+│   └── src/main.rs
 ├── steam-proxy/                  # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                    # per-AppID / per-SoC compatibility profiles
-├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon
+├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon, build & test
 └── .clinerules/                  # memory bank + Cline rules
 ```
 
 ## Success Criteria
 
-- `necesse-probe` passes all four subsystems natively on ARM64 (OpenGL rendering + direct scanout, GLFW gamepad + OpenAL audio, official ARM64 Steamworks init + SteamID/stats/UGC) and is measurably faster than the same probe under FEX-Emu.
+- `necesse-sim` passes all four subsystems natively on ARM64 (OpenGL rendering + direct scanout, GLFW gamepad + OpenAL audio, official ARM64 Steamworks init + SteamID/stats/UGC) and is measurably faster than the same probe under FEX-Emu.
+- `tools/odin/odin.sh deploy-run` proves those runs on the device from the Intel workstation, with logs/results collected automatically under `artifacts/odin/`.
 - Real, unmodified `Necesse.jar` launches natively, loads worlds, accepts controller input, plays audio, and shares save data with the FEX fallback path.
 - Deliberate failures (`--crash-early`, `--bad-jni`, `--steam-init-fail`) result in an automatic, logged fallback to FEX-Emu within the watchdog window (~10 s).
 - Steam file tree byte-identical after native launches (verifiable via Steam "verify integrity").

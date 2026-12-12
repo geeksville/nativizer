@@ -8,31 +8,31 @@
 | Runtime (game) | **Temurin/OpenJDK 17.0.21.1+2 `aarch64` (glibc)** | Exact build pinned from Phase 0; the depot JRE is `Temurin-17.0.21.1+2`, `java.desktop` etc. included. |
 | Windowing / input / audio / GL binding | **LWJGL 3.4.1 `linux-arm64`** natives (`glfw`, `opengl`, `openal`, `stb`, core) | Pinned from Phase 0; depot GLFW is X11-only. |
 | Steam API | **`steamworks4j` 1.10.2-FAIR + ARM64 `libsteamworks4j.so` + Valve SDK 1.64 ARM64 `libsteam_api.so`** | Official ARM64 libs exist since SDK 1.63; 1.64 has exact interface parity with the game. Init must succeed (no offline mode). Stub/proxy only for x86-only Steam clients. |
-| Graphics driver | Mesa **Freedreno** Gallium OpenGL *or* **Zink over Turnip** | Chosen empirically via `necesse-probe` on Adreno 740/830. |
+| Graphics driver | Mesa **Freedreno** Gallium OpenGL *or* **Zink over Turnip** | Chosen empirically via `necesse-sim` on Adreno 740/830. |
 | Compositor | **Gamescope** inside Armada Game Mode (`gamescope-session-plus@steam.service`) | No nested gamescope; preserve zero-copy `msm` DPU direct scanout; MangoHud `no_display`. |
 | Input | Steam Input / **InputPlumber** virtual controllers, read through GLFW | |
 | Emulation (fallback + v0.2 proxy) | **FEX-Emu**, Proton/Wine for Windows depots | Fallback target: original `%command%`. |
 | JNI shim build | C/C++ toolchain targeting `aarch64` linux | `libsteamworks4j.so` compiled against the pinned `steamworks4j` headers/version and linked to Valve's SDK 1.64 ARM64 `libsteam_api.so`. |
-| Probe build | Java + **Gradle** (`build.gradle`), packaged under `probes/necesse-probe/` | Use the official ARM64 `libsteam_api.so`; stub/proxy is fallback-only. |
+| Probe build | Java + **Gradle wrapper 8.14.3**, packaged under `probes/necesse-sim/` | Uses the game's `steamworks4j-1.10.2-FAIR.jar` (auto-detected) and LWJGL 3.4.1 for both arches. |
+| Target harness | Bash: `tools/odin/odin.sh` + streamed remote scripts | Deploys/runs/collects over ssh; `ODIN_LOCAL=1` runs the same flow in `ubuntu-dev2`. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
 ## Development Environment (observed 2026-12-12)
 
 - **Host:** Bazzite 45 (`ID=bazzite`, Kinoite/Fedora-based), `x86_64`, kernel `7.3.6-ogc4.1.fc45.x86_64`. **Not** the ARM64 target and **not** Armada OS — on-device testing is mandatory for graphics/Steamworks/input validation.
-- **Rust:** `rustc`/`cargo` **1.96.0**, rustup with **only `x86_64-unknown-linux-gnu`** installed; `cargo-clippy`, `rustfmt`, `rust-analyzer`, `cargo-miri` present.
-- **C/C++:** `gcc` 16.2.1 (host only). **No clang, no `aarch64-linux-gnu-gcc`, no zig, no `cargo-zigbuild`.**
-- **Java ecosystem:** no host JDK/Gradle, but **OpenJDK 17.0.21.1 (`javac`/`javap`) is installed in `ubuntu-dev2`**. Gradle still absent — use a committed wrapper. Distrobox `/tmp` is private; compile into `$HOME`.
+- **Rust:** `rustc`/`cargo` **1.96.0**, rustup with `x86_64-unknown-linux-gnu` **and `aarch64-unknown-linux-gnu`** installed; `cargo-clippy`, `rustfmt`, `rust-analyzer`, `cargo-miri` present. `swapper/.cargo/config.toml` pins the ARM64 linker.
+- **C/C++:** `gcc` 16.2.1 (host only). No clang on the host; `gcc-aarch64-linux-gnu` 13.3.0 is installed in `ubuntu-dev2`.
+- **Java ecosystem:** no host JDK/Gradle, but **OpenJDK 17.0.21.1 (`javac`/`javap`) is installed in `ubuntu-dev2`**. The Gradle **wrapper (8.14.3) is committed** in `probes/necesse-sim/`. Distrobox `/tmp` is private; compile into `$HOME`.
 - **Go:** not installed.
-- **Containers/emulation:** `podman` 6.2.1, `docker` 29.10.1, `distrobox` 1.8.2.5, `qemu-aarch64` 11.1.3 (user-mode; can run ARM64 test binaries, not GPU/Steam paths).
-- **`ubuntu-dev2` distrobox (Ubuntu 24.04, running):** the sanctioned place for **all deb/apt installs** and Linux dev toolchains — JDK 17, clang, `aarch64-linux-gnu-gcc`, etc. Invoke as `distrobox enter ubuntu-dev2 -- bash -lc '...'`; cwd and home are shared; passwordless sudo inside. Verified 2026-12-12: gcc 13.3.0, rustc/cargo 1.96, python 3.12.3, **OpenJDK 17.0.21.1 (javac/javap)**. Still missing: Gradle, clang, `aarch64-linux-gnu-gcc`, Go. Other distroboxes (`fedora-dev`, `nix-devshell`) are exited and unsanctioned. **Host rpm/deb installs are forbidden — see `environment-rules.md`.**
+- **Containers/emulation:** `podman` 6.2.1, `docker` 29.10.1, `distrobox` 1.8.2.5, host `qemu-aarch64` 11.1.3, container `qemu-aarch64-static` (user-mode; can run ARM64 test binaries, not GPU/Steam paths).
+- **`ubuntu-dev2` distrobox (Ubuntu 24.04, running):** the sanctioned place for **all deb/apt installs** and Linux dev toolchains. Invoke as `distrobox enter ubuntu-dev2 -- bash -lc '...'`; cwd and home are shared; passwordless sudo inside. Verified 2026-12-12: gcc 13.3.0, rustc/cargo 1.96, python 3.12.3, **OpenJDK 17.0.21.1**, **gcc-aarch64-linux-gnu 13.3.0**, **qemu-user-static**, rust target `aarch64-unknown-linux-gnu`. Still missing: clang, Go, Gradle on PATH (use the wrapper). Other distroboxes (`fedora-dev`, `nix-devshell`) are exited and unsanctioned. **Host rpm/deb installs are forbidden — see `environment-rules.md`.**
 - **Other:** Python 3.15.2, git repo on `main` with a single commit.
 
 ### Implications
 
-- ARM64 builds require either `rustup target add aarch64-unknown-linux-gnu` + an `aarch64-linux-gnu-gcc` linker (container/distrobox is the low-friction route; podman/docker/distrobox already available), or building on-device.
-- JDK 17 is available inside `ubuntu-dev2`; the remaining probe build gap is Gradle — pin it with a committed wrapper (distrobox apt Gradle is 4.4.1, too old). Compile into a home-shared directory, not the container-private `/tmp`.
+- ARM64 builds use `rustup target add aarch64-unknown-linux-gnu` + `gcc-aarch64-linux-gnu` in `ubuntu-dev2`; the linker is pinned in `swapper/.cargo/config.toml`. `qemu-aarch64-static` runs ARM64 smoke tests; FEX-vs-native benchmarks, Gamescope scanout and Steamworks init still require the device.
+- JDK 17 and the Gradle wrapper are in place; `probes/necesse-sim` builds with `./gradlew installDist` inside the container.
 - JNI shim cross-compilation should happen in a controlled aarch64 container, not via ad-hoc host flags.
-- `qemu-aarch64` can smoke-test CLI/fingerprinter logic, but FEX-vs-native benchmarks, Gamescope scanout, and Steamworks init can only be validated on Odin 3 / Retroid Pocket 6.
 
 ## Technical Constraints
 

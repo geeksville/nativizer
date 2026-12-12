@@ -27,7 +27,7 @@ Replacing *only* the runtime removes FEX from the gameplay loop entirely, **with
 | Emulated GL/AL calls | Native ARM64 LWJGL natives + Mesa (Freedreno or Zink/Turnip) |
 | Installed Steamworks jar ships only x86 natives | Rebuild the ARM64 `libsteamworks4j.so` and pair it with Valve's **official SDK 1.64 ARM64 `libsteam_api.so`**; Armada's ARM64 Steam client provides `steamclient.so`. The game has **no offline mode**, so init must succeed. Stub/proxy is fallback only for x86-only Steam clients. |
 | Save data split between Proton and native Linux paths | Pre-launch save bridge reconciles `compatdata/1169040/pfx/...` with `~/.config/Necesse/` and backs up before switching |
-| Risky experiments against a slow, opaque real game | `necesse-probe` reproducer: 1–2 s edit-compile-run cycle, fault-injection flags for fallback testing |
+| Risky experiments against a slow, opaque real game | `necesse-sim` reproducer: 1–2 s edit-compile-run cycle, fault-injection flags for fallback testing |
 
 ## How It Should Work (User Experience)
 
@@ -52,7 +52,7 @@ Replacing *only* the runtime removes FEX from the gameplay loop entirely, **with
 ## Terminology
 
 - **Swap / native swap** — substituting the runtime stack (JRE, LWJGL natives, Steamworks JNI) for ARM64 equivalents; *not* editing game binaries or bytecode.
-- **Probe / reproducer** — `necesse-probe`, a miniature app mirroring Necesse's runtime stack for isolated debugging and CI.
-- **Mock depot** — `probes/necesse-probe/mock-depot/`, a fake x86_64 Steam install (with x86_64 JRE) used to test the fingerprinter and fallback logic without copyrighted game files.
+- **Probe / reproducer** — `necesse-sim`, a miniature app mirroring Necesse's runtime stack for isolated debugging and CI.
+- **Mock depot** — `probes/necesse-sim/mock-depot/`, a fake x86_64 Steam install (with x86_64 JRE) used to test the fingerprinter and fallback logic without copyrighted game files.
 - **Fallback** — automatically re-running the original `%command%` (FEX-Emu) on failure.
 - **Adapter** — per-engine plug-in (Java/LWJGL now; LÖVE2D, .NET/FNA, Godot, Unity Mono later) implementing the common fingerprinter/resolver/launcher interfaces.

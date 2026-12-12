@@ -10,11 +10,13 @@
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ✅ Written, validated against the local install |
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
-| `probes/necesse-probe` app | ❌ Not started |
-| `swapper/` launcher (fingerprinter/resolver/watchdog) | ❌ Not started |
+| `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
+| `tools/odin` target harness | ✅ Works in local mode (`ODIN_LOCAL=1`); device run pending the Odin 3 |
+| `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟡 Fingerprinter + CLI done and tested; resolver/watchdog/fallback not started |
 | `steam-proxy/` (fallback only) | ❌ Not started; likely unnecessary on Armada's ARM64 Steam |
 | Manifests (`manifests/`, Armada `native-swap.json`) | ❌ Not started |
-| CI / automated tests | ❌ Not started |
+| `mock-depot/` (CI fixture) | ❌ Not started |
+| CI / automated tests | ❌ Not started (Rust has 7 unit tests, run locally) |
 | Armada OS integration | ❌ Not started |
 
 ## What Works Today
@@ -26,6 +28,11 @@
 - Phase 0 facts are pinned: Linux depot 1169045 / build 27112537, game 1.4.0, Temurin 17.0.21.1+2, LWJGL 3.4.1+2 (core/glfw/opengl/openal/stb), `steamworks4j-1.10.2-FAIR` (369 JNI symbols), exact JVM flags, launch/env contract, native extraction path, and the Steam-init failure path.
 - JDK 17 (17.0.21.1) is installed inside `ubuntu-dev2` (`javac`/`javap`); host remains untouched.
 - Steamworks ARM64 is verified as official: SDK 1.63+ ships `linuxarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib and exports every `libsteam_api` symbol the JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`).
+- `probes/necesse-sim` builds with the committed Gradle 8.14.3 wrapper and runs on the Intel box: GLFW/OpenGL 4.6, OpenAL, gamepad enumeration, classpath-precedence report, and `/proc/self/maps` extraction proof.
+- A real `SteamAPI.init()` succeeds in the sim on Intel (`--steam-optional`): SteamID `<redacted:steamid64>`, `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. This is the behavioural baseline the ARM64 build must reproduce.
+- `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
+- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 7 unit tests, `cargo fmt`/`clippy` clean.
+- `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; real ARM64 validation still needs the device.
 
 ## What's Left to Build (roadmap checklist)
 
@@ -35,12 +42,13 @@
 - [x] Steamworks ARM64 follow-up: SDK 1.63 added `linuxarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib; Armada ships ARM64 Steam. Recorded in `doc/plans/steamworks-arm64-recon.md`.
 - [ ] Re-confirm official ARM64 Steamworks init, depot selection, FEX/Gamescope specifics on Odin 3 / Retroid Pocket 6.
 
-### Phase 1 — Build & validate `necesse-probe` (Days 3–7)
+### Phase 1 — Build & validate `necesse-sim` (Days 3–7)
 - [x] JDK 17 installed **in the `ubuntu-dev2` distrobox** (17.0.21.1, `javac`/`javap`).
-- [ ] Commit a Gradle **wrapper** (apt Gradle too old); scaffold `probes/necesse-probe/` pinned to the Target Spec.
+- [x] Committed Gradle **wrapper 8.14.3**; scaffolded `probes/necesse-sim/` pinned to the Target Spec (LWJGL 3.4.1 x64+arm64, FAIR jar auto-detection).
+- [x] `NecesseSim`: LWJGL load path, GLFW GL render + `GL_RENDERER`/`GL_VERSION`, gamepad polling, OpenAL tone, `SteamAPI.loadLibraries(loader)` / `restartAppIfNecessary(1169040)` / `initEx()` / `init()` + SteamUser/SteamApps/SteamUserStats/SteamUGC readout, `/proc/self/maps` extraction report.
+- [x] Fault flags `--crash-early`, `--bad-jni`, `--steam-init-fail[=hang|exit]`, `--slow-start`.
+- [x] Full-stack + Steamworks run validated on Intel; `tools/odin` harness validated in local mode.
 - [ ] Build `libsteamworks4j.so` for aarch64 from 1.10.2 source, linked against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**; diff the 369 JNI exports.
-- [ ] Implement `Probe.java`: LWJGL load path, GLFW fullscreen GL render + `GL_RENDERER`/`GL_VERSION` logging, gamepad polling, OpenAL tone, `SteamAPI.loadLibraries(loader)` / `restartAppIfNecessary(1169040)` / `initEx()` / `init()` + SteamUser/SteamApps/SteamUserStats/SteamUGC readout, on-screen PASS/FALLBACK.
-- [ ] Fault flags `--crash-early`, `--bad-jni`, `--steam-init-fail`.
 - [ ] `mock-depot/` with x86_64 JRE for wrapper/fingerprint tests.
 - [ ] Baseline run under FEX-Emu; then native ARM64 run with official ARM64 Steamworks.
 - [ ] Validate on Odin 3 / Retroid Pocket 6: official ARM64 Steamworks init, rendering, `drm_info` direct scanout, gamepad, audio; A/B Freedreno vs. Zink.
@@ -85,7 +93,7 @@
 
 ## Evolution of Decisions
 
-- 2026-12-12 — Proposal revised (per the idea doc) from "debate against the full game" to **probe-first**: a `necesse-probe` reproducer becomes the primary dev sandbox and regression suite.
+- 2026-12-12 — Proposal revised (per the idea doc) from "debate against the full game" to **probe-first**: a `necesse-sim` reproducer becomes the primary dev sandbox and regression suite.
 - 2026-12-12 — Old "Section 7 recon" promoted to **Phase 0** so reconnaissance drives all downstream version pinning.
 - 2026-12-12 — Roadmap renumbered Phase 0–5 with the Steamworks IPC proxy split into v0.1 stub then v0.2 proxy.
 - 2026-12-12 — Memory bank established; implementation language choice (Rust vs. Go) left open.
@@ -97,10 +105,14 @@
 - 2026-12-12 — `doc/plans/idea.md` reconciled with Phase 0: pinned stack, no-offline Steamworks requirement, `-datadir`/native-loader corrections, updated probe/watchdog design, and a post-recon feasibility verdict with kill/continue criteria.
 - 2026-12-12 — **Steamworks ARM64 is official.** SDK 1.63 added `linuxarm64`/`androidarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib; SDK 1.65 adds Steam Frame hardware APIs. Armada ships ARM64 Steam. The v0.1 plan changes from “write a stub” to “use official SDK 1.64 ARM64”; stub/proxy becomes fallback for x86-only Steam.
 - 2026-12-12 — **Project renamed to `nativizer`.** The `armada-native-swap` working name is retired everywhere (docs, memory bank, recon script, XDG paths under `~/.config|share|state/nativizer/`). Added a friendly `README.md` and the GPL-3.0 `LICENSE` at the repo root.
+- 2026-12-12 — **The reproducer is now `necesse-sim`.** `probes/necesse-probe` was renamed to `probes/necesse-sim` (the old name survives only as a historical note) and implemented with a committed Gradle 8.14.3 wrapper, a `nativizer.sim` package, structured results (`result.json`) and fault injection.
+- 2026-12-12 — **Steamworks subsystem is opt-in in the sim** (`--steam`, `--steam-optional`), because headless CI runs cannot depend on a logged-in Steam client; `--steam-init-fail` remains for watchdog tests.
+- 2026-12-12 — **Target testing gets its own harness** (`tools/odin`), not ad-hoc ssh commands: artifacts are always collected, and `ODIN_LOCAL=1` makes the flow testable without the device.
+- 2026-12-12 — **Rust is confirmed as the launcher language in practice** (`swapper/` crate, std-only, `cargo fmt`/`clippy`/`test` clean), with the ARM64 cross-build path proven.
 
 ## Immediate Next Actions
 
-1. Review/commit Phase 0 artifacts (`probes/inspect-necesse.sh`, `doc/plans/target-spec-necesse.md`, `doc/plans/recon/`, memory-bank updates).
-2. Add a Gradle wrapper and scaffold `probes/necesse-probe/` pinned to the Target Spec.
-3. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports against the recon symbol list and verify `SteamAPI.init()` on Armada.
+1. Review/commit this batch: `probes/necesse-sim/`, `tools/odin/`, `swapper/`, `doc/plans/build-and-test.md`, README updates, memory-bank updates.
+2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports against the recon symbol list.
+3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` (qemu first, then the device).
 4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6.

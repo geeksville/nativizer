@@ -1,0 +1,112 @@
+// necesse-sim -- the nativizer reproducer.
+//
+// Mirrors Necesse's runtime stack (Temurin 17, LWJGL 3.4.1, steamworks4j
+// 1.10.2-FAIR) so runtime swaps can be validated in seconds instead of
+// starting the real game.
+//
+// Versions are pinned to doc/plans/target-spec-necesse.md. Do not "upgrade to
+// latest": the sim exists to reproduce the game's exact contract.
+//
+// steamworks4j 1.10.2-FAIR is not on Maven Central (custom Fair build). It is
+// resolved from, in order:
+//   1. probes/necesse-sim/libs/steamworks4j-1.10.2-FAIR.jar
+//   2. -PnecesseDir=<install>  (or NECESSE_DIR env, or a default Steam path)
+// If none is found the build falls back to compiling against the upstream
+// 1.10.0 Maven artifact, which is API-compatible for what the sim touches but
+// will not contain the FAIR natives at runtime.
+
+plugins {
+    id 'java'
+    id 'application'
+}
+
+group = 'nativizer'
+version = '0.1.0'
+
+def lwjglVersion = '3.4.1'
+
+def findNecesseDir = {
+    def candidates = []
+    if (project.hasProperty('necesseDir')) {
+        candidates << file(project.necesseDir)
+    }
+    if (System.getenv('NECESSE_DIR')) {
+        candidates << file(System.getenv('NECESSE_DIR'))
+    }
+    def home = System.getProperty('user.home')
+    candidates << file("$home/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Necesse")
+    candidates << file("$home/.local/share/Steam/steamapps/common/Necesse")
+    candidates << file("$home/.steam/steam/steamapps/common/Necesse")
+    candidates.find { it.isDirectory() && new File(it, 'Necesse.jar').isFile() }
+}
+
+def steamworksJar = null
+def vendoredJar = file("$projectDir/libs/steamworks4j-1.10.2-FAIR.jar")
+if (vendoredJar.isFile()) {
+    steamworksJar = vendoredJar
+} else {
+    def necesseDir = findNecesseDir()
+    if (necesseDir != null) {
+        def candidate = new File(necesseDir, 'lib/steamworks4j-1.10.2-FAIR.jar')
+        if (candidate.isFile()) {
+            steamworksJar = candidate
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation "org.lwjgl:lwjgl:${lwjglVersion}"
+    implementation "org.lwjgl:lwjgl-glfw:${lwjglVersion}"
+    implementation "org.lwjgl:lwjgl-opengl:${lwjglVersion}"
+    implementation "org.lwjgl:lwjgl-openal:${lwjglVersion}"
+    implementation "org.lwjgl:lwjgl-stb:${lwjglVersion}"
+
+    // Both arches on the runtime classpath: LWJGL picks linux/<arch>/... at
+    // runtime, so one install distribution runs on the Intel dev box and on
+    // the ARM64 target.
+    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl:${lwjglVersion}:natives-linux-arm64"
+    runtimeOnly "org.lwjgl:lwjgl-glfw:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl-glfw:${lwjglVersion}:natives-linux-arm64"
+    runtimeOnly "org.lwjgl:lwjgl-opengl:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl-opengl:${lwjglVersion}:natives-linux-arm64"
+    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl-openal:${lwjglVersion}:natives-linux-arm64"
+    runtimeOnly "org.lwjgl:lwjgl-stb:${lwjglVersion}:natives-linux"
+    runtimeOnly "org.lwjgl:lwjgl-stb:${lwjglVersion}:natives-linux-arm64"
+
+    if (steamworksJar != null) {
+        implementation files(steamworksJar)
+    } else {
+        logger.warn('necesse-sim: steamworks4j 1.10.2-FAIR not found; compiling ' +
+                'against upstream 1.10.0. Set -PnecesseDir=<install> for a ' +
+                'faithful build (see probes/necesse-sim/README.md).')
+        compileOnly 'com.code-disaster.steamworks4j:steamworks4j:1.10.0'
+    }
+}
+
+application {
+    applicationName = 'necesse-sim'
+    mainClass = 'nativizer.sim.NecesseSim'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 17
+    options.compilerArgs << '-Xlint:all' << '-Xlint:-serial'
+}
+
+tasks.register('printSteamworksJar') {
+    doLast {
+        println(steamworksJar == null ? '(none)' : steamworksJar)
+    }
+}
+
+// `./gradlew installDist` produces build/install/necesse-sim/{bin,lib}, which
+// tools/odin/odin.sh deploys to the target. The start script is ignored by the
+// harness on purpose: it builds its own classpath so it can control ordering
+// (depot jars shadowing, pre-populated extraction dirs, ...).

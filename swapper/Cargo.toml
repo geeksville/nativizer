@@ -1,0 +1,20 @@
+[package]
+name = "nativizer"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0-only"
+description = "Non-destructive runtime swapper for bytecode Steam games on ARM64 Linux"
+publish = false
+
+# No dependencies on purpose: the launcher must start in <15 ms and ship as a
+# single binary. Anything added here gets reviewed against that budget.
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

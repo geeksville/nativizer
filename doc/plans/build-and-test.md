@@ -1,0 +1,298 @@
+# Build & Test Guide (Intel workstation -> ARM64 target)
+
+How to build `necesse-sim` and the `nativizer` launcher, run them on the Intel
+dev machine, and deploy/run them on the ARM64 test target (Odin 3 / Armada OS).
+
+Status: valid as of 2026-12-12. Verified on Bazzite 45 x86_64 with the
+`ubuntu-dev2` distrobox; the target section is written but not yet executed
+because the Odin 3 has not arrived.
+
+## 1. Environment rules (recap)
+
+* **Never install packages on the Bazzite host.** Everything that needs a deb or
+  an apt toolchain runs in the `ubuntu-dev2` distrobox until a devcontainer
+  replaces it (see `.clinerules/environment-rules.md`).
+* The home directory is shared with the container, so build outputs and the
+  Gradle cache persist across `distrobox enter` calls.
+* The distrobox `/tmp` is private: compile into `$HOME`, not `/tmp`.
+
+## 2. Verified toolchain
+
+| Tool | Where | Version |
+| --- | --- | --- |
+| `java` / `javac` | `ubuntu-dev2` | OpenJDK **17.0.21.1** (matches the depot build line) |
+| Gradle | repo wrapper | **8.14.3** (`probes/necesse-sim/gradlew`) |
+| `rustc` / `cargo` | host + container (shared `~/.cargo`, `~/.rustup`) | **1.96.0** |
+| `aarch64-linux-gnu-gcc` | `ubuntu-dev2` | gcc **13.3.0** |
+| `qemu-user-static` | `ubuntu-dev2` | `qemu-aarch64-static` for ARM64 smoke tests |
+| `qemu-aarch64` | host | 11.1.3 (also usable with `-L`) |
+| rust target | shared rustup | `aarch64-unknown-linux-gnu` (added in the container) |
+
+Reproduce the container setup:
+
+```bash
+distrobox enter ubuntu-dev2 -- sudo apt-get install -y \
+  openjdk-17-jdk-headless gcc-aarch64-linux-gnu qemu-user-static
+distrobox enter ubuntu-dev2 -- rustup target add aarch64-unknown-linux-gnu
+```
+
+## 3. Build `necesse-sim`
+
+```bash
+distrobox enter ubuntu-dev2 -- bash -lc \
+  'cd probes/necesse-sim && ./gradlew --console=plain installDist'
+```
+
+The build resolves `steamworks4j-1.10.2-FAIR.jar` from
+`probes/necesse-sim/libs/`, `-PnecesseDir=<install>`, `$NECESSE_DIR`, or a
+default Steam path (in that order). Check which one won:
+
+```bash
+distrobox enter ubuntu-dev2 -- bash -lc \
+  'cd probes/necesse-sim && ./gradlew -q printSteamworksJar'
+```
+
+Distribution: `probes/necesse-sim/build/install/necesse-sim/lib/` contains the
+sim jar, the FAIR jar, the LWJGL jars and **both** `natives-linux` and
+`natives-linux-arm64` natives jars.
+
+## 4. Run on the Intel dev box
+
+```bash
+cd probes/necesse-sim
+J='distrobox enter ubuntu-dev2 -- bash -lc'
+
+# facts + classpath precedence, no window/audio
+$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-steam --no-audio'
+
+# window + GL + gamepads + OpenAL (uses the host X11/Wayland session)
+$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --seconds 2 --audio-seconds 0.3 --gamepad-seconds 0.5'
+
+# Steamworks baseline against the installed Steam client
+$J 'SteamAppId=1169040 SteamGameId=1169040 java \
+    -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --steam-optional'
+```
+
+Expected on the dev workstation (x86_64, Mesa 26.x, flatpak Steam):
+
+```text
+GL_RENDERER=...  GL_VERSION=4.6 (Compatibility Profile) ...
+SIM_RESULT steam=PASS (init ok, initEx=OK)
+SIM_RESULT extraction=PASS (4 natives extracted to /tmp/lwjgl_<user>/3.4.1+2/x64)
+SIM_RESULT overall=PASS exit=0
+```
+
+`SIM_RESULT extraction=PASS` with `matches=true` is the important one: it proves
+the LWJGL extraction directory, not the Steam depot, supplies the natives.
+
+Fault injection:
+
+```bash
+$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --crash-early'      # exit 139
+$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --bad-jni'          # exit 20, UnsatisfiedLinkError
+$J 'java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
+    --headless --no-audio --steam-init-fail'  # hangs; kill it
+```
+
+## 5. Build the Rust launcher (`swapper/`)
+
+The launcher is std-only (no crates), so builds are fast and reproducible.
+
+Native (x86_64) build and checks:
+
+```bash
+cd swapper
+cargo fmt --check
+cargo clippy --all-targets
+cargo test
+cargo run -- fingerprint --steam-root "$HOME/.steam/steam"
+```
+
+Against the installed game this prints (abridged):
+
+```text
+appid=1169040
+buildid=27112537
+jre_version=17.0.21.1+2
+jre_arch=x86_64
+lwjgl_version=3.4.1
+steamworks4j=1.10.2-FAIR
+main_class_present=true
+depot=linux-x86_64
+match=true
+decision=swap
+```
+
+`match=true` means the install matches every pin in the Target Spec; `decision`
+is what the wrapper will do (`swap`, `already-native`, or one of the
+`fallback-*` values).
+
+### Cross-compile for ARM64
+
+`swapper/.cargo/config.toml` already points the target at
+`aarch64-linux-gnu-gcc`:
+
+```bash
+distrobox enter ubuntu-dev2 -- bash -lc \
+  'cd swapper && cargo build --release --target aarch64-unknown-linux-gnu'
+ls -lh target/aarch64-unknown-linux-gnu/release/nativizer   # ~325 KB, stripped
+```
+
+Smoke-test the ARM64 binary under qemu (the aarch64 sysroot comes from
+`gcc-aarch64-linux-gnu`):
+
+```bash
+distrobox enter ubuntu-dev2 -- bash -lc \
+  'cd swapper && qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+     ./target/aarch64-unknown-linux-gnu/release/nativizer version'
+# -> nativizer 0.1.0
+```
+
+The same command can run `fingerprint --steam-root "$HOME/.steam/steam"` against
+the x86 depot to exercise the parsers end-to-end on ARM64.
+
+Static musl builds (`aarch64-unknown-linux-musl` + `+crt-static`) are an option
+if glibc version coupling on Armada ever becomes a problem. Armada is glibc
+based, so the default build links glibc dynamically; musl is unvalidated so far.
+
+## 6. Deploy and run on the ARM64 target
+
+### 6.1 SSH setup (once)
+
+```bash
+ssh-keygen -t ed25519 -C nativizer   # if you do not have a key yet
+ssh-copy-id deck@<odin-ip>
+```
+
+`~/.ssh/config`:
+
+```sshconfig
+Host odin
+    HostName <odin-ip>
+    User deck
+    ServerAliveInterval 5
+```
+
+Then:
+
+```bash
+tools/odin/odin.sh check
+```
+
+This prints the device facts the wrapper cares about: OS, kernel, `uname -m`
+(must be `aarch64`), the ARM64 `java`, the Steam root, `sdkarm64`, the Necesse
+depot and buildid, the DRM nodes, Gamescope/MangoHud, and the Mesa variables.
+Everything is saved under `artifacts/odin/<timestamp>-check/facts.txt`.
+
+### 6.2 The sim
+
+```bash
+# build + deploy + run, default args (--steam --seconds 5)
+tools/odin/odin.sh deploy-run
+
+# explicit args; -- separates odin.sh options from sim options
+tools/odin/odin.sh deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
+
+# the FEX baseline: the game's own x86 JRE and jars
+SIM_RUNTIME=depot SIM_MODE=depot tools/odin/odin.sh deploy-run -- --headless --no-steam
+
+# verify the steam-init hang is detected
+ODIN_TIMEOUT=20 tools/odin/odin.sh run -- --steam-init-fail
+```
+
+Artifacts (`console.log`, `exit-code`, `result.json`, `last-run/`) land in
+`artifacts/odin/`. `tools/odin/odin.sh logs` tails the newest run.
+
+### 6.3 The launcher binary
+
+```bash
+distrobox enter ubuntu-dev2 -- bash -lc \
+  'cd swapper && cargo build --release --target aarch64-unknown-linux-gnu'
+
+ssh odin 'mkdir -p ~/nativizer/bin'
+rsync -a swapper/target/aarch64-unknown-linux-gnu/release/nativizer \
+  odin:~/nativizer/bin/
+ssh odin '~/nativizer/bin/nativizer version && \
+          ~/nativizer/bin/nativizer fingerprint'
+```
+
+The launcher is not wired into Steam yet: it only fingerprints. When the
+watchdog exists, the intended invocation is a Steam launch option
+(`nativizer %command%`) or a chain from
+`/usr/libexec/armada/armada-game-launch`, with logs in
+`~/.local/state/nativizer/`.
+
+### 6.4 Running inside Game Mode
+
+The sim opens a GLFW window, so it can be run from the desktop session or from
+Game Mode. For scanout work, run it inside the Gamescope session (Steam's
+"add a non-Steam game" pointing at the deployed `bin/necesse-sim` script, or
+`gamescope -f -- ./bin/necesse-sim ...`) and inspect `drm_info` in parallel:
+
+```bash
+ssh odin 'drm_info | head -60'
+```
+
+Remember: no nested Gamescope, and strip `LD_PRELOAD` (the harness does).
+
+## 7. On-device validation checklist
+
+Run these in order when the Odin 3 arrives; each one has an artifact directory.
+
+| # | Command | Pass criteria |
+| --- | --- | --- |
+| 1 | `tools/odin/odin.sh check` | `machine aarch64`, ARM64 `java`, `necesse-dir` + `necesse-buildid=27112537`, `sdkarm64` present, `/dev/dri` non-empty |
+| 2 | `tools/odin/odin.sh deploy-run -- --headless --no-audio --steam` | `SIM_RESULT steam=PASS` with SteamID/AppBuildId 27112537 |
+| 3 | `deploy-run -- --seconds 10 --fullscreen --gamepad-seconds 5` | `window/gl/gamepad/audio=PASS`; GL_RENDERER is Freedreno or Zink |
+| 4 | `ssh odin 'drm_info'` while (3) runs | direct scanout of the sim's buffer |
+| 5 | `ODIN_TIMEOUT=20 run -- --steam-init-fail` | exit 124, log ends at the `SIM_FAULT` hang marker |
+| 6 | `SIM_RUNTIME=depot SIM_MODE=depot deploy-run -- --headless --no-steam` | FEX baseline; compare startup time and CPU |
+| 7 | `SIM_MODE=depot SIM_PREEXTRACT=<arm64 .so dir> run -- --steam` | natives load from the pre-populated directory, not the depot |
+
+Still blocked until the aarch64 `libsteamworks4j.so` is built: step 2/7 with
+`--steam` will fail with an `UnsatisfiedLinkError` from the FAIR jar's x86
+natives. That is the next Phase 1 task.
+
+## 8. Troubleshooting
+
+| Symptom | Likely cause / fix |
+| --- | --- |
+| `java: command not found` in local mode | Local mode runs inside `ubuntu-dev2`; make sure the distrobox is up (`distrobox list`) |
+| Gradle wants to download a distribution | The wrapper is pinned to 8.14.3 and the cache normally already has it; if not, allow network once |
+| `steamworks4j 1.10.2-FAIR not found` at build time | Install the game, or `cp` the jar into `probes/necesse-sim/libs/`, or pass `-PnecesseDir=` |
+| `glfwInit()` fails on the dev box | No display in this shell; use `--headless`, or run from a desktop terminal (X11/Wayland) |
+| `classpath=FAIL (lwjgl=absent)` | Wrong arch or the natives jars are missing from `build/install/.../lib`; rebuild |
+| `extraction=FAIL ... Steam depot` | A native was loaded from `steamapps/`; do not proceed, the swap is writing into the depot |
+| `SteamAPI.init=false` on the dev box | Steam not running/logged in, or `~/.steam/sdk64/steamclient.so` missing; `--steam-optional` keeps the run green |
+| `SIM_RUN_EXIT=124` | The timeout killed it: expected for `--steam-init-fail`; otherwise raise `ODIN_TIMEOUT` or check for a dialog |
+| `ssh: Permission denied (publickey)` | `ssh-copy-id`; `ODIN_SSH_OPTS` deliberately runs in `BatchMode` |
+| Long deploy times | The distribution is ~7 MB; check Wi-Fi, or rsync once and use `run` |
+
+## 9. What cannot be validated off-device
+
+* FEX-Emu behaviour, the ARM64 Steam client, `steamclient.so` ABI/interface
+  matching, and real `SteamAPI.init()` on Armada.
+* Gamescope direct scanout, Gamescope environment pollution, MangoHud.
+* Freedreno vs. Zink/Turnip rendering, Adreno 740/830 UBWC modifier issues.
+* Steam Input / InputPlumber virtual-controller naming and Steam's
+  `SDL_GAMECONTROLLER_*` filters.
+* Actual frame times and wattage. qemu is not a performance measurement.
+
+## 10. Next steps
+
+1. Build `libsteamworks4j.so` for aarch64 from steamworks4j 1.10.2 source,
+   linked against Valve's SDK 1.64 ARM64 `libsteam_api.so`; diff its `Java_*`
+   exports against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`.
+2. Ship the pair as `SIM_PREEXTRACT` natives (or a shadow jar) and re-run the
+   sim with `--steam` on the device.
+3. Add the watchdog/fallback to `swapper/` and drive it from
+   `tools/odin/odin.sh` using the fault-injection flags.
+4. Move the toolchain into a devcontainer and add CI for the parts that do not
+   need a device (Rust tests, sim build, fingerprint against a mock depot).
+
+

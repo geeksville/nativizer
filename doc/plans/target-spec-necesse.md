@@ -4,7 +4,7 @@
 (Bazzite 45 x86_64, flatpak Steam, AMD Ryzen AI MAX+ 395 / Radeon 8060S, Mesa 26.3.1).
 
 This document pins the *actual* runtime contract of the installed game so that
-`probes/necesse-probe` and the ARM64 runtime bundle can be built against it. It
+`probes/necesse-sim` and the ARM64 runtime bundle can be built against it. It
 supersedes the guesses in `doc/plans/idea.md` (notably: the game uses **LWJGL
 3.4.1**, not 3.3.x, and a **custom `steamworks4j` 1.10.2-FAIR build**).
 
@@ -373,7 +373,7 @@ does not exist and must not be created by us (Steam file immutability).
 
 ### 3.3 Consequences for the ARM64 runtime swap
 
-These are design hypotheses to prove in `necesse-probe`, not yet validated:
+These are design hypotheses to prove in `necesse-sim`, not yet validated:
 
 * **Shadow the x86 natives via classpath order.** Run
   `java -cp <arm64-runtime-libs>:Necesse.jar StartSteamClient` instead of
@@ -514,7 +514,7 @@ The save bridge is therefore only needed when a Windows/Proton depot is used
 the host home, so the path above is authoritative. Under Armada's native Steam
 it will likewise be the user's real home.
 
-## 6. Pinned targets for `necesse-probe` / runtime bundle
+## 6. Pinned targets for `necesse-sim` / runtime bundle
 
 | Component | Pin | Notes |
 | --- | --- | --- |

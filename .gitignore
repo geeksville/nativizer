@@ -1,0 +1,21 @@
+# Build outputs
+**/build/
+.gradle/
+probes/necesse-sim/.gradle/
+probes/necesse-sim/build/
+
+# Local harness artifacts (logs, collected device output)
+artifacts/
+
+# Locally supplied vendor/game jars (never commit these)
+probes/necesse-sim/libs/*.jar
+
+# Rust
+swapper/target/
+
+# Core dumps (qemu smoke tests can produce these)
+*.core
+
+# Editor / OS noise
+*.swp
+.DS_Store

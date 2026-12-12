@@ -25,7 +25,7 @@ distrobox enter ubuntu-dev2 -- sudo apt-get install -y openjdk-17-jdk-headless
 
 Examples of what belongs inside `ubuntu-dev2`:
 
-- **JDK 17 / `javac` / Java builds** (`openjdk-17-jdk-headless` = 17.0.19 on 24.04) — needed for `probes/necesse-probe`.
+- **JDK 17 / `javac` / Java builds** (`openjdk-17-jdk-headless` = 17.0.19 on 24.04) — needed for `probes/necesse-sim`.
 - **Clang / aarch64 cross toolchains** (`gcc-aarch64-linux-gnu`, `clang`) for `libsteamworks4j.so` / JNI shim cross-compilation.
 - Any other `apt`-only dependency of the build or test tooling.
 
@@ -37,8 +37,12 @@ Examples of what belongs inside `ubuntu-dev2`:
 | `gcc` | ✅ 13.3.0 |
 | `rustc` / `cargo` | ✅ 1.96.0 (shared `~/.cargo`, same as host) |
 | `python3` | ✅ 3.12.3 |
-| `java` / `javac` / `gradle` | ❌ not installed — install JDK via apt; use the Gradle **wrapper** (apt Gradle is 4.4.1, too old) |
-| `clang`, `aarch64-linux-gnu-gcc`, `go` | ❌ not installed — install via apt if needed |
+| `java` / `javac` | ✅ OpenJDK **17.0.21.1** (`openjdk-17-jdk-headless`) |
+| Gradle | ❌ on PATH — use the committed **wrapper 8.14.3** in `probes/necesse-sim/` |
+| `gcc-aarch64-linux-gnu` | ✅ 13.3.0 (ARM64 cross-linker) |
+| `rustup target` | ✅ `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (shared `~/.rustup`) |
+| `qemu-user-static` | ✅ `qemu-aarch64-static` for ARM64 smoke tests |
+| `clang`, `go` | ❌ not installed — install via apt if needed |
 
 Other distroboxes exist but are **not** the sanctioned dev environment: `fedora-dev` (exited), `nix-devshell` (exited).
 

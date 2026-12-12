@@ -18,11 +18,12 @@ in frame times and battery drain, not in dialogs.
 
 ## Status
 
-Early days. Right now there's a read-only recon script that documents a real
-Necesse install, a design doc, and a pinned target spec. The next step is
-`probes/necesse-probe`: a small Java + LWJGL + Steamworks app that mirrors
-Necesse's runtime stack so the risky parts can be tested in a couple of seconds
-instead of a couple of minutes.
+Early days, but the reproducer is real now. `probes/necesse-sim` is a small
+Java + LWJGL + Steamworks app that mirrors Necesse's runtime stack, builds with
+a pinned Gradle wrapper, and runs on the Intel dev box against the actual game
+libraries (including a real `SteamAPI.init()`). `tools/odin` deploys and runs it
+on an ARM64 target over SSH and collects the logs. `swapper/` has a working
+fingerprinter; the watchdog and fallback are next.
 
 ## First target
 
@@ -33,12 +34,31 @@ on something real.
 ## Layout
 
 ```text
-probes/       recon script, and soon the necesse-probe reproducer
-swapper/      the launcher itself (not written yet)
-steam-proxy/  fallback bridge for x86-only Steam clients (maybe never needed)
-manifests/    per-game compatibility profiles
-doc/plans/    design doc, target spec, recon notes
+probes/inspect-necesse.sh  read-only Phase 0 recon script
+probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
+tools/odin/                deploy/run/collect harness for the ARM64 target
+swapper/                   the launcher itself (Rust; fingerprinter so far)
+steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
+manifests/                 per-game compatibility profiles
+doc/plans/                 design doc, target spec, recon notes, build & test guide
 ```
+
+## Building and testing
+
+Everything Java/Rust-built runs in the `ubuntu-dev2` distrobox (the Bazzite host
+stays pristine). Short version:
+
+```bash
+distrobox enter ubuntu-dev2 -- bash -lc \
+  'cd probes/necesse-sim && ./gradlew installDist'
+
+cd swapper && cargo test
+ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam
+```
+
+`doc/plans/build-and-test.md` has the full guide: cross-compiling for
+`aarch64-unknown-linux-gnu`, the qemu smoke test, and deploying/running on the
+Odin 3.
 
 ## Notes
 

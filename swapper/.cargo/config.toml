@@ -1,0 +1,7 @@
+# Cross-compilation settings for the ARM64 target.
+#
+# The linker comes from gcc-aarch64-linux-gnu, installed in the ubuntu-dev2
+# distrobox (never on the Bazzite host). See doc/plans/build-and-test.md.
+
+[target.aarch64-unknown-linux-gnu]
+linker = "aarch64-linux-gnu-gcc"

@@ -2,7 +2,7 @@
 
 **A Non-Destructive Runtime Swapper for Bytecode Steam Games on ARM64 Linux (Initial Target: *Necesse*, De-Risked via a Minimal Java/LWJGL/Steamworks Reproducer)**
 
-Building a tiny **"Hello World" Java + LWJGL GUI + Steamworks reproducer (`necesse-probe`)** modeled directly on *Necesse*'s exact runtime stack is a smart structural change. Instead of debugging JNI symbol mismatches, Gamescope scanout, and Steamworks shims against a full game with long load times and opaque startup logs, you get a fast, low-risk test harness that doubles as an automated regression suite for `nativizer`.
+Building a tiny **"Hello World" Java + LWJGL GUI + Steamworks reproducer (`necesse-sim`)** modeled directly on *Necesse*'s exact runtime stack is a smart structural change. Instead of debugging JNI symbol mismatches, Gamescope scanout, and Steamworks shims against a full game with long load times and opaque startup logs, you get a fast, low-risk test harness that doubles as an automated regression suite for `nativizer`.
 
 > **Revision note — reconciled with Phase 0 reconnaissance (2026-12-12).**
 > The verified contract lives in `doc/plans/target-spec-necesse.md`; raw
@@ -74,7 +74,7 @@ Two verified caveats sharpen the claim:
 * **Zero Mutation of Steam Files:** Never modify or overwrite files inside `steamapps/common/Necesse`. Steam verification, updates, and Workshop downloads remain untouched.
 * **Verified target, not guesses:** the probe pins *Necesse* **1.4.0 / build 27112537**, **Temurin 17.0.21.1+2**, **LWJGL 3.4.1+2**, **steamworks4j 1.10.2-FAIR**, the exact JVM flags, and the game's custom native loader.
 * **Measure the actual gain:** FEX-vs-native benchmarks on-device (cold launch, late-game CPU simulation, 60 FPS wattage soak) decide whether a profile ships.
-* **Reproducer-First Validation:** Mirror *Necesse*'s exact dependency versions and native-loading behavior inside a tiny open-source test app (`necesse-probe`) so every runtime, graphics, input, and Steamworks hurdle is solved in isolation before testing the real game.
+* **Reproducer-First Validation:** Mirror *Necesse*'s exact dependency versions and native-loading behavior inside a tiny open-source test app (`necesse-sim`) so every runtime, graphics, input, and Steamworks hurdle is solved in isolation before testing the real game.
 * **Deterministic Fingerprinting & Safe Fallback:** Inspect the install directory in under 20 ms before launch. On any version mismatch or early startup crash, automatically fall back to the original `%command%` (FEX-Emu).
 * **First-Class Armada OS Integration:** Hook cleanly into Armada's launch pipeline (`/usr/libexec/armada/armada-game-launch` and `/etc/armada/game-tweaks.json`) while preserving Gamescope zero-copy direct DRM scanout.
 
@@ -105,18 +105,20 @@ Two verified caveats sharpen the claim:
 
 ### Workspace Layout
 
-Keeping the reproducer and the launcher in the same monorepo lets `necesse-probe` serve as both your dev sandbox and your integration test fixture:
+Keeping the reproducer and the launcher in the same monorepo lets `necesse-sim` serve as both your dev sandbox and your integration test fixture:
 
 ```text
 nativizer/
 ├── probes/
 │   ├── inspect-necesse.sh          # Phase 0 recon script (validated)
 │   ├── SteamInitProbe.java         # minimal SteamAPI.init() probe against the game's jars
-│   └── necesse-probe/              # Phase 1 tiny Java + LWJGL + Steamworks test app
+│   └── necesse-sim/                # Phase 1 Java + LWJGL + Steamworks reproducer
+│       ├── gradlew + gradle/wrapper/  # committed Gradle 8.14.3 wrapper
 │       ├── build.gradle            # Pinned to exact JDK, LWJGL, steamworks4j versions from Phase 0
-│       ├── src/main/java/Probe.java
-│       └── mock-depot/             # Mimics Necesse's x86_64 directory layout for wrapper tests
-├── swapper/                        # Phase 3 Rust/Go `nativizer` CLI & watchdog
+│       ├── src/main/java/nativizer/sim/  # NecesseSim + env/classpath/render/audio/gamepad/steam
+│       └── mock-depot/             # (planned) mimics Necesse's x86_64 layout for wrapper tests
+├── tools/odin/                     # SSH deploy/run/collect harness for the ARM64 target
+├── swapper/                        # Phase 3 Rust `nativizer` CLI & watchdog
 ├── steam-proxy/                    # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                      # Per-AppID / per-SoC compatibility profiles
 ├── doc/plans/target-spec-necesse.md  # verified Phase 0 contract (pins every version)
@@ -126,13 +128,13 @@ nativizer/
 
 ---
 
-## 4. The New Core Addition: `necesse-probe` (Minimal Reproducer)
+## 4. The New Core Addition: `necesse-sim` (Minimal Reproducer)
 
-Rather than guessing how *Necesse* initializes its window, audio, and Steamworks bindings, **Phase 0** inspected the real install (`doc/plans/target-spec-necesse.md`) and **Phase 1** freezes those findings into `necesse-probe`—a ~200-line Java program plus build files that mimic *Necesse*'s jars, `StartSteamClient` / `GameSteamLibraryLoader` path, JVM flags, classpath order and `-datadir` handling.
+Rather than guessing how *Necesse* initializes its window, audio, and Steamworks bindings, **Phase 0** inspected the real install (`doc/plans/target-spec-necesse.md`) and **Phase 1** freezes those findings into `necesse-sim`—a ~200-line Java program plus build files that mimic *Necesse*'s jars, `StartSteamClient` / `GameSteamLibraryLoader` path, JVM flags, classpath order and `-datadir` handling.
 
-### What `necesse-probe` Exercises
+### What `necesse-sim` Exercises
 
-| Subsystem | Minimal Test Behavior in `Probe.java` | What It Proves Before Touching *Necesse* |
+| Subsystem | Minimal Test Behavior in `NecesseSim.java` | What It Proves Before Touching *Necesse* |
 | --- | --- | --- |
 | **JVM & Native Extraction** | Mimics *Necesse*'s entry path (`-cp <arm64 runtime jars>:Necesse.jar StartSteamClient`, cwd = install dir), runs `GameSteamLibraryLoader` / `SteamAPI.loadLibraries`, and checks whether `/tmp/lwjgl_<user>/3.4.1+2/arm64/` natives win over the depot's `lib/lwjgl-*-natives-linux.jar`. | Proves classpath shadowing or a pre-populated extraction dir works; verifies that a `-Dorg.lwjgl.librarypath=<natives>` flag alone is overwritten by the game loader. |
 | **OpenGL + Gamescope Scanout** | Opens a fullscreen GLFW window using the **shipped X11 GLFW** (XWayland in Game Mode), renders a 60/120 FPS moving color-bar/frame-counter quad, and logs `GL_RENDERER` / `GL_VERSION` | A/B Freedreno vs. Zink/Turnip (`MESA_LOADER_DRIVER_OVERRIDE=zink`), `TU_DEBUG=noubwc`, `MESA_GLTHREAD`, and verify direct DRM scanout via `drm_info`. Wayland-native GLFW is **not** available with the depot jars; it would need a custom GLFW build. |
@@ -142,10 +144,10 @@ Rather than guessing how *Necesse* initializes its window, audio, and Steamworks
 
 ### Why This Speeds Up Development
 
-* **Fast feedback loop:** Rebuilding `necesse-probe.jar` or the ARM64 `libsteamworks4j.so` and re-launching inside Armada Game Mode takes ~1–2 seconds instead of waiting for *Necesse*'s full asset loader.
-* **Zero ambiguity on failures:** If `necesse-probe` renders at 120 FPS on direct scanout with working gamepad input and Steamworks init, any remaining issue on real *Necesse* is immediately narrowed down to game-specific CLI flags, save paths, or extra native libraries.
+* **Fast feedback loop:** Rebuilding `necesse-sim.jar` or the ARM64 `libsteamworks4j.so` and re-launching inside Armada Game Mode takes ~1–2 seconds instead of waiting for *Necesse*'s full asset loader.
+* **Zero ambiguity on failures:** If `necesse-sim` renders at 120 FPS on direct scanout with working gamepad input and Steamworks init, any remaining issue on real *Necesse* is immediately narrowed down to game-specific CLI flags, save paths, or extra native libraries.
 * **Failure-mode fidelity:** the probe can reproduce the real Steam-init failure (dialog + hang), not just a non-zero exit, so the watchdog is tested against the behaviour the game actually exhibits.
-* **Built-in CI / regression harness:** Packaging `necesse-probe` with an x86_64 JRE inside `mock-depot/` lets you test the entire `nativizer` fingerprinter and fallback path without needing copyrighted game files.
+* **Built-in CI / regression harness:** Packaging `necesse-sim` with an x86_64 JRE inside `mock-depot/` lets you test the entire `nativizer` fingerprinter and fallback path without needing copyrighted game files.
 
 ---
 
@@ -155,7 +157,7 @@ Rather than guessing how *Necesse* initializes its window, audio, and Steamworks
 
 *Necesse* talks to Steam via a **custom `steamworks4j-1.10.2-FAIR.jar`**, which bundles an x86_64 `libsteamworks4j.so` (369 JNI `Java_*` symbols) and an x86_64 `libsteam_api.so`. The installed jar is x86-only, but the blocker behind it is gone: **Steamworks SDK 1.63+ ships `linuxarm64` libraries**, and **SDK 1.64's ARM64 `libsteam_api.so` has exact interface-version parity** with the game's bundled x86 library. Armada OS also ships an ARM64 Steam client. There is still **no offline/init-failure path** in the game.
 
-* **v0.1 (official ARM64 Steamworks — validate in `necesse-probe`):** Rebuild `libsteamworks4j.so` for `aarch64` from the 1.10.2 source (Fair patches reproduced; diff exports against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`). Link it against Valve's **SDK 1.64 ARM64 `libsteam_api.so`** and ship the pair as a shadow jar (or pre-populated LWJGL extraction dir) ahead of the depot jar. All 14 `libsteam_api` symbols the JNI needs are exported by the official library. Expected result: real Steamworks init, SteamID, stats, Workshop and input on Armada's ARM64 Steam client.
+* **v0.1 (official ARM64 Steamworks — validate in `necesse-sim`):** Rebuild `libsteamworks4j.so` for `aarch64` from the 1.10.2 source (Fair patches reproduced; diff exports against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`). Link it against Valve's **SDK 1.64 ARM64 `libsteam_api.so`** and ship the pair as a shadow jar (or pre-populated LWJGL extraction dir) ahead of the depot jar. All 14 `libsteam_api` symbols the JNI needs are exported by the official library. Expected result: real Steamworks init, SteamID, stats, Workshop and input on Armada's ARM64 Steam client.
 * **Fallback (stub / out-of-process proxy):** Keep the stub and `steam-api-proxy-x86_64` for environments whose Steam client is still x86-only, and for fault injection (`--steam-init-fail`). They are no longer the v0.2 goal for Armada/Steam Frame. A returning-false stub is still **not** acceptable in normal operation—it produces the steamfailed dialog and a hung process.
 
 ### 5.2 Save-Data & Mod Directory Continuity
@@ -164,7 +166,7 @@ The verified native path is `~/.config/Necesse/` (`saves/worlds/`, `saves/charac
 
 ### 5.3 OpenGL on Adreno 740 / 830 (Freedreno vs. Zink + Turnip)
 
-`necesse-probe` will benchmark both Mesa OpenGL paths on **Adreno 830** (Odin 3) and **Adreno 740** (Retroid Pocket 6): native Freedreno Gallium OpenGL vs. Zink over Mesa Turnip (`MESA_LOADER_DRIVER_OVERRIDE=zink`), with `MESA_GLTHREAD=true`, a wrapper-owned `MESA_SHADER_CACHE_MAX_SIZE`, and `TU_DEBUG=noubwc` if A8xx UBWC modifier mismatches break Gamescope direct scanout. On the recon host the game reports `4.6 (Compatibility Profile) Mesa 26.3.1`; the ARM driver stack will differ. The depot also contains `hs_err_pid6777.log` — a SIGSEGV in `libgallium-25.2.4.so` after ~14 minutes — so graphics soak testing is a requirement, not a courtesy.
+`necesse-sim` will benchmark both Mesa OpenGL paths on **Adreno 830** (Odin 3) and **Adreno 740** (Retroid Pocket 6): native Freedreno Gallium OpenGL vs. Zink over Mesa Turnip (`MESA_LOADER_DRIVER_OVERRIDE=zink`), with `MESA_GLTHREAD=true`, a wrapper-owned `MESA_SHADER_CACHE_MAX_SIZE`, and `TU_DEBUG=noubwc` if A8xx UBWC modifier mismatches break Gamescope direct scanout. On the recon host the game reports `4.6 (Compatibility Profile) Mesa 26.3.1`; the ARM driver stack will differ. The depot also contains `hs_err_pid6777.log` — a SIGSEGV in `libgallium-25.2.4.so` after ~14 minutes — so graphics soak testing is a requirement, not a courtesy.
 
 ### 5.4 Gamescope Windowing, Direct Scanout & Controller Input
 
@@ -185,9 +187,19 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 * **Steamworks ARM64 (same-day follow-up):** SDK **1.63** added `linuxarm64`; SDK **1.64** ARM64 has exact interface parity with Necesse's x86 lib; Armada ships an ARM64 Steam client (`sdkarm64 -> linuxarm64`). Use the official ARM64 library, not a stub. Details: `doc/plans/steamworks-arm64-recon.md`.
 * **Still to verify on-device:** official ARM64 `SteamAPI.init()` against Armada's ARM64 Steam client, depot selection under Armada/FEX, Gamescope direct scanout, Freedreno vs. Zink, Steam Input virtual-pad naming.
 
-### Phase 1: Build & Validate `necesse-probe` (Days 3–7)
+### Phase 1: Build & Validate `necesse-sim` (Days 3–7)
 
-* JDK 17 (**17.0.21.1**) is already installed inside the `ubuntu-dev2` distrobox; add a committed Gradle wrapper (apt Gradle is too old) and scaffold `probes/necesse-probe/` pinned to **Temurin 17.0.21.1+2**, **LWJGL 3.4.1**, **steamworks4j 1.10.2-FAIR**.
+> **Status 2026-12-12:** the app and build system landed as
+> `probes/necesse-sim` (Gradle wrapper 8.14.3, pinned LWJGL 3.4.1 +
+> steamworks4j 1.10.2-FAIR) and runs on the Intel dev box, including a real
+> Steamworks init against the installed Steam client. `tools/odin` adds the
+> SSH deploy/run/collect harness for the ARM64 target, and `swapper/` has a
+> working Rust fingerprinter (`match=true`, `decision=swap` on the installed
+> depot) with a validated `aarch64-unknown-linux-gnu` cross-build. Remaining:
+> the aarch64 `libsteamworks4j.so`, `mock-depot/`, and everything on-device.
+> Build/run instructions: `doc/plans/build-and-test.md`.
+
+* JDK 17 (**17.0.21.1**) is already installed inside the `ubuntu-dev2` distrobox; add a committed Gradle wrapper (apt Gradle is too old) and scaffold `probes/necesse-sim/` pinned to **Temurin 17.0.21.1+2**, **LWJGL 3.4.1**, **steamworks4j 1.10.2-FAIR**.
 * Build the first aarch64 `libsteamworks4j.so` from 1.10.2 source and link it against **Valve's SDK 1.64 ARM64 `libsteam_api.so`** (all 14 required imports are present); diff the JNI exports against the checked-in 369-symbol list.
 * Make the probe mimic *Necesse*'s real entry path (`StartSteamClient`, `GameSteamLibraryLoader`, classpath order, JVM flags, cwd) and prove classpath shadowing or pre-populated `/tmp/lwjgl_<user>/3.4.1+2/arm64/` extraction before touching the real jar.
 * Package `mock-depot/` with an x86_64 JRE so the probe runs first under FEX-Emu (baseline) and then natively under ARM64 Temurin + LWJGL + the official ARM64 Steamworks library.
@@ -197,7 +209,7 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 ### Phase 2: Manual Native Launch of Real *Necesse* (Week 2)
 
-* Apply the exact ARM64 runtime bundle and environment variables proven on `necesse-probe` to the untouched Steam `Necesse.jar` via a minimal shell harness. Preserve the verified contract: cwd = install dir, the nine G1/heap flags, and the jar as the entry point.
+* Apply the exact ARM64 runtime bundle and environment variables proven on `necesse-sim` to the untouched Steam `Necesse.jar` via a minimal shell harness. Preserve the verified contract: cwd = install dir, the nine G1/heap flags, and the jar as the entry point.
 * Verify menus, world loading, controller input, audio, and save continuity. Use `-datadir <path>` (after the jar) for a test tree; start with `-disablemods` to remove Workshop/byte-buddy variables, then re-enable mods.
 * Run initial FEX vs. native ARM64 benchmarks: cold launch, late-game 25+ settler CPU stress, 60 FPS wattage soak, `perf` flamegraphs, and `mangoapp` CSV frametimes with the HUD hidden. Also measure the fallback path (Steam-init failure) to confirm it is fast and leaves no dialog behind.
 
@@ -206,7 +218,7 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 ### Phase 3: Production `nativizer` Binary & Watchdog (Weeks 3–4)
 
 * Implement `nativizer` in Rust or Go: fingerprinter keyed on **buildid + LWJGL + steamworks4j**, runtime cache resolver with the pinned ARM64 bundle, canonical save bridge using `-datadir`, `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitizer, and a watchdog that detects **early failure markers and the Steam-init dialog/hang**, not only a non-zero exit. On failure it kills the native child and `exec`s the original FEX `%command%`.
-* Use `necesse-probe` (including `--crash-early`, `--bad-jni`, `--steam-init-fail`, `--slow-start`) as the automated test suite before wiring it into Steam launch options / `/usr/libexec/armada/armada-game-launch`. Assert that `steamapps/common/Necesse` remains byte-identical (Steam "verify integrity" is a no-op).
+* Use `necesse-sim` (including `--crash-early`, `--bad-jni`, `--steam-init-fail`, `--slow-start`) as the automated test suite before wiring it into Steam launch options / `/usr/libexec/armada/armada-game-launch`. Assert that `steamapps/common/Necesse` remains byte-identical (Steam "verify integrity" is a no-op).
 
 
 
