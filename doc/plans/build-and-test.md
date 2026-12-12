@@ -46,6 +46,22 @@ apt-get install -y temurin-17-jdk \
 rustup target add aarch64-unknown-linux-gnu
 ```
 
+### 2.1 `just` shortcuts
+
+The repo root has a `Justfile` (`just` 1.59 is in the image; `just --list`
+shows the recipes). It wraps the commands used below:
+
+| Recipe | Does |
+| --- | --- |
+| `just test` | PII guard, `cargo fmt --check`/`clippy`/`test`, sim `installDist` + a headless run, `shellcheck` |
+| `just build-sim` / `just build-launcher` / `just build-launcher-arm` | the three builds (section 3 and 5) |
+| `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |
+| `just run-n-swapped [SECS] [JAVA] [game args]` | the same with `NATIVIZER_FORCE_SWAP=1` and an optional `NATIVIZER_JAVA` |
+| `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `ODIN_LOCAL=1`) |
+
+The recipes assume the devcontainer; `run-n-intel`/`run-n-swapped` need a
+running, logged-in Steam client with the depot installed.
+
 ## 3. Build `necesse-sim`
 
 ```bash
@@ -243,7 +259,9 @@ qemu-aarch64-static -L /usr/aarch64-linux-gnu \
 ```
 
 The same command can run `fingerprint --steam-root "$HOME/.steam/steam"` against
-the x86 depot to exercise the parsers end-to-end on ARM64.
+the x86 depot to exercise the parsers end-to-end on ARM64. `just run-n-arm`
+does all of the above (build + qemu run, artifacts in `artifacts/odin/`);
+`ODIN_LOCAL=1 just run-n-arm env` exercises the argument path.
 
 Static musl builds (`aarch64-unknown-linux-musl` + `+crt-static`) are an option
 if glibc version coupling on Armada ever becomes a problem. Armada is glibc
@@ -300,8 +318,19 @@ Artifacts (`console.log`, `exit-code`, `result.json`, `last-run/`) land in
 ### 6.3 The launcher binary
 
 ```bash
-cd swapper && cargo build --release --target aarch64-unknown-linux-gnu && cd ..
+just run-n-arm                 # build + rsync + `nativizer version`, artifacts kept
+just run-n-arm env             # any nativizer subcommand
+ODIN_LOCAL=1 just run-n-arm    # same flow in this container, via qemu
+```
 
+The recipes call `tools/odin/odin.sh launcher-run`, which copies
+`swapper/target/aarch64-unknown-linux-gnu/release/nativizer` to
+`$ODIN_WORKDIR/nativizer/` and runs it with a timeout (`ODIN_TIMEOUT`), keeping
+`console.log`/`exit-code` under `artifacts/odin/<timestamp>-launcher/`. In
+`ODIN_LOCAL=1` mode the binary is run from the repo through
+`qemu-aarch64-static`. The equivalent manual steps are:
+
+```bash
 ssh odin 'mkdir -p ~/nativizer/bin'
 rsync -a swapper/target/aarch64-unknown-linux-gnu/release/nativizer \
   odin:~/nativizer/bin/

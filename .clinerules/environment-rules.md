@@ -11,6 +11,7 @@ A shell inside it shows `REMOTE_CONTAINERS=true` and the repo mounted at
 | Temurin JDK | **17** (`javac`, `javap`) for `probes/necesse-sim` |
 | Gradle | **9.7.1** via the committed wrapper `probes/necesse-sim/gradlew` |
 | Rust | **1.96.0** + `clippy`, `rustfmt`, `rust-analyzer`, target `aarch64-unknown-linux-gnu` |
+| `just` | **1.59.0** (pinned upstream musl release, verified against `SHA256SUMS`) runs the repo `Justfile` |
 | aarch64 cross toolchain | `aarch64-linux-gnu-gcc` / `g++` / binutils (`nm -D` for JNI export diffs) |
 | qemu | `qemu-aarch64-static` plus the `/usr/aarch64-linux-gnu` sysroot |
 | harness | `ssh`, `rsync`, `jq`, `shellcheck`, `ripgrep`, `file`, `gdb-multiarch` |

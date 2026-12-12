@@ -20,8 +20,12 @@ missing key fails fast instead of prompting.
 ```bash
 ODIN_HOST=odin tools/odin/odin.sh check
 ODIN_HOST=odin tools/odin/odin.sh deploy-run -- --steam --seconds 5
+ODIN_HOST=odin tools/odin/odin.sh launcher-run -- env
 ODIN_HOST=odin tools/odin/odin.sh logs
 ```
+
+The polite wrappers for the common cases live in the repo root `Justfile`:
+`just run-n-arm` (build + `launcher-run`) and `just test`.
 
 | Command | Does |
 | --- | --- |
@@ -30,6 +34,7 @@ ODIN_HOST=odin tools/odin/odin.sh logs
 | `deploy` | rsync `build/install/necesse-sim` to `$ODIN_WORKDIR/necesse-sim` |
 | `run [-- args]` | run the sim on the target with a timeout, stream output, collect artifacts |
 | `deploy-run` | `build` → `deploy` → `run` |
+| `launcher-run [-- args]` | push the aarch64 `nativizer` and run it (default `version`); qemu in local mode |
 | `collect` | pull the last run and the sim state dir |
 | `simlog [N]` | last N lines of the sim log on the target (remote debugging) |
 | `shell` | interactive shell on the target |
@@ -75,6 +80,7 @@ Every command writes `artifacts/odin/<UTC timestamp>-<command>/`:
 | `SIM_KEEP_LD_PRELOAD` | `0` | `1` = keep `LD_PRELOAD` (diagnostics only) |
 | `SIM_EXTRA_CP` | *(unset)* | extra classpath entries (colon separated) |
 | `SIM_STATE_DIR` | `~/.local/state/nativizer/necesse-sim` | sim state dir on the target |
+| `LAUNCHER_BIN` | `swapper/target/aarch64-unknown-linux-gnu/release/nativizer` | aarch64 launcher pushed by `launcher-run` |
 
 ## Testing the harness without the device
 

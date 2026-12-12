@@ -7,6 +7,7 @@ project off-device:
 | --- | --- |
 | **Temurin 17 JDK** | `probes/necesse-sim` build/run (matches the game's JVM line) |
 | **Gradle 9.7.1** | committed wrapper in `probes/necesse-sim/`, warmed by `post-create.sh` |
+| **`just` 1.59** | runs the repo `Justfile` (`just test`, `just run-n-intel`, ...) |
 | **Rust 1.96** (`cargo`, `clippy`, `rustfmt`, `rust-analyzer`) | the `swapper/` launcher |
 | **`aarch64-unknown-linux-gnu` target + `gcc/g++/binutils-aarch64-linux-gnu`** | cross-builds `swapper/`; `aarch64-linux-gnu-nm -D` diffs JNI exports |
 | **`qemu-user-static`** | runs the aarch64 launcher without the device |
@@ -19,6 +20,17 @@ the template this was cloned from are intentionally gone; nothing in this repo
 uses them.
 
 ## First build
+
+The repo `Justfile` wraps the common tasks (`just --list` shows them):
+
+```bash
+just test             # PII guard, fmt/clippy/unit tests, sim build + headless run
+just build-sim        # ./gradlew installDist
+just build-launcher   # x86_64 release binary
+just build-launcher-arm && ODIN_LOCAL=1 just run-n-arm   # ARM64 + qemu smoke
+```
+
+The underlying commands, if you prefer them directly:
 
 ```bash
 ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist

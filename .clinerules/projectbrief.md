@@ -43,7 +43,8 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 
 ```text
 nativizer/                        # repo root
-├── .devcontainer/                # dev image: JDK 17, Rust, aarch64 cross toolchain, qemu
+├── Justfile                      # just test / run-n-intel / run-n-swapped / run-n-arm
+├── .devcontainer/                # dev image: JDK 17, Rust, aarch64 cross toolchain, qemu, just
 ├── bin/                          # helper scripts (install-steam.sh: on-demand Steam client;
 │                                 #  run-necesse.sh: install + launch the real depot on Intel)
 ├── probes/

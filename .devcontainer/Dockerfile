@@ -22,6 +22,11 @@ ARG USERNAME=vscode
 # Rust toolchain pinned to the version the launcher was developed against.
 ARG RUST_VERSION=1.96.0
 
+# Task runner for the repo's Justfile. The `just` in Ubuntu noble is 1.21,
+# too old for `set shell`/variadic defaults used there, so the pinned upstream
+# musl build is installed instead (see the RUN block below).
+ARG JUST_VERSION=1.59.0
+
 USER root
 
 # --- Core build and harness tooling -------------------------------------------
@@ -38,6 +43,21 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
         ripgrep file less jq unzip \
         rsync openssh-client shellcheck \
     && rm -rf /var/lib/apt/lists/*
+
+# --- just (task runner) -------------------------------------------------------
+# The repo Justfile is the front door for the build/test/run recipes
+# (`just test`, `just run-n-intel`, `just run-n-swapped`, `just run-n-arm`).
+# Fetch the pinned release and verify it against the published checksums.
+RUN set -eux; \
+    tarball="just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz"; \
+    base="https://github.com/casey/just/releases/download/${JUST_VERSION}"; \
+    wget -q -O "/tmp/$tarball" "$base/$tarball"; \
+    wget -q -O /tmp/SHA256SUMS "$base/SHA256SUMS"; \
+    (cd /tmp && grep " $tarball\$" SHA256SUMS | sha256sum -c -); \
+    tar -xzf "/tmp/$tarball" -C /usr/local/bin just; \
+    chmod 0755 /usr/local/bin/just; \
+    rm -f "/tmp/$tarball" /tmp/SHA256SUMS; \
+    just --version
 
 # --- Java 17 ------------------------------------------------------------------
 # Temurin 17, the same distribution line the game ships (the depot JRE is

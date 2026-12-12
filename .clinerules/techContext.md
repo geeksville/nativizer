@@ -20,7 +20,7 @@
 ## Development Environment (observed 2026-12-12)
 
 - **The devcontainer is the dev environment.** `.devcontainer/` (image built from `mcr.microsoft.com/devcontainers/base:noble`) is where every build, test and `tools/odin` run happens. A shell inside it reports `REMOTE_CONTAINERS=true` and the repo is mounted at `/workspaces/nativizer`.
-- **Container toolchain:** Temurin **17** (`javac`/`javap`), Gradle **9.7.1** through the committed wrapper, Rust **1.96.0** with `clippy`/`rustfmt`/`rust-analyzer` and the `aarch64-unknown-linux-gnu` target, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static` plus the `/usr/aarch64-linux-gnu` sysroot, `gdb-multiarch`, `rsync`/`openssh-client`/`jq`/`shellcheck`, and X11/GL/ALSA/Pulse/Wayland client libs so `necesse-sim` can open a window and play a tone.
+- **Container toolchain:** Temurin **17** (`javac`/`javap`), Gradle **9.7.1** through the committed wrapper, Rust **1.96.0** with `clippy`/`rustfmt`/`rust-analyzer` and the `aarch64-unknown-linux-gnu` target, **`just` 1.59.0** for the repo `Justfile`, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static` plus the `/usr/aarch64-linux-gnu` sysroot, `gdb-multiarch`, `rsync`/`openssh-client`/`jq`/`shellcheck`, and X11/GL/ALSA/Pulse/Wayland client libs so `necesse-sim` can open a window and play a tone.
 - **Host:** Bazzite 45 (rpm-ostree, x86_64), kernel `7.3.6-ogc4.1.fc45.x86_64`. It only runs the container runtime (podman) and VS Code; **no packages are ever installed on it**. It is neither the ARM64 target nor Armada OS, so on-device validation remains mandatory for graphics/Steamworks/input.
 - **Distrobox is retired.** `ubuntu-dev2` (and `fedora-dev`, `nix-devshell`) is no longer used; tools run directly inside the devcontainer. Notes and docs that still mention distrobox are historical, and `tools/odin/odin.sh` no longer has an `ODIN_BOX`.
 - **Not in the image:** Steam client / game depots / `libsteam_api.so`, FEX-Emu, Gamescope, Adreno drivers. **Steam is installed on demand** with `bin/install-steam.sh` (i386 arch + `steam-installer`, interactive login, ~700 MB in the container home); `bin/` is on `PATH` (`on-shell-start.sh`, `remoteEnv`). `bin/run-necesse.sh` then installs appid 1169040 through the running client and launches the unmodified depot (~540 MB, container-local library) as the Intel ground truth. Do not add Steam to `.devcontainer/Dockerfile`. The `steamworks4j-1.10.2-FAIR.jar` is copyrighted and git-ignored; copy it into `probes/necesse-sim/libs/` or bind-mount a Steam library and build with `-PnecesseDir=`.
@@ -56,5 +56,6 @@
 ## Tool Usage Patterns
 
 - Git: single `main` branch, terse lowercase commit subjects (existing: `initial plan`).
+- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the run recipes. Recipes stay thin — logic lives in `bin/`, `tools/odin/` and `swapper/`.
 - No CI yet; Rust formatting/clippy are used manually in `swapper/` (24 unit tests).
 - Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`.

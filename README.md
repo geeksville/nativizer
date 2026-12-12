@@ -73,8 +73,15 @@ fallback reasons and developer variables: `doc/user-guide.md`.
 ## Building and testing
 
 The `.devcontainer/` image carries the whole toolchain (Temurin 17, Rust 1.96,
-the aarch64 cross compiler, qemu and the SSH harness tools). Open the repo in
-the container and run:
+the aarch64 cross compiler, qemu, `just` and the SSH harness tools). Open the
+repo in the container and run:
+
+```bash
+just test          # PII guard, fmt/clippy/unit tests, sim build + headless run
+just --list        # all recipes
+```
+
+Without the wrapper:
 
 ```bash
 ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
@@ -107,6 +114,14 @@ the ARM64 swap has to match:
 ```bash
 run-necesse.sh --status       # is the depot there, is Steam up, which buildid
 run-necesse.sh --timeout 90   # install if needed, launch the unmodified game
+```
+
+The same two runs through the launcher are one recipe each (Steam still needs
+to be running):
+
+```bash
+just run-n-intel              # observation: fingerprint, then Steam's command
+just run-n-swapped            # forced host-JVM swap on Intel
 ```
 
 `doc/plans/build-and-test.md` has the full guide: cross-compiling for

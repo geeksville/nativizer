@@ -28,6 +28,8 @@
 #   SIM_PREEXTRACT  directory of .so files to pre-populate the LWJGL dir
 #   SIM_KEEP_LD_PRELOAD=1  do not strip LD_PRELOAD (diagnostics only)
 #   SIM_EXTRA_CP    extra classpath entries (colon separated)
+#   LAUNCHER_BIN    aarch64 nativizer binary to push for launcher-run
+#                   (default: swapper/target/aarch64-unknown-linux-gnu/release/nativizer)
 #
 set -euo pipefail
 
@@ -43,6 +45,7 @@ ODIN_TIMEOUT="${ODIN_TIMEOUT:-120}"
 ODIN_LOCAL="${ODIN_LOCAL:-0}"
 ODIN_ARTIFACTS="${ODIN_ARTIFACTS:-$REPO_ROOT/artifacts/odin}"
 SIM_DIST="${SIM_DIST:-$REPO_ROOT/probes/necesse-sim/build/install/necesse-sim}"
+LAUNCHER_BIN="${LAUNCHER_BIN:-$REPO_ROOT/swapper/target/aarch64-unknown-linux-gnu/release/nativizer}"
 
 if [[ "$ODIN_LOCAL" == "1" ]]; then
     ODIN_WORKDIR="${ODIN_WORKDIR:-$HOME/.cache/nativizer/odin-local}"
@@ -224,6 +227,39 @@ cmd_collect() {
     info "collected into $dir"
 }
 
+cmd_launcher_run() {
+    # Run the cross-built ARM64 nativizer on the target with the given arguments
+    # (default: `version`). Local mode runs the repo binary through qemu; ssh
+    # mode copies it to $ODIN_WORKDIR/nativizer first.
+    local args=("$@")
+    [[ ${#args[@]} -gt 0 ]] || args=(version)
+    [[ -f "$LAUNCHER_BIN" ]] || \
+        die "missing $LAUNCHER_BIN -- run: just build-launcher-arm (or cargo build --release --target aarch64-unknown-linux-gnu)"
+
+    local dir bin
+    dir="$(new_artifact_dir launcher)"
+    if is_local; then
+        bin="$LAUNCHER_BIN"
+    else
+        target_mkdir "$ODIN_WORKDIR/nativizer"
+        info "deploying $(basename "$LAUNCHER_BIN") -> $ODIN_WORKDIR/nativizer ($(mode_label))"
+        # shellcheck disable=SC2086
+        rsync -a -e "ssh $ODIN_SSH_OPTS" "$LAUNCHER_BIN" "$ODIN_DEST:$ODIN_WORKDIR/nativizer/"
+        bin="$ODIN_WORKDIR/nativizer/$(basename "$LAUNCHER_BIN")"
+    fi
+
+    info "running nativizer ${args[*]} on $(mode_label) (timeout ${ODIN_TIMEOUT}s)"
+    set +e
+    remote_script "$REMOTE_DIR/run-launcher.sh" "$bin" "$ODIN_TIMEOUT" "${args[@]}" \
+        2>&1 | tee "$dir/console.log"
+    local rc=${PIPESTATUS[0]}
+    set -e
+    printf '%s\n' "$rc" > "$dir/exit-code"
+    info "exit code: $rc"
+    info "artifacts: $dir"
+    return "$rc"
+}
+
 cmd_shell() {
     if is_local; then
         exec "${SHELL:-bash}" -l
@@ -271,6 +307,8 @@ commands:
   deploy         rsync the installDist to the target work dir
   run [-- ...]   run the sim on the target, collect logs/artifacts
   deploy-run     build + deploy + run (the usual loop)
+  launcher-run [-- args...]
+                 run the aarch64 nativizer on the target (default: version)
   collect        pull the last run and the sim state dir from the target
   simlog [N]     last N lines of the sim log on the target (default 80)
   shell          interactive shell on the target
@@ -282,13 +320,15 @@ defaults for run: --steam --seconds 5
 examples:
   ODIN_LOCAL=1 $0 check                      # validate the harness in this container
   ODIN_LOCAL=1 $0 deploy-run -- --headless --no-steam
+  ODIN_LOCAL=1 $0 launcher-run -- env        # aarch64 launcher under qemu
   $0 check                                   # real device (ssh odin)
+  $0 launcher-run                            # `nativizer version` on the device
   $0 deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
   ODIN_TIMEOUT=30 $0 run -- --steam-init-fail   # verify the hang is detected
 
 configuration: ODIN_HOST, ODIN_USER, ODIN_WORKDIR, ODIN_TIMEOUT, ODIN_ARTIFACTS,
 ODIN_LOCAL, SIM_DIST, SIM_JAVA, SIM_RUNTIME, SIM_DEPOT, SIM_MODE,
-SIM_PREEXTRACT, SIM_EXTRA_CP
+SIM_PREEXTRACT, SIM_EXTRA_CP, LAUNCHER_BIN
 EOF
 }
 
@@ -305,6 +345,7 @@ main() {
         deploy) cmd_deploy ;;
         run) cmd_run "$@" ;;
         deploy-run) cmd_deploy_run "$@" ;;
+        launcher-run) cmd_launcher_run "$@" ;;
         collect) cmd_collect ;;
         simlog) cmd_simlog "$@" ;;
         shell) cmd_shell ;;

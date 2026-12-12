@@ -30,6 +30,7 @@ esac
 #     swapper/target/aarch64-unknown-linux-gnu/release/nativizer version
 
 echo "nativizer dev shell (JDK 17, Rust + aarch64 cross toolchain, qemu)"
+echo "  test everything  : just test"
 echo "  build reproducer : ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist"
 echo "  test launcher    : (cd swapper && cargo fmt --check && cargo clippy --all-targets && cargo test)"
 echo "  device           : tools/odin/odin.sh check   (ODIN_LOCAL=1 runs it in this container)"
