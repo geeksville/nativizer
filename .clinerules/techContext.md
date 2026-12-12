@@ -18,6 +18,7 @@
 | Target harness | Bash: `tools/target/target.sh` + streamed remote scripts (`facts.sh`, `run-sim.sh`, `run-launcher.sh`, `run-game.sh`, `provision-java.sh`) | Deploys/runs/collects over ssh (`TARGET_HOST`, default `frame`; ControlMaster by default); `TARGET_LOCAL=1` runs the same flow in the devcontainer. `provision-java` installs the pinned ARM64 Temurin JRE; `game-run` runs a real depot through `nativizer %command%` semantics. |
 | ARM64 JVM on the target | `target.sh provision-java` → Temurin 17.0.21.1+2 aarch64 | Pinned release + SHA-256 in `provision-java.sh`; lands in `~/.local/share/nativizer/runtimes/`; the Steam Frame has no system JVM. |
 | ARM native payloads | `native-overrides/libgdx/<v>/linux-arm64` (committed) and `native-overrides/lwjgl/<v>/linux-arm64` (`bin/fetch-lwjgl-arm64.sh`, git-ignored) | Staged into `~/.local/share/nativizer/native-overrides/.../<arch>` and injected via `-Djava.library.path`/`-Dorg.lwjgl.librarypath`; `NATIVIZER_LIBGDX_LIBS`/`NATIVIZER_LWJGL_LIBS` override. |
+| Fake Steamworks JNI (dev) | `steam-stub/build.sh` → `swapper/native-overrides/steam-stub/<arch>` (git-ignored) | `nativizer --steam-stub` / `NATIVIZER_STEAM_STUB` stages `libsteamworks4j.so` (369 no-op exports + startup overrides) and an empty `libsteam_api.so`; no achievements/Workshop/multiplayer. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
 ## Development Environment (observed 2026-12-12)

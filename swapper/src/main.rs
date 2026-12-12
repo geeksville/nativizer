@@ -285,6 +285,7 @@ fn usage() {
     println!("  --interval SECS             sample period (default 1)");
     println!("  --fps MODE                  auto|gamescope|mangohud|marker|off");
     println!("                              (auto prefers a gamescope stats pipe)");
+    println!("  --steam-stub                use the local fake Steamworks JNI (see steam-stub/)");
     println!("  --fps-marker PREFIX         parse '<PREFIX> <fps>' lines from the child");
     println!("  --report DIR                report directory (default <state>/measure)");
     println!("  --verbose                   one measurement line per sample");
@@ -304,6 +305,8 @@ fn usage() {
     println!("                               measurement equivalents of the flags above");
     println!("  NATIVIZER_GAMESCOPE_STATS=<path>  stats pipe (default $XDG_RUNTIME_DIR/");
     println!("                               gamescope-stats/stats.pipe)");
+    println!("  NATIVIZER_STEAM_STUB=1       same as --steam-stub");
+    println!("  NATIVIZER_STEAM_STUB_DIR=<dir>  explicit stub payload (arch directory)");
     println!();
     println!("logs: ~/.local/state/nativizer/last-run.log, last-fallback.log");
     println!("measurements: ~/.local/state/nativizer/measure/last.csv, last-report.*");

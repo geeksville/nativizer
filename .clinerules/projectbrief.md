@@ -69,6 +69,9 @@ nativizer/                        # repo root
 │   ├── Cargo.toml
 │   ├── .cargo/config.toml        # aarch64 linker
 │   └── src/{main.rs,launch.rs,measure.rs}
+├── steam-stub/                   # fake Steamworks JNI for dev runs (--steam-stub)
+│   ├── build.sh                  # generates + cross-compiles aarch64/x86_64 stubs
+│   └── symbols.txt               # the 369 FAIR Java_* JNI exports
 ├── steam-proxy/                  # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                    # per-AppID / per-SoC compatibility profiles
 ├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon, build & test

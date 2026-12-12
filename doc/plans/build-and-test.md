@@ -55,6 +55,7 @@ shows the recipes). It wraps the commands used below:
 | --- | --- |
 | `just test` | PII guard, `cargo fmt --check`/`clippy`/`test`, sim `installDist` + a headless run, `shellcheck` |
 | `just build-sim` / `just build-launcher` / `just build-launcher-arm` | the three builds (section 3 and 5) |
+| `just build-steam-stub` | fake Steamworks JNI for `nativizer --steam-stub` (aarch64 + x86_64) |
 | `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |
 | `just run-n-swapped [SECS] [JAVA] [game args]` | the same with `NATIVIZER_FORCE_SWAP=1` and an optional `NATIVIZER_JAVA` |
 | `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `TARGET_LOCAL=1`) |
@@ -466,6 +467,10 @@ SIM_DISPLAY=:1 SIM_XDG_RUNTIME_DIR=/run/user/1000 \
 
 # the real depot through nativizer (%command% semantics)
 GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 120
+
+# same, but with the fake Steamworks JNI (steam-stub/; no Steam features):
+just build-steam-stub
+GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game-stub 1169040 45
 ```
 
 On the Frame the measurement report uses the gamescope stats pipe

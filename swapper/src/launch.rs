@@ -52,6 +52,7 @@ pub(crate) const ENV_NO_FALLBACK: &str = "NATIVIZER_NO_FALLBACK";
 pub(crate) const ENV_STEAMWORKS_LIB: &str = "NATIVIZER_STEAMWORKS_LIB";
 pub(crate) const ENV_LIBGDX_LIBS: &str = "NATIVIZER_LIBGDX_LIBS";
 pub(crate) const ENV_LWJGL_LIBS: &str = "NATIVIZER_LWJGL_LIBS";
+pub(crate) const ENV_STEAM_STUB_DIR: &str = "NATIVIZER_STEAM_STUB_DIR";
 pub(crate) const ENV_EXTRACT_DIR: &str = "NATIVIZER_EXTRACT_DIR";
 pub(crate) const ENV_LWJGL_VERSION: &str = "NATIVIZER_LWJGL_VERSION";
 
@@ -424,10 +425,62 @@ fn find_lwjgl_bundle(version: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|dir| dir.is_dir())
 }
 
+/// The `--steam-stub` payload for this architecture (see `steam-stub/`).
+fn find_steam_stub(host_arch: &str) -> Option<PathBuf> {
+    if let Some(dir) = env::var_os(ENV_STEAM_STUB_DIR) {
+        let dir = PathBuf::from(dir);
+        if dir.join("libsteamworks4j.so").is_file() {
+            return Some(dir);
+        }
+    }
+    let relative = PathBuf::from("native-overrides/steam-stub").join(host_arch);
+    let mut candidates = vec![crate::xdg_path("XDG_DATA_HOME", ".local/share").join(&relative)];
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../../").join(&relative));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative));
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("libsteamworks4j.so").is_file())
+}
+
+/// Native Steamworks libraries to stage before the JVM starts: an explicit
+/// `NATIVIZER_STEAMWORKS_LIB` pair, or the local no-op stub from
+/// `--steam-stub`. `Err` means the requested stub payload is missing.
+fn steam_libs_dir(
+    host_arch: &str,
+    opts: &measure::Options,
+    report: &mut Report,
+) -> Result<Option<PathBuf>, &'static str> {
+    if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
+        let dir = PathBuf::from(dir);
+        report.set("steamworks_lib", dir.display().to_string());
+        report.set("steamworks_lib_kind", "explicit");
+        return Ok(Some(dir));
+    }
+    if opts.steam_stub {
+        return match find_steam_stub(host_arch) {
+            Some(dir) => {
+                report.set("steam_stub", "true");
+                report.set("steam_stub_dir", dir.display().to_string());
+                Ok(Some(dir))
+            }
+            None => {
+                report.set("steam_stub", "missing");
+                Err("steam-stub-missing")
+            }
+        };
+    }
+    Ok(None)
+}
+
 /// LWJGL finds natives by bare name (`liblwjgl.so`, `libglfw.so`, ...) on
 /// `org.lwjgl.librarypath`, so the staged directory needs no aliases.
 fn prepare_lwjgl_plan(
     fingerprint: &Fingerprint,
+    steam_libs: Option<&Path>,
     report: &mut Report,
 ) -> Result<Option<NativePlan>, &'static str> {
     let Some(version) = fingerprint.lwjgl_version.as_deref() else {
@@ -451,8 +504,8 @@ fn prepare_lwjgl_plan(
         .join(version)
         .join("aarch64");
     let mut staged = stage_native_bundle(&source, &dest)?;
-    if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
-        let mut steam = stage_native_bundle(Path::new(&dir), &dest)?;
+    if let Some(dir) = steam_libs {
+        let mut steam = stage_native_bundle(dir, &dest)?;
         staged.append(&mut steam);
         staged.sort();
         staged.dedup();
@@ -469,13 +522,14 @@ fn prepare_lwjgl_plan(
 fn prepare_native_plan(
     fingerprint: &Fingerprint,
     host_arch: &str,
+    steam_libs: Option<&Path>,
     report: &mut Report,
 ) -> Result<Option<NativePlan>, &'static str> {
     if host_arch != "aarch64" {
         return Ok(None);
     }
     if !fingerprint.libgdx {
-        return prepare_lwjgl_plan(fingerprint, report);
+        return prepare_lwjgl_plan(fingerprint, steam_libs, report);
     }
     report.set("framework", "libgdx");
     report.set("libgdx", "true");
@@ -504,8 +558,8 @@ fn prepare_native_plan(
         .join(version)
         .join("aarch64");
     let mut staged = stage_native_bundle(&source, &dest)?;
-    if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
-        let mut steam = stage_native_bundle(Path::new(&dir), &dest)?;
+    if let Some(dir) = steam_libs {
+        let mut steam = stage_native_bundle(dir, &dest)?;
         staged.append(&mut steam);
         staged.sort();
         staged.dedup();
@@ -1072,6 +1126,7 @@ fn spawn_supervised(
     java: Option<&Path>,
     packr: Option<&PackrConfig>,
     native_plan: Option<&NativePlan>,
+    steam_libs: Option<&Path>,
     sanitise_env: bool,
     mode: &str,
     measure_opts: &measure::Options,
@@ -1100,9 +1155,8 @@ fn spawn_supervised(
     }
 
     if sanitise_env {
-        if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
-            let dir = PathBuf::from(dir);
-            match shadow_natives(&dir, host_arch) {
+        if let Some(dir) = steam_libs {
+            match shadow_natives(dir, host_arch) {
                 Ok((target, names)) => {
                     report.set("steamworks_lib", dir.display().to_string());
                     report.set("extraction_dir", target.display().to_string());
@@ -1473,6 +1527,7 @@ pub(crate) fn run_command(
                     None,
                     packr.as_ref(),
                     None,
+                    None,
                     false,
                     label,
                     measure_opts,
@@ -1497,15 +1552,30 @@ pub(crate) fn run_command(
                     return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
                 }
             };
+            // Explicit NATIVIZER_STEAMWORKS_LIB pair, or the local no-op stub
+            // requested with --steam-stub.
+            let steam_libs = match steam_libs_dir(host_arch, measure_opts, &mut report) {
+                Ok(dir) => dir,
+                Err(reason) => {
+                    report.set("decision", format!("fallback-{reason}"));
+                    return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
+                }
+            };
             let native_plan = match probe.fingerprint.as_ref() {
-                Some(fingerprint) => match prepare_native_plan(fingerprint, host_arch, &mut report)
-                {
-                    Ok(plan) => plan,
-                    Err(reason) => {
-                        report.set("decision", format!("fallback-{reason}"));
-                        return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
+                Some(fingerprint) => {
+                    match prepare_native_plan(
+                        fingerprint,
+                        host_arch,
+                        steam_libs.as_deref(),
+                        &mut report,
+                    ) {
+                        Ok(plan) => plan,
+                        Err(reason) => {
+                            report.set("decision", format!("fallback-{reason}"));
+                            return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
+                        }
                     }
-                },
+                }
                 None => None,
             };
             report.set("decision", "swap");
@@ -1515,6 +1585,7 @@ pub(crate) fn run_command(
                 Some(&java),
                 packr.as_ref(),
                 native_plan.as_ref(),
+                steam_libs.as_deref(),
                 true,
                 "swap",
                 measure_opts,

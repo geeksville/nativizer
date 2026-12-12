@@ -215,6 +215,7 @@ Missing sensors become `note:` lines, never launch failures.
 | `--observe` | force observation mode on aarch64 (the FEX baseline) |
 | `--interval SECS` | sample period (default 1) |
 | `--fps auto\|gamescope\|mangohud\|marker\|off` | frame-rate source (default `auto`: gamescope → MangoHud → marker) |
+| `--steam-stub` | replace the game's Steamworks JNI with the local no-op stub (`steam-stub/`); dev/demo only |
 | `--verbose` | one measurement line per sample on stderr |
 
 Files (under the report dir): `last.csv` (per-second series, overwritten each
@@ -247,9 +248,11 @@ These are for testing and debugging. Leave them unset in normal use.
 | `NATIVIZER_FORCE_SWAP=1` | On x86_64 (and as an override on ARM64): attempt a swap even when one would normally not happen. |
 | `NATIVIZER_JAVA=<path>` | Use exactly this `bin/java` as the runtime. The architecture must match the host. |
 | `NATIVIZER_NO_FALLBACK=1` | Do not re-exec the original command when the swap fails; exit instead so the failure is visible. |
-| `NATIVIZER_STEAMWORKS_LIB=<dir>` | Copy the `.so` files from this directory into LWJGL's shared extraction directory before launch (Steamworks JNI shadowing experiment). Best effort: a jar-aware loader may re-extract its own copy. On ARM64 the same directory is also staged into the LibGDX/LWJGL override dirs. |
+| `NATIVIZER_STEAMWORKS_LIB=<dir>` | Copy the `.so` files from this directory into LWJGL's shared extraction directory before launch (Steamworks JNI shadowing experiment; takes precedence over `--steam-stub`). Best effort: a jar-aware loader may re-extract its own copy. On ARM64 the same directory is also staged into the LibGDX/LWJGL override dirs. |
 | `NATIVIZER_LIBGDX_LIBS=<dir>` | ARM64 LibGDX payload for the staged override (default: the repo's `native-overrides/libgdx/<version>/linux-arm64`). |
 | `NATIVIZER_LWJGL_LIBS=<dir>` | ARM64 LWJGL payload (`liblwjgl.so`, `libglfw.so`, `libopenal.so`, …) staged on `org.lwjgl.librarypath` when the depot jars carry only x64 natives. `bin/fetch-lwjgl-arm64.sh` fetches a payload from Maven. |
+| `NATIVIZER_STEAM_STUB=1` | Same as `--steam-stub`: stage the fake Steamworks JNI for this architecture. |
+| `NATIVIZER_STEAM_STUB_DIR=<dir>` | Explicit stub payload directory (contains `libsteamworks4j.so` + `libsteam_api.so`). |
 | `NATIVIZER_EXTRACT_DIR=<dir>` | Override the LWJGL extraction directory instead of `/tmp/lwjgl_<user>/<version>/<arch>`. |
 | `NATIVIZER_LWJGL_VERSION=<v>` | Version component of the extraction directory (default `3.4.1+2`). |
 
@@ -300,6 +303,15 @@ The real depot can be run through the wrapper on Intel too:
 ```bash
 bin/run-necesse.sh --no-install --timeout 25 \
   --nativizer swapper/target/release/nativizer
+```
+
+If the game insists on Steamworks and you do not have the (real) ARM64 JNI yet,
+the local stub can stand in — visually the game runs normally, minus every Steam
+feature (see `steam-stub/README.md`):
+
+```bash
+just build-steam-stub                 # both arches -> swapper/native-overrides/steam-stub/
+nativizer --steam-stub --measure ./jre/bin/java <depot flags> -jar Necesse.jar
 ```
 
 For the second target, the generic harness discovers the Packr launch:

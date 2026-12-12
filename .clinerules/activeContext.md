@@ -72,6 +72,22 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-12: **First native render of the real game + a reusable `steam-stub`.**
+  With the ARM64 JNI still missing, a fake Steamworks JNI now lives in
+  `steam-stub/` (`build.sh`, `symbols.txt` = the 369 FAIR `Java_*` exports,
+  `README.md`): every symbol is a no-op, with overrides that make startup pass
+  (`nativeInit`→OK, `isSteamRunning`/`isSubscribed`→true, app/build id,
+  synthetic SteamID, language/persona strings) plus an empty `libsteam_api.so`.
+  nativizer gained **`--steam-stub`** (`NATIVIZER_STEAM_STUB=1`,
+  `NATIVIZER_STEAM_STUB_DIR`) which stages that pair exactly like
+  `NATIVIZER_STEAMWORKS_LIB` (LWJGL extraction dir + override dirs; missing
+  payload → `steam-stub-missing` fallback). On the Frame the real depot then
+  reaches its menu natively: `steam_stub=true`, `decision=swap`, OpenGL 4.6
+  zink/Turnip, 76-thread aarch64 JVM, no FEX. Measured 182 s: 1.14 cores,
+  2.10 GB RSS/PSS, CPU 64/93 °C, GPU 768 MHz, **11.5 W**. `just
+  build-steam-stub` is part of `just test`. Docs: `steam-stub/README.md`,
+  `doc/plans/steamframe.md` §8, `doc/user-guide.md`.
+
 - 2026-12-12: **Verified Valve's own path is FEX, not a native JVM.** Launched the
   unmodified depot via `steam -applaunch 1169040` from ssh: Steam's
   `console_log.txt` shows `FEX-Emu/fex-compat-tool … Necesse/./jre/bin/java …
@@ -232,6 +248,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 | Power basis | Battery while discharging → summed PMIC rails (`max34417`/INA2xx `power1_input`, µW) or RAPL package + GPU → GPU-only, recorded in the report; RAPL `energy_uj` is root-only on the dev host and absent on ARM. |
 | ARM64 runtime provisioning | **`target.sh provision-java`** downloads the pinned Temurin JRE (release + SHA-256 in the script) into `~/.local/share/nativizer/runtimes/temurin-17.0.21.1+2-aarch64/`, which `resolve_runtime` already prefers. Handhelds ship no JVM. |
 | LWJGL natives on ARM | **Staged like LibGDX:** when `lwjgl_arm64_bundled=false`, nativizer copies `native-overrides/lwjgl/<ver>/linux-arm64` (or `NATIVIZER_LWJGL_LIBS`) into `native-overrides/lwjgl/<ver>/aarch64` and injects `-Dorg.lwjgl.librarypath`/`java.library.path`; missing payload → `lwjgl-natives-missing` fallback. `bin/fetch-lwjgl-arm64.sh` fetches from Maven (git-ignored). |
+| Fake Steamworks for dev runs | **`steam-stub/` + `--steam-stub`**: a no-op `libsteamworks4j.so` exporting all 369 FAIR symbols (startup overrides only) plus an empty `libsteam_api.so`, staged like `NATIVIZER_STEAMWORKS_LIB`. Built per arch into `swapper/native-overrides/steam-stub/<arch>` (git-ignored), installed under the XDG data dir. No achievements/Workshop/multiplayer; `NATIVIZER_STEAMWORKS_LIB` wins when both are set. |
 | SSH to the Frame | **ControlMaster by default** (`~/.ssh/control-%r@%h:%p`, `ControlPersist=120`): the first connection costs ~14 s, later ones milliseconds. Remote scripts receive `SIM_*`/`GAME_*` explicitly. |
 | Observation mode now spawns | Needed for measurement/signals; exit code mirrored, `--no-measure` restores pure `exec`. |
 | Game profiles | **Inspection-driven `PROFILES` table** (Necesse, Songs of Syx Demo, Space Haven); match on buildid/jar/main class/LWJGL/steamworks4j/framework + required Java major. Unknown Java apps are fingerprinted/measured but `verified=false`. |

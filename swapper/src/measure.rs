@@ -80,6 +80,7 @@ pub(crate) const ENV_MANGOHUD_LIB: &str = "NATIVIZER_MANGOHUD_LIB";
 pub(crate) const ENV_MANGOHUD_INTERVAL: &str = "NATIVIZER_MANGOHUD_LOG_INTERVAL_MS";
 pub(crate) const ENV_NO_MANGOHUD: &str = "NATIVIZER_NO_MANGOHUD";
 pub(crate) const ENV_GAMESCOPE_STATS: &str = "NATIVIZER_GAMESCOPE_STATS";
+pub(crate) const ENV_STEAM_STUB: &str = "NATIVIZER_STEAM_STUB";
 pub(crate) const ENV_VERBOSE: &str = "NATIVIZER_MEASURE_VERBOSE";
 
 use std::os::unix::fs::OpenOptionsExt;
@@ -163,6 +164,8 @@ pub(crate) struct Options {
     pub(crate) fps_marker: Option<String>,
     pub(crate) report_dir: Option<PathBuf>,
     pub(crate) verbose: bool,
+    /// Replace the game's Steamworks JNI with the local no-op stub.
+    pub(crate) steam_stub: bool,
 }
 
 impl Default for Options {
@@ -177,6 +180,7 @@ impl Default for Options {
             fps_marker: None,
             report_dir: None,
             verbose: false,
+            steam_stub: false,
         }
     }
 }
@@ -196,6 +200,9 @@ impl Options {
         }
         if let Some(value) = env_bool(ENV_VERBOSE) {
             opts.verbose = value;
+        }
+        if let Some(value) = env_bool(ENV_STEAM_STUB) {
+            opts.steam_stub = value;
         }
         if let Some(value) = env_secs(ENV_IGNORE_START) {
             opts.ignore_start = value;
@@ -272,6 +279,14 @@ pub(crate) fn parse_one(
         }
         "--verbose" => {
             opts.verbose = true;
+            Ok(Some(index + 1))
+        }
+        "--steam-stub" => {
+            opts.steam_stub = true;
+            Ok(Some(index + 1))
+        }
+        "--no-steam-stub" => {
+            opts.steam_stub = false;
             Ok(Some(index + 1))
         }
         "--ignore-start" => {
@@ -3427,6 +3442,21 @@ mod tests {
         assert_eq!(opts.fps_marker.as_deref(), Some("SIM_FPS"));
         assert_eq!(opts.report_dir.as_deref(), Some(Path::new("/tmp/report")));
         assert_eq!(argv[index], "java");
+
+        // --steam-stub is a nativizer launch flag, not a measurement one, but
+        // it shares the leading-flag parser so both wrapper and `run` modes
+        // accept it.
+        let mut opts = Options::default();
+        assert_eq!(
+            parse_one(&mut opts, &args(&["--steam-stub"]), 0).unwrap(),
+            Some(1)
+        );
+        assert!(opts.steam_stub);
+        assert_eq!(
+            parse_one(&mut opts, &args(&["--no-steam-stub"]), 0).unwrap(),
+            Some(1)
+        );
+        assert!(!opts.steam_stub);
 
         let mut opts = Options::default();
         assert!(parse_one(&mut opts, &args(&["--fps=nope"]), 0).is_err());

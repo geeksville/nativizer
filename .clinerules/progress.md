@@ -126,6 +126,9 @@
       19-sensor CPU temperature, devfreq GPU clock/temp, rail power.
 - [x] LWJGL ARM64 native override (`NATIVIZER_LWJGL_LIBS`,
       `bin/fetch-lwjgl-arm64.sh`); real depot now fails only at Steamworks.
+- [x] `steam-stub/` fake Steamworks JNI + `nativizer --steam-stub`; the real
+      depot now reaches its menu natively on the Frame (no Steam features).
+      Measured 1.14 cores / 2.10 GB RSS / 11.5 W over 182 s.
 - [ ] ARM64 `libsteamworks4j.so` + SDK 1.64 `libsteam_api.so`; then a real
       native Necesse run on the Frame.
 - [ ] Steam launch-option wiring for the FEX baseline A/B and gamescope

@@ -33,6 +33,11 @@ SteamUtilsNative_showGamepadTextInput / getEnteredGamepadTextLength /
 layer calls (Steam Input) and `getAchievementAndUnlockTime`, so a plain upstream
 build would be missing entry points the game can reach.
 
+While the real pair is being built, `steam-stub/` + `nativizer --steam-stub`
+provide a no-op JNI so the game can be run and measured visually. It is a
+development/demo tool, not a Steam implementation, and does not replace this
+plan.
+
 ## 2. Build steps
 
 1. **Toolchain**: devcontainer already has `g++-aarch64-linux-gnu`; add

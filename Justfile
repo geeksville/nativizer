@@ -42,15 +42,21 @@ build-launcher-arm:
 install-native-overrides:
     bin/install-native-overrides.sh
 
+# Fake Steamworks JNI for nativizer --steam-stub (dev/demo only; see steam-stub/).
+# Builds aarch64 + x86_64 into swapper/native-overrides/steam-stub/<arch>/.
+[doc('Build the fake Steamworks JNI used by --steam-stub')]
+build-steam-stub:
+    steam-stub/build.sh
+
 # shellcheck is limited to warnings because the existing scripts carry a few
 # info-level notes.
 [doc('PII guard, fmt/clippy/tests, sim build + headless run, measurement smoke, shellcheck')]
-test: build-sim build-launcher
+test: build-sim build-launcher build-steam-stub
     tools/check-no-pii.sh
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
-    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh tools/check-no-pii.sh probes/inspect-necesse.sh
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
     swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \
@@ -186,6 +192,16 @@ target-launcher *args: build-launcher-arm
 target-game appid="1169040" timeout="120" *args: build-launcher-arm
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
     TARGET_TIMEOUT={{timeout}} tools/target/target.sh game-run --appid {{appid}} -- "$@"
+
+# Same, but with the fake Steamworks JNI (steam-stub/) so a game that insists
+# on Steamworks can be looked at/measured without the ARM64 pair. No Steam
+# features. `just build-steam-stub` must have run and the payload must be
+# installed for the target architecture.
+[doc('Run the depot with the fake Steamworks JNI (no Steam features)')]
+target-game-stub appid="1169040" timeout="120" *args: build-launcher-arm
+    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
+    GAME_NATIVIZER_ARGS="--measure --steam-stub" TARGET_TIMEOUT={{timeout}} \
+      tools/target/target.sh game-run --appid {{appid}} -- "$@"
 
 # Cross-build the ARM64 launcher and run it on the target. With TARGET_LOCAL=1
 # (or the legacy ODIN_LOCAL=1) it runs under qemu-aarch64-static in this

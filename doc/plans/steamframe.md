@@ -224,3 +224,39 @@ from Game Mode / focused. The game itself ran fine (authenticated start, two
 Workshop mods, zink/Turnip Adreno 750, one controller) and exited cleanly when
 SIGTERM'd.
 
+## 8. First native render (demo, Steamworks stubbed)
+
+The game insists on Steamworks, so to see native ARM rendering before the real
+ARM64 JNI exists there is a **fake Steamworks JNI** in the repo:
+
+```bash
+just build-steam-stub            # steam-stub/build.sh -> swapper/native-overrides/steam-stub/<arch>/
+just target-game-stub 1169040 45 # game-run with `--measure --steam-stub`
+# direct: nativizer --steam-stub --measure ./jre/bin/java <flags> -jar Necesse.jar
+```
+
+`steam-stub/` exports all 369 FAIR `Java_*` symbols as no-ops, with a few
+overrides that make the startup checks pass (`nativeInit`→OK,
+`isSteamRunning`/`isSubscribed`→true, app/build id, a synthetic SteamID,
+language/persona strings), plus a do-nothing `libsteam_api.so`. It is a
+**development/demo tool** — no achievements, Workshop, friends or multiplayer
+(see `steam-stub/README.md`). It is not the product path and will be replaced
+by the real pair from `doc/plans/steamworks4j.md`.
+
+Validated on the Frame:
+
+* `nativizer: steam_stub=true`, `steam_stub_dir=…/native-overrides/steam-stub/aarch64`,
+  `decision=swap`, `runtime_source=runtimes`.
+* The game reaches its menu with **OpenGL 4.6 (Compatibility) zink/Turnip**, one
+  controller, `Merry Christmas!`, `Could not store Steam stats!` (expected).
+* Process tree `nativizer → temurin-17.0.21.1+2-aarch64/bin/java` (76 threads),
+  no FEX.
+* Measured (first manual run, 182 samples): 1.14 cores, 2.10 GB RSS / PSS,
+  CPU 63.9 °C avg / 92.7 °C max, GPU 768 MHz / 55.3 °C, **11.5 W SoC**.
+  A 45 s `game-run` with `--measure --steam-stub`: 1.03 cores, 1.28 GB RSS,
+  12.2 W.
+
+This proves the remaining gap is *only* the Steamworks JNI: with a real ARM64
+`libsteamworks4j.so` + Valve's `linuxarm64` `libsteam_api.so` the same launch is
+the actual product path.
+
