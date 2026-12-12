@@ -80,9 +80,10 @@ SteamAppId=1169040 SteamGameId=1169040 java \
   nativizer.sim.NecesseSim --headless --no-audio --steam-optional
 ```
 
-That baseline was captured on the Intel workstation before the devcontainer
-existed: `SteamAPI.init=true`, SteamID `<redacted:steamid64>`,
-`AppBuildId=27112537`, 51 achievements and 2 subscribed Workshop items.
+That baseline was captured on Intel and re-verified inside the devcontainer with
+Steam installed on demand (`install-steam.sh`) and logged in: `SteamAPI.init=true`,
+account `<redacted:accountid>`, `AppBuildId=27112537`, 51 achievements and 2 subscribed
+Workshop items.
 
 ## Flags
 

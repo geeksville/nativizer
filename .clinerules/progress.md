@@ -33,7 +33,7 @@
 - JDK 17 is installed in the devcontainer (`javac`/`javap`); the host remains untouched.
 - Steamworks ARM64 is verified as official: SDK 1.63+ ships `linuxarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib and exports every `libsteam_api` symbol the JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`).
 - `probes/necesse-sim` builds with the committed Gradle **9.7.1** wrapper and runs in the container: GLFW/OpenGL 4.6, OpenAL, gamepad enumeration, classpath-precedence report, and `/proc/self/maps` extraction proof.
-- A real `SteamAPI.init()` succeeds in the sim on Intel (`--steam-optional`): SteamID `<redacted:steamid64>`, `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. This is the behavioural baseline the ARM64 build must reproduce.
+- A real `SteamAPI.init()` succeeds in the devcontainer (Steam installed on demand with `bin/install-steam.sh`, logged in): account `<redacted:accountid>`, `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. A full-stack `--steam` run passes with window/GL/audio/gamepad. This is the behavioural baseline the ARM64 build must reproduce.
 - `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
 - `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 7 unit tests, `cargo fmt`/`clippy` clean.
 - `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; real ARM64 validation still needs the device.
@@ -116,9 +116,10 @@
 - 2026-12-12 — **Target testing gets its own harness** (`tools/odin`), not ad-hoc ssh commands: artifacts are always collected, and `ODIN_LOCAL=1` makes the flow testable without the device.
 - 2026-12-12 — **Rust is confirmed as the launcher language in practice** (`swapper/` crate, std-only, `cargo fmt`/`clippy`/`test` clean), with the ARM64 cross-build path proven.
 - 2026-12-12 — **Day-to-day builds move to a devcontainer.** The cloned `.devcontainer/` was rewritten for this project: Temurin 17, Rust 1.96 + aarch64 toolchain, qemu, ssh/rsync/jq, GL/X11/audio libs; the template's Python/astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/`just` stack was removed. The rule against host package installs is unchanged.
-- 2026-12-12 — **Distrobox is deprecated; the devcontainer is the dev environment.** `environment-rules.md` now points everything at `.devcontainer/` (no `ubuntu-dev2`, no `ODIN_BOX`), `tools/odin/odin.sh` runs `build` and `ODIN_LOCAL=1` directly in the current container, and the READMEs/`doc/plans/build-and-test.md` dropped their `distrobox enter` prefixes. Intel-side Steam is still absent from the image; if it becomes useful, ask the human about adding it there rather than on the host.
+- 2026-12-12 — **Distrobox is deprecated; the devcontainer is the dev environment.** `environment-rules.md` now points everything at `.devcontainer/` (no `ubuntu-dev2`, no `ODIN_BOX`), `tools/odin/odin.sh` runs `build` and `ODIN_LOCAL=1` directly in the current container, and the READMEs/`doc/plans/build-and-test.md` dropped their `distrobox enter` prefixes. *(Superseded later the same day: Steam is installed on demand with `bin/install-steam.sh` instead of being absent or baked in.)*
 - 2026-12-12 — **Gradle wrapper bumped to 9.7.1** (`089141c`) and the Cline extension was added to the devcontainer.
-- 2026-12-12 — **Steam is on demand in the devcontainer, not in the image.** `bin/install-steam.sh` enables i386, installs `steam-installer` and links `steam`; `bin/` is on `PATH` via `on-shell-start.sh` and `remoteEnv`. Verified: the client updated and reached the login window on the host display, and `~/.steam/sdk64/steamclient.so` is available. Client state is container-local, so a rebuild re-installs/re-logs in.
+- 2026-12-12 — **Steam is installed on demand, not baked in.** `bin/install-steam.sh` enables i386, installs `steam-installer`, links `steam`, and `bin/` is on `PATH` (`on-shell-start.sh` + `remoteEnv`). Client state is container-local, so a rebuild re-installs and re-logs in.
+- 2026-12-12 — **Steamworks verified in the devcontainer.** With Steam installed on demand (`bin/install-steam.sh`) and logged in as `<redacted>`, `necesse-sim` passes `--steam-optional` and a full-stack `--steam` run: `initEx=OK`, `init=true`, account <redacted:accountid>, AppBuildId 27112537, 51 achievements, 2 UGC, plus window/GL/audio/gamepad. This restores the pre-container Intel baseline inside the container.
 
 ## Immediate Next Actions
 
@@ -126,4 +127,3 @@
 2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports against the recon symbol list.
 3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` (qemu first, then the device).
 4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6.
-5. Log in to the devcontainer Steam client and re-run `necesse-sim --steam-optional` on Intel to restore the live Steamworks baseline.
