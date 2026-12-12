@@ -21,12 +21,49 @@ removing the launch option fully reverts everything.
 
 ## Requirements
 
-- A Steam game that is just bytecode plus native libraries. Today the verified
-  target is **Necesse** (appid `1169040`, build `27112537`).
-- On ARM64: an ARM64 Steam client (Armada OS) and an ARM64 JRE in nativizer's
-  runtime directory (see [ARM64 runtimes](#arm64-runtimes)).
+- A Steam game that is just bytecode plus native libraries. Verified profiles
+  today: **Necesse** (appid `1169040`, build `27112537`, Java 17, LWJGL 3.4.1,
+  Steamworks) and the **Songs of Syx demo** (appid `1279600`, Java 21, Packr
+  launcher, bundled LWJGL with arm64 natives). Unknown Java games are
+  fingerprinted and measured, but stay inspect-only on ARM until a profile is
+  verified.
+- On ARM64: an ARM64 Steam client (Armada OS) and an ARM64 runtime in nativizer's
+  runtime directory (see [ARM64 runtimes](#arm64-runtimes)). The runtime must be
+  at least the profile's Java major (17 for Necesse, 21 for Songs of Syx).
 - The `nativizer` binary somewhere on your `PATH`, e.g.
   `~/.local/bin/nativizer`. No root, no installation into the game folder.
+
+## Inspecting a game
+
+The launcher identifies the app from `SteamAppId`/`SteamGameId` (set by Steam)
+or `--appid`, then reads the install facts instead of assuming a title:
+
+```bash
+nativizer fingerprint --appid 1169040
+nativizer fingerprint --appid 1279600
+nativizer fingerprint --game-dir "/path/to/Some Game" --appid 123456
+```
+
+Key lines: `profile`, `verified`, `launcher` (`java` or `packr`), `main_jar`,
+`main_class`, `lwjgl_bundled`, `jre_arch`, `depot`, `match`, `decision`. For a
+Packr game it also prints `packr_classpath`/`packr_vmargs` from `config.json`.
+A verified `match=true` profile may swap on ARM; unknown apps print
+`verified=false` and stay inspect-only there.
+
+## Profiles and unknown games
+
+A profile pins the contract (`buildid`, LWJGL/steamworks4j versions, main
+jar/class, required Java major). A mismatch falls back rather than “trying
+anyway”. Unknown app ids get the generic Java treatment: fingerprint, observation
+and measurement work, but the ARM swap is refused (`unverified-profile`) unless
+`NATIVIZER_FORCE_SWAP=1`; that is deliberate so a game update cannot silently
+produce a broken native launch. `nativizer env` lists the known profiles.
+
+Native **Packr** launchers are handled without a game-specific command: if the
+launch argv is `./songsofsyx` (or similar) and the game ships a
+`config.json` with `mainClass`/`classPath`, the swap runs
+`<runtime>/bin/java <vmArgs> -cp <classPath> <mainClass>` from the install dir.
+Observation mode still runs the original launcher untouched.
 
 ## Build it
 
@@ -107,6 +144,8 @@ Common fallback reasons:
 | `version-mismatch` | The game build no longer matches the pinned versions (Steam updated the game). Wait for a profile update, or use the original launch command. |
 | `fingerprint-failed` | The game directory could not be read; check that the launch option runs with the game's working directory. |
 | `runtime-missing` / `host-jvm-missing` | No ARM64 runtime (or host JVM) was found. Install one, or set `NATIVIZER_JAVA`. |
+| `runtime-too-old` | The selected JVM is older than the profile's Java major (e.g. Java 17 for a Java-21 game). Install a newer runtime. |
+| `unverified-profile` | The app is a generic/unknown Java game. Add a verified profile, or use `NATIVIZER_FORCE_SWAP=1` for a developer experiment. |
 | `runtime-arch-mismatch` | The selected JVM does not match the host CPU. |
 | `failure-marker:<text>` | The game printed a known fatal startup message (for example `Could not load platform`); nativizer stopped it and re-ran the original command. |
 | `early-exit:<code>` | The swapped game exited non-zero within the 10 s watchdog window. |
@@ -234,6 +273,21 @@ bin/run-necesse.sh --no-install --timeout 25 \
   --nativizer swapper/target/release/nativizer
 ```
 
+For the second target, the generic harness discovers the Packr launch:
+
+```bash
+bin/run-steam-game.sh --appid 1279600 --status
+bin/run-steam-game.sh --appid 1279600 --timeout 15 \
+  --nativizer swapper/target/release/nativizer --measure --ignore-start 5
+# forced mechanism proof on Intel (the demo's own Java 21):
+NATIVIZER_FORCE_SWAP=1 \
+NATIVIZER_JAVA="$HOME/.steam/steam/steamapps/common/Songs of Syx Demo/jre/bin/java" \
+  bin/run-steam-game.sh --appid 1279600 --timeout 15 \
+  --nativizer swapper/target/release/nativizer --measure --ignore-start 5
+```
+
+`just run-syx 30` / `just measure-syx 60 5` wrap the same commands.
+
 ## Privacy
 
 The game's own logs (`~/.config/Necesse/latest-log.txt`) and the console copies
@@ -243,10 +297,15 @@ commits. See `.clinerules/privacy-rules.md`.
 
 ## What this phase does not do yet
 
-- No performance claim: the Intel swap is the same architecture. ARM64
-  performance (and a FEX-free launch) is measured in Phase 2.
+- No ARM64 performance claim yet: the Intel swap is the same architecture. ARM64
+  performance (and a FEX-free launch) is measured in Phase 2; the Songs of Syx
+  demo is the second verified profile.
 - No save bridge yet: `-datadir` is passed through untouched.
 - No Armada manifest integration or Steam proxy.
 - ARM64 Steamworks still needs the rebuilt `libsteamworks4j.so` pair (Phase 2);
-  `NATIVIZER_STEAMWORKS_LIB` only exercises the shadowing path.
+  `NATIVIZER_STEAMWORKS_LIB` only exercises the shadowing path. The Songs of Syx
+  demo bundles Steamworks entries in its fat jar (x86 JNI in the demo); verify
+  whether it initializes Steamworks on ARM before relying on the native swap.
+- No LibGDX adapter yet (Space Haven is the next engine after the Packr/LWJGL
+  path).
 

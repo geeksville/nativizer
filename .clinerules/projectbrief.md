@@ -19,9 +19,10 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 - Armada ships an **ARM64 Steam client** with **FEX** for x86 games and **Proton** for Windows titles; native ARM64 binaries use the ARM64 runtime.
 - Wrapper must fit Armada's launch pipeline: `/usr/libexec/armada/armada-game-launch`, `/etc/armada/game-tweaks.json`, `gamescope-session-plus@steam.service`.
 
-## First Target Game
+## Target Games
 
 - **Necesse** (Steam AppID `1169040`): verified **Temurin 17.0.21.1+2 + LWJGL 3.4.1+2 + custom `steamworks4j` 1.10.2-FAIR**, game 1.4.0 / build 27112537.
+- **Songs of Syx demo** (appid `1279600`, build 21240577): bundled Java 21.0.9, fat `SongsOfSyx.jar` with per-platform (including arm64) LWJGL natives, Packr `songsofsyx` + `config.json` (`init.MainLaunchLauncher`, `-Xmx1G`), bundled Steamworks entries.
 - Game logic lives in platform-independent bytecode (`Necesse.jar`), so only the runtime needs swapping.
 - Steamworks ARM64 is officially available (SDK 1.63+); use **SDK 1.64 ARM64 `libsteam_api.so`** with the rebuilt ARM64 JNI.
 
@@ -45,8 +46,8 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 nativizer/                        # repo root
 ├── Justfile                      # just test / run-n-intel / run-n-swapped / run-n-arm
 ├── .devcontainer/                # dev image: JDK 17, Rust, aarch64 cross toolchain, qemu, just
-├── bin/                          # helper scripts (install-steam.sh: on-demand Steam client;
-│                                 #  run-necesse.sh: install + launch the real depot on Intel)
+├── bin/                          # helper scripts (install-steam.sh, run-necesse.sh,
+│                                 #  run-steam-game.sh: generic app-id harness)
 ├── probes/
 │   ├── inspect-necesse.sh        # Phase 0 recon script vs. real Steam install
 │   ├── SteamInitProbe.java       # minimal SteamAPI.init() probe against the game's jars

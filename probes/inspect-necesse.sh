@@ -6,6 +6,7 @@
 # Environment overrides:
 #   APPID=1169040     Steam AppID to inspect (default: Necesse)
 #   STEAM_ROOT=...    Steam root (auto-detected: native, then Flatpak)
+#   GAME_LOG=...      game log to inspect (default: the Necesse log when APPID=1169040)
 #
 # Options:
 #   --hashes          also print sha256 sums of the game jars
@@ -123,11 +124,18 @@ report() {
   section "Install inventory"
   find "$GAME" -maxdepth 1 -type f -printf '%10s  %f\n' | sort -k2
   echo "lib jars: $(find "$GAME/lib" -maxdepth 1 -name '*.jar' 2>/dev/null | wc -l)"
+  echo "root jars: $(find "$GAME" -maxdepth 1 -name '*.jar' 2>/dev/null | wc -l)"
   for d in natives controller_config locale; do
     [[ -d "$GAME/$d" ]] && echo "$d/: present" || true
   done
-  if [[ -f "$GAME/Necesse.jar" ]] && have unzip; then
-    echo "Main-Class: $(unzip -p "$GAME/Necesse.jar" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^Main-Class: //p')"
+  MAINJAR="$(find "$GAME" -maxdepth 1 -name '*.jar' -printf '%s %p\n' 2>/dev/null | sort -nr | head -n1 | cut -d' ' -f2- || true)"
+  if [[ -n "$MAINJAR" ]] && have unzip; then
+    echo "main jar:   $(basename "$MAINJAR")"
+    echo "Main-Class: $(unzip -p "$MAINJAR" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^Main-Class: //p')"
+  fi
+  if [[ -f "$GAME/config.json" ]]; then
+    echo "Packr config.json (mainClass/classPath/vmArgs drive the launch):"
+    sed 's/^/  /' "$GAME/config.json"
   fi
 
   if [[ -f "$GAME/jre/release" ]]; then
@@ -146,6 +154,12 @@ report() {
     v="$(basename "$f" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
     printf '  %-42s %s\n' "$(basename "$f")" "${v:-?}"
   done
+  if [[ -n "${MAINJAR:-}" && -f "$MAINJAR" ]] && have unzip; then
+    echo "  bundled in $(basename "$MAINJAR"):"
+    unzip -l "$MAINJAR" 2>/dev/null |
+      awk '$4 ~ /^org\/lwjgl\// {n++} $4 ~ /^META-INF\/(linux|windows|macos)\/[a-z0-9]+\/org\/lwjgl\// {print "    " $4} END {if (n) print "    classes: " n}' |
+      head -n 12 || true
+  fi
   if have unzip; then
     for f in "$GAME"/lib/lwjgl-*-natives-linux.jar; do
       [[ -f "$f" ]] || continue
@@ -187,15 +201,27 @@ report() {
       fi
     fi
   else
-    echo "not found"
+    if [[ -n "${MAINJAR:-}" && -f "$MAINJAR" ]] && have unzip; then
+      local hits
+      hits="$(unzip -l "$MAINJAR" 2>/dev/null | grep -ciE 'steamworks4j|libsteam_api|com/codedisaster/steamworks' || true)"
+      if (( hits > 0 )); then
+        echo "not a separate jar; ${hits} Steamworks-related entries are bundled in $(basename "$MAINJAR")"
+      else
+        echo "not found (separate jars or bundled entries)"
+      fi
+    else
+      echo "not found"
+    fi
   fi
 
   section "Game log (last run)"
-  local log
-  log="$(ls -t "$HOME/.config/Necesse/latest-log.txt" \
-               "$HOME/.var/app/com.valvesoftware.Steam/.config/Necesse/latest-log.txt" \
-               2>/dev/null | head -n1 || true)"
-  if [[ -n "$log" ]]; then
+  local log="${GAME_LOG:-}"
+  if [[ -z "$log" ]]; then
+    case "$APPID" in
+      1169040) log="$HOME/.config/Necesse/latest-log.txt" ;;
+    esac
+  fi
+  if [[ -n "$log" && -f "$log" ]]; then
     echo "log: $log"
     grep -E '(OS arch|Java version|Java path|LWJGL version|Root path|AppData path|Working dir|Natives path):' "$log" |
       sed -E 's/^\[[^]]+\][[:space:]]*/  /' || true
@@ -204,32 +230,39 @@ report() {
     grep -E 'Launched game with arguments:' "$log" | sed -E 's/^\[[^]]+\] /  /' || true
     grep -E 'Started client|authentication' "$log" | tail -n2 | sed -E 's/^\[[^]]+\] /  /' || true
   else
-    echo "no latest-log.txt found (game has not been launched by this user)"
+    echo "no known log for appid $APPID (set GAME_LOG=/path/to/latest-log.txt)"
   fi
 
   section "Launch contract"
-  local p first found=0
-  for p in $(pgrep -f 'Necesse\.jar' 2>/dev/null || true); do
-    [[ -r "/proc/$p/cmdline" ]] || continue
-    first="$(tr '\0' '\n' < "/proc/$p/cmdline" 2>/dev/null | head -n1 || true)"
-    case "$first" in
-      */jre/bin/java)
-        found=1
-        echo "running java pid $p:"
-        tr '\0' ' ' < "/proc/$p/cmdline" | sed 's/ $//; s/^/  /'
-        echo
-        echo "  selected environment:"
-        tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null |
-          grep -E '^(SteamAppId|SteamGameId|SteamClientLaunch|SteamEnv|SteamOverlayGameId|LD_PRELOAD|LD_LIBRARY_PATH|SDL_|MESA_|__GL_)=' |
-          sed 's/^/    /' || true
-        ;;
-    esac
+  local p found=0 game_real
+  game_real="$(readlink -f "$GAME" 2>/dev/null || printf '%s' "$GAME")"
+  for p in $(pgrep -x java 2>/dev/null || true) $(pgrep -x songsofsyx 2>/dev/null || true); do
+    [[ "$(readlink -f "/proc/$p/cwd" 2>/dev/null || true)" == "$game_real" ]] || continue
+    found=1
+    echo "running pid $p:"
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | sed 's/ $//; s/^/  /'
+    echo
+    echo "  selected environment:"
+    tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null |
+      grep -E '^(SteamAppId|SteamGameId|SteamClientLaunch|SteamEnv|SteamOverlayGameId|LD_PRELOAD|LD_LIBRARY_PATH|SDL_|MESA_|__GL_)=' |
+      sed 's/^/    /' || true
   done
   if (( ! found )); then
-    echo "game not running; Steam's launch config for this depot is:"
+    echo "game not running; discovered launch for this depot:"
     echo "  cwd = $GAME"
-    echo "  <jre>/bin/java <flags from log> -jar Necesse.jar"
-    echo "  (game arguments come after 'Necesse.jar', e.g. -datadir <path>)"
+    if [[ -f "$GAME/config.json" ]] && have jq; then
+      printf '  java %s -cp %s %s  (Packr config.json)\n' \
+        "$(jq -r '(.vmArgs // []) | join(" ")' "$GAME/config.json" 2>/dev/null || true)" \
+        "$(jq -r '(.classPath // []) | join(":")' "$GAME/config.json" 2>/dev/null || true)" \
+        "$(jq -r '.mainClass // ""' "$GAME/config.json" 2>/dev/null || true)"
+    elif [[ -f "$GAME/config.json" ]]; then
+      echo "  Packr config.json (see inventory above; install jq for a summary)"
+    fi
+    if [[ -x "$GAME/songsofsyx" ]]; then
+      echo "  ./songsofsyx  (native Packr launcher; nativizer substitutes the JVM from config.json)"
+    elif [[ -n "${MAINJAR:-}" && -f "$MAINJAR" ]]; then
+      echo "  ./jre/bin/java ${JAVA_FLAGS:-<profile flags>} -jar $(basename "$MAINJAR")"
+    fi
     [[ -f "$GAME/StartServer.sh" ]] && { echo "StartServer.sh:"; sed 's/^/  /' "$GAME/StartServer.sh"; }
   fi
 

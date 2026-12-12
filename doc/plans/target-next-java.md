@@ -1,5 +1,29 @@
 Both ***Songs of Syx*** and ***Space Haven*** are **outstanding next targets** for your Rust nativizer—and they sit in the exact right order of difficulty right after *Necesse*.
 
+> **Verified in this repo (2026-12-12, Songs of Syx *demo*, appid `1279600`).**
+> The demo is installed and works through nativizer:
+>
+> * buildid `21240577`, install dir `Songs of Syx Demo`; bundled **Java 21.0.9**
+>   (`jre/release` has `JAVA_VERSION` but no `OS_ARCH`; the launcher reads the
+>   `jre/bin/java` ELF header instead).
+> * one fat `SongsOfSyx.jar` (no `lib/` jars), with per-platform LWJGL natives
+>   under `META-INF/{linux/arm64,linux/x64,...}`; Steamworks4j entries are
+>   bundled too (158 entries) — verify whether the game initializes Steamworks
+>   on ARM, and supply the ARM64 JNI if it does.
+> * Packr `songsofsyx` launcher + `config.json`:
+>   `classPath=["SongsOfSyx.jar"]`, `mainClass="init.MainLaunchLauncher"`,
+>   `vmArgs=["-Xmx1G"]`. Nativizer reads this and substitutes
+>   `<java> -Xmx1G -cp SongsOfSyx.jar init.MainLaunchLauncher`.
+> * profile `Songs of Syx Demo` is verified with `required_java=21`; unknown
+>   app ids stay inspect-only on ARM (`unverified-profile`) without
+>   `NATIVIZER_FORCE_SWAP=1`.
+> * measured on Intel: observation `fps=60.0`, RSS 283 MB (includes the Packr
+>   launcher process), 1.07 cores; forced Packr swap with the demo's own Java 21
+>   `fps=59.8`, `decision=swap`, `launcher=packr`.
+> * try it with `just status-game 1279600`, `just run-syx 20`,
+>   `just measure-syx 20 5`, or `bin/run-steam-game.sh`.
+
+
 ***Songs of Syx*** is almost a 1:1 drop-in for your existing *Necesse* LWJGL 3 pipeline, whereas ***Space Haven*** is the cleanest stepping stone to add **LibGDX** support (which then unlocks *Slay the Spire*, *Mindustry*, and *Slice & Dice*).
 
 ### Side-by-Side Comparison for Your Rust Nativizer

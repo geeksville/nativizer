@@ -43,7 +43,7 @@ unsafe extern "C" {
 use crate::measure;
 use crate::{
     classify_depot, find_default_steam_root, fingerprint_game_dir, fingerprint_steam_root, Depot,
-    Fingerprint, APPID,
+    Fingerprint, PackrConfig, DEFAULT_APPID,
 };
 
 pub(crate) const ENV_FORCE_SWAP: &str = "NATIVIZER_FORCE_SWAP";
@@ -72,6 +72,7 @@ const FAILURE_MARKERS: [&str; 6] = [
 pub(crate) struct Hints {
     pub(crate) steam_root: Option<PathBuf>,
     pub(crate) game_dir: Option<PathBuf>,
+    pub(crate) appid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +216,7 @@ fn choose_mode(
 fn choose_mode_opts(
     host_arch: &str,
     force: bool,
-    java_present: bool,
+    launchable: bool,
     scoped: bool,
     fingerprint: Option<&Fingerprint>,
     observe: bool,
@@ -231,7 +232,7 @@ fn choose_mode_opts(
     if !supported {
         return Mode::Fallback("unsupported-host-arch");
     }
-    if !java_present {
+    if !launchable {
         return Mode::Fallback("no-jvm-in-command");
     }
     if let Some(fingerprint) = fingerprint {
@@ -244,13 +245,20 @@ fn choose_mode_opts(
         }
     }
     if host_arch == "aarch64" && !force {
-        if scoped && fingerprint.is_none() {
-            return Mode::Fallback("fingerprint-failed");
+        let Some(fingerprint) = fingerprint else {
+            return if scoped {
+                Mode::Fallback("fingerprint-failed")
+            } else {
+                Mode::Swap
+            };
+        };
+        // Only verified profiles may swap by default; unknown apps need the
+        // developer force flag until a profile pins their runtime contract.
+        if !fingerprint.verified() {
+            return Mode::Fallback("unverified-profile");
         }
-        if let Some(fingerprint) = fingerprint {
-            if scoped && !fingerprint.matches_pins() {
-                return Mode::Fallback("version-mismatch");
-            }
+        if scoped && !fingerprint.matches_profile() {
+            return Mode::Fallback("version-mismatch");
         }
     }
     Mode::Swap
@@ -304,6 +312,17 @@ fn shell_join(argv: &[String]) -> String {
         .join(" ")
 }
 
+/// Builds the Java argv for a Packr `config.json` launch.
+fn packr_args(config: &PackrConfig) -> Vec<OsString> {
+    let mut args: Vec<OsString> = config.vm_args.iter().map(OsString::from).collect();
+    args.push(OsString::from("-cp"));
+    args.push(OsString::from(config.class_path.join(":")));
+    args.push(OsString::from(
+        config.main_class.clone().unwrap_or_default(),
+    ));
+    args
+}
+
 struct Probe {
     fingerprint: Option<Fingerprint>,
     /// True when the command or the caller ties this launch to a game install,
@@ -312,23 +331,23 @@ struct Probe {
     error: Option<String>,
 }
 
-fn probe_fingerprint(argv: &[String], hints: &Hints) -> Probe {
+fn probe_fingerprint(argv: &[String], hints: &Hints, appid: u32, steam_scoped: bool) -> Probe {
     if let Some(dir) = &hints.game_dir {
-        return probe_game_dir(dir, true, hints.steam_root.as_deref());
+        return probe_game_dir(dir, true, hints.steam_root.as_deref(), appid);
     }
     if let Some(dir) = jar_dir(argv) {
-        return probe_game_dir(&dir, true, hints.steam_root.as_deref());
+        return probe_game_dir(&dir, true, hints.steam_root.as_deref(), appid);
     }
     match hints.steam_root.clone().or_else(find_default_steam_root) {
-        Some(root) => match fingerprint_steam_root(&root) {
+        Some(root) => match fingerprint_steam_root(&root, appid) {
             Ok(fingerprint) => Probe {
                 fingerprint: Some(fingerprint),
-                scoped: false,
+                scoped: steam_scoped,
                 error: None,
             },
             Err(err) => Probe {
                 fingerprint: None,
-                scoped: false,
+                scoped: steam_scoped,
                 error: Some(err.to_string()),
             },
         },
@@ -353,14 +372,14 @@ fn same_dir(left: Option<&Path>, right: &Path) -> bool {
 /// Fingerprints a game directory from the command. The appmanifest is the only
 /// source of `buildid`, so when the directory is the installed depot we prefer
 /// the Steam-root fingerprint (same files, complete pins).
-fn probe_game_dir(dir: &Path, scoped: bool, steam_root: Option<&Path>) -> Probe {
-    match fingerprint_game_dir(dir, None, None) {
+fn probe_game_dir(dir: &Path, scoped: bool, steam_root: Option<&Path>, appid: u32) -> Probe {
+    match fingerprint_game_dir(appid, dir, None, None) {
         Ok(fingerprint) => {
             let root = steam_root
                 .map(Path::to_path_buf)
                 .or_else(find_default_steam_root);
             if let Some(root) = root {
-                if let Ok(acf) = fingerprint_steam_root(&root) {
+                if let Ok(acf) = fingerprint_steam_root(&root, appid) {
                     if same_dir(acf.game_dir.as_deref(), dir) {
                         return Probe {
                             fingerprint: Some(acf),
@@ -386,7 +405,7 @@ fn probe_game_dir(dir: &Path, scoped: bool, steam_root: Option<&Path>) -> Probe 
 
 fn add_fingerprint_facts(report: &mut Report, fingerprint: &Fingerprint) {
     let depot = classify_depot(fingerprint);
-    let matched = fingerprint.matches_pins();
+    let matched = fingerprint.matches_profile();
     report.set(
         "game_dir",
         fingerprint
@@ -395,6 +414,15 @@ fn add_fingerprint_facts(report: &mut Report, fingerprint: &Fingerprint) {
             .map(|dir| dir.display().to_string())
             .unwrap_or_else(|| "<unknown>".to_string()),
     );
+    report.set("appid", fingerprint.appid.to_string());
+    report.set(
+        "profile",
+        fingerprint
+            .profile
+            .map(|profile| profile.name)
+            .unwrap_or("generic-java"),
+    );
+    report.set("verified", fingerprint.verified().to_string());
     report.set(
         "buildid",
         fingerprint
@@ -418,21 +446,40 @@ fn add_fingerprint_facts(report: &mut Report, fingerprint: &Fingerprint) {
     );
     report.set(
         "lwjgl_version",
-        fingerprint
-            .lwjgl_version
-            .clone()
-            .unwrap_or_else(|| "<unknown>".into()),
+        fingerprint.lwjgl_version.clone().unwrap_or_else(|| {
+            if fingerprint.lwjgl_bundled {
+                "bundled".to_string()
+            } else {
+                "<unknown>".to_string()
+            }
+        }),
     );
     report.set(
         "steamworks4j",
-        fingerprint
-            .steamworks4j
-            .clone()
-            .unwrap_or_else(|| "<unknown>".into()),
+        fingerprint.steamworks4j.clone().unwrap_or_else(|| {
+            if fingerprint.steamworks4j_bundled {
+                "bundled".to_string()
+            } else {
+                "<unknown>".to_string()
+            }
+        }),
     );
+    report.set("launcher", fingerprint.launcher.as_str());
+    if let Some(jar) = &fingerprint.main_jar {
+        report.set("main_jar", jar.clone());
+    }
+    if let Some(class) = &fingerprint.main_class {
+        report.set("main_class", class.clone());
+    }
+    if let Some(packr) = &fingerprint.packr {
+        report.set("packr_classpath", packr.class_path.join(":"));
+        report.set("packr_vmargs", packr.vm_args.join(" "));
+    }
+    if let Some(required) = fingerprint.required_java() {
+        report.set("required_java", required.to_string());
+    }
     report.set("depot", depot.as_str());
     report.set("match", matched.to_string());
-    report.set("appid", APPID.to_string());
 }
 
 /// Reads `<java_home>/release`, following symlinks (`/usr/bin/java`).
@@ -461,8 +508,8 @@ fn host_java() -> Option<PathBuf> {
 }
 
 /// First runtime under `<runtimes>/*/bin/java` whose reported architecture
-/// matches the host.
-fn find_runtime(root: &Path, host_arch: &str) -> Option<PathBuf> {
+/// (and Java major, when the profile needs one) matches.
+fn find_runtime(root: &Path, host_arch: &str, required_java: Option<u32>) -> Option<PathBuf> {
     let mut entries: Vec<PathBuf> = fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)
@@ -473,7 +520,9 @@ fn find_runtime(root: &Path, host_arch: &str) -> Option<PathBuf> {
     entries
         .into_iter()
         .map(|dir| dir.join("bin/java"))
-        .find(|java| java.is_file() && arch_matches(java, host_arch))
+        .find(|java| {
+            java.is_file() && arch_matches(java, host_arch) && java_satisfies(java, required_java)
+        })
 }
 
 fn arch_matches(java: &Path, host_arch: &str) -> bool {
@@ -484,40 +533,87 @@ fn arch_matches(java: &Path, host_arch: &str) -> bool {
     }
 }
 
-fn check_runtime_arch(java: PathBuf, host_arch: &str) -> Result<PathBuf, &'static str> {
-    match java_release(&java).and_then(|release| release.get("OS_ARCH").cloned()) {
-        Some(arch) if normalize_arch(&arch) != normalize_arch(host_arch) => {
-            Err("runtime-arch-mismatch")
-        }
-        _ => Ok(java),
+fn java_major(java: &Path) -> Option<u32> {
+    let release = java_release(java)?;
+    let version = release
+        .get("JAVA_VERSION")
+        .or_else(|| release.get("JAVA_RUNTIME_VERSION"))?;
+    let major = if let Some(rest) = version.strip_prefix("1.") {
+        rest.split('.').next()?
+    } else {
+        version.split('.').next()?
+    };
+    major.parse().ok()
+}
+
+fn java_satisfies(java: &Path, required_java: Option<u32>) -> bool {
+    match (required_java, java_major(java)) {
+        (Some(required), Some(major)) => major >= required,
+        _ => true,
     }
 }
 
-fn resolve_runtime(host_arch: &str, report: &mut Report) -> Result<PathBuf, &'static str> {
+fn check_runtime(
+    java: PathBuf,
+    host_arch: &str,
+    required_java: Option<u32>,
+) -> Result<PathBuf, &'static str> {
+    match java_release(&java).and_then(|release| release.get("OS_ARCH").cloned()) {
+        Some(arch) if normalize_arch(&arch) != normalize_arch(host_arch) => {
+            return Err("runtime-arch-mismatch");
+        }
+        _ => {}
+    }
+    if !java_satisfies(&java, required_java) {
+        return Err("runtime-too-old");
+    }
+    Ok(java)
+}
+
+fn resolve_runtime(
+    host_arch: &str,
+    required_java: Option<u32>,
+    report: &mut Report,
+) -> Result<PathBuf, &'static str> {
+    if let Some(required) = required_java {
+        report.set("required_java", required.to_string());
+    }
     if let Some(value) = env::var_os(ENV_JAVA) {
         let java = PathBuf::from(value);
         if !java.is_file() {
             return Err("java-override-missing");
         }
         report.set("runtime_source", "override");
-        return check_runtime_arch(java, host_arch);
+        if let Some(major) = java_major(&java) {
+            report.set("java_major", major.to_string());
+        }
+        return check_runtime(java, host_arch, required_java);
     }
     if host_arch == "aarch64" {
         let data = crate::xdg_path("XDG_DATA_HOME", ".local/share");
-        if let Some(java) = find_runtime(&data.join("runtimes"), host_arch) {
+        if let Some(java) = find_runtime(&data.join("runtimes"), host_arch, required_java) {
             report.set("runtime_source", "runtimes");
-            return check_runtime_arch(java, host_arch);
+            if let Some(major) = java_major(&java) {
+                report.set("java_major", major.to_string());
+            }
+            return check_runtime(java, host_arch, required_java);
         }
         if let Some(java) = host_java() {
             report.set("runtime_source", "system-fallback");
-            return check_runtime_arch(java, host_arch);
+            if let Some(major) = java_major(&java) {
+                report.set("java_major", major.to_string());
+            }
+            return check_runtime(java, host_arch, required_java);
         }
         return Err("runtime-missing");
     }
     match host_java() {
         Some(java) => {
             report.set("runtime_source", "system");
-            check_runtime_arch(java, host_arch)
+            if let Some(major) = java_major(&java) {
+                report.set("java_major", major.to_string());
+            }
+            check_runtime(java, host_arch, required_java)
         }
         None => Err("host-jvm-missing"),
     }
@@ -730,6 +826,7 @@ fn spawn_supervised(
     argv: &[String],
     java_index: Option<usize>,
     java: Option<&Path>,
+    packr: Option<&PackrConfig>,
     sanitise_env: bool,
     mode: &str,
     measure_opts: &measure::Options,
@@ -741,8 +838,17 @@ fn spawn_supervised(
     let report_dir = measure::report_dir(measure_opts);
     if let Some(java) = java {
         report.set("java", java.display().to_string());
-        let index = java_index.expect("a JVM override needs its argv index");
-        report.set("depot_java", argv[index].clone());
+        if let Some(index) = java_index {
+            report.set("depot_java", argv[index].clone());
+        } else if packr.is_some() {
+            report.set("packr_launcher", argv[0].clone());
+        }
+    }
+    if let Some(config) = packr {
+        report.set("main_class", config.main_class.clone().unwrap_or_default());
+        report.set("classpath", config.class_path.join(":"));
+        report.set("vm_args", config.vm_args.join(" "));
+        report.set("launcher", "packr");
     }
 
     if sanitise_env {
@@ -805,11 +911,16 @@ fn spawn_supervised(
     report.set("measure_mode", mode);
     report.emit();
 
-    let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
-    if let (Some(index), Some(java)) = (java_index, java) {
-        args[index] = java.as_os_str().to_owned();
-    }
-    let program = args.remove(0);
+    let (program, args): (OsString, Vec<OsString>) =
+        if let (Some(java), Some(config)) = (java, packr) {
+            (java.as_os_str().to_owned(), packr_args(config))
+        } else {
+            let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
+            if let (Some(index), Some(java)) = (java_index, java) {
+                args[index] = java.as_os_str().to_owned();
+            }
+            (args.remove(0), args)
+        };
     let mut command = Command::new(program);
     command
         .args(args)
@@ -981,9 +1092,14 @@ pub(crate) fn run_command(
     let no_fallback = env_flag(ENV_NO_FALLBACK);
     measure::install_stop_handlers();
 
+    let env_appid = crate::appid_from_env();
+    let appid = hints.appid.or(env_appid).unwrap_or(DEFAULT_APPID);
+    let steam_scoped = hints.appid.is_some() || env_appid.is_some();
+
     let mut report = Report::new();
     report.set("version", env!("CARGO_PKG_VERSION"));
     report.set("host_arch", host_arch);
+    report.set("appid", appid.to_string());
     report.set("force_swap", force.to_string());
     report.set("observe", measure_opts.observe.to_string());
     report.set("measure", measure_opts.enabled.to_string());
@@ -991,11 +1107,11 @@ pub(crate) fn run_command(
     let log_path = report.log_path.display().to_string();
     report.set("log", log_path);
 
-    let probe = probe_fingerprint(argv, hints);
+    let probe = probe_fingerprint(argv, hints, appid, steam_scoped);
     if let Some(fingerprint) = &probe.fingerprint {
         add_fingerprint_facts(&mut report, fingerprint);
         let depot = classify_depot(fingerprint);
-        let matched = fingerprint.matches_pins();
+        let matched = fingerprint.matches_profile();
         report.set(
             "would_swap",
             crate::decision(fingerprint, depot, matched).to_string(),
@@ -1015,11 +1131,37 @@ pub(crate) fn run_command(
             .map(|index| argv[index].clone())
             .unwrap_or_else(|| "<none>".to_string()),
     );
+    let game_dir = probe
+        .fingerprint
+        .as_ref()
+        .and_then(|fingerprint| fingerprint.game_dir.clone())
+        .or_else(|| hints.game_dir.clone())
+        .or_else(|| env::current_dir().ok());
+    let packr = if java_index.is_none() {
+        probe
+            .fingerprint
+            .as_ref()
+            .and_then(|fingerprint| fingerprint.packr.clone())
+            .or_else(|| game_dir.as_deref().and_then(crate::read_packr_config))
+    } else {
+        None
+    };
+    let launchable = java_index.is_some() || packr.is_some();
+    let required_java = probe
+        .fingerprint
+        .as_ref()
+        .and_then(|fingerprint| fingerprint.required_java());
+    if let Some(config) = &packr {
+        report.set("launcher", "packr");
+        report.set("main_class", config.main_class.clone().unwrap_or_default());
+        report.set("classpath", config.class_path.join(":"));
+        report.set("vm_args", config.vm_args.join(" "));
+    }
 
     let mode = choose_mode_opts(
         host_arch,
         force,
-        java_index.is_some(),
+        launchable,
         probe.scoped,
         probe.fingerprint.as_ref(),
         measure_opts.observe,
@@ -1037,6 +1179,7 @@ pub(crate) fn run_command(
                     argv,
                     None,
                     None,
+                    packr.as_ref(),
                     false,
                     label,
                     measure_opts,
@@ -1054,7 +1197,7 @@ pub(crate) fn run_command(
             fallback_or_exit(argv, reason, no_fallback, &mut report, 1)
         }
         Mode::Swap => {
-            let java = match resolve_runtime(host_arch, &mut report) {
+            let java = match resolve_runtime(host_arch, required_java, &mut report) {
                 Ok(java) => java,
                 Err(reason) => {
                     report.set("decision", format!("fallback-{reason}"));
@@ -1062,11 +1205,11 @@ pub(crate) fn run_command(
                 }
             };
             report.set("decision", "swap");
-            let index = java_index.expect("choose_mode guaranteed a JVM");
             spawn_supervised(
                 argv,
-                Some(index),
+                java_index,
                 Some(&java),
+                packr.as_ref(),
                 true,
                 "swap",
                 measure_opts,
@@ -1093,6 +1236,15 @@ pub(crate) fn cmd_run(args: &[String], measure_opts: &measure::Options) -> io::R
             continue;
         }
         match args[index].as_str() {
+            "--appid" => {
+                index += 1;
+                hints.appid = Some(
+                    args.get(index)
+                        .ok_or_else(|| crate::invalid("--appid needs a value".to_string()))?
+                        .parse()
+                        .map_err(|_| crate::invalid("--appid expects a number".to_string()))?,
+                );
+            }
             "--steam-root" => {
                 index += 1;
                 hints.steam_root =
@@ -1144,10 +1296,13 @@ mod tests {
 
     fn matched(arch: &str) -> Fingerprint {
         Fingerprint {
-            buildid: Some(crate::EXPECTED_BUILDID.to_string()),
-            lwjgl_version: Some(crate::EXPECTED_LWJGL.to_string()),
-            steamworks4j: Some(crate::EXPECTED_STEAMWORKS4J.to_string()),
+            appid: 1169040,
+            profile: crate::profile_for(1169040),
+            buildid: Some("27112537".to_string()),
+            lwjgl_version: Some("3.4.1".to_string()),
+            steamworks4j: Some("1.10.2-FAIR".to_string()),
             main_class_present: Some(true),
+            main_jar: Some("Necesse.jar".to_string()),
             jre_arch: Some(arch.to_string()),
             ..Fingerprint::default()
         }
@@ -1377,11 +1532,68 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            find_runtime(&root, "aarch64"),
+            find_runtime(&root, "aarch64", None),
             Some(root.join("b/bin/java"))
         );
-        assert_eq!(find_runtime(&root, "x86_64"), Some(root.join("a/bin/java")));
-        assert_eq!(find_runtime(&root, "riscv64"), None);
+        assert_eq!(
+            find_runtime(&root, "x86_64", None),
+            Some(root.join("a/bin/java"))
+        );
+        assert_eq!(find_runtime(&root, "riscv64", None), None);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builds_packr_java_args() {
+        let config = PackrConfig {
+            class_path: vec!["SongsOfSyx.jar".to_string()],
+            main_class: Some("init.MainLaunchLauncher".to_string()),
+            vm_args: vec!["-Xmx1G".to_string()],
+        };
+        let args: Vec<String> = packr_args(&config)
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec!["-Xmx1G", "-cp", "SongsOfSyx.jar", "init.MainLaunchLauncher"]
+        );
+    }
+
+    #[test]
+    fn unverified_profiles_do_not_swap_on_arm_by_default() {
+        let generic = Fingerprint {
+            appid: 999,
+            profile: None,
+            jre_arch: Some("x86_64".to_string()),
+            main_jar: Some("Game.jar".to_string()),
+            ..Fingerprint::default()
+        };
+        assert_eq!(
+            choose_mode_opts("aarch64", false, true, true, Some(&generic), false),
+            Mode::Fallback("unverified-profile")
+        );
+        assert_eq!(
+            choose_mode_opts("aarch64", true, true, true, Some(&generic), false),
+            Mode::Swap
+        );
+    }
+
+    #[test]
+    fn verified_packr_profile_swaps_on_arm() {
+        let syx = Fingerprint {
+            appid: 1279600,
+            profile: crate::profile_for(1279600),
+            buildid: Some("21240577".to_string()),
+            jre_arch: Some("x86_64".to_string()),
+            main_jar: Some("SongsOfSyx.jar".to_string()),
+            main_class_present: Some(true),
+            ..Fingerprint::default()
+        };
+        assert!(syx.matches_profile());
+        assert_eq!(
+            choose_mode_opts("aarch64", false, true, true, Some(&syx), false),
+            Mode::Swap
+        );
     }
 }

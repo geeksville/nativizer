@@ -16,15 +16,96 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Necesse (Steam AppID).
-const APPID: u32 = 1169040;
+/// Default app for bare `fingerprint` calls; wrapper launches use the Steam
+/// environment / `--appid` instead.
+pub(crate) const DEFAULT_APPID: u32 = 1169040;
 
-/// Pins from doc/plans/target-spec-necesse.md. A mismatch means "fall back",
-/// never "try anyway".
-const EXPECTED_BUILDID: &str = "27112537";
-const EXPECTED_LWJGL: &str = "3.4.1";
-const EXPECTED_STEAMWORKS4J: &str = "1.10.2-FAIR";
-const MAIN_CLASS: &str = "StartSteamClient.class";
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LauncherKind {
+    /// The launch command is already `java -jar ...` / `java -cp ...`.
+    #[default]
+    JavaJar,
+    /// A native Packr-style launcher plus a `config.json` (mainClass/classPath).
+    Packr,
+}
+
+impl LauncherKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            LauncherKind::JavaJar => "java",
+            LauncherKind::Packr => "packr",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProfileSpec {
+    pub(crate) appid: u32,
+    pub(crate) name: &'static str,
+    pub(crate) verified: bool,
+    pub(crate) buildid: Option<&'static str>,
+    pub(crate) lwjgl: Option<&'static str>,
+    pub(crate) steamworks4j: Option<&'static str>,
+    pub(crate) main_jar: Option<&'static str>,
+    pub(crate) main_class: Option<&'static str>,
+    pub(crate) launcher: LauncherKind,
+    pub(crate) required_java: Option<u32>,
+}
+
+/// Verified profiles. A verified profile may swap on aarch64; unknown apps are
+/// inspect-only unless `NATIVIZER_FORCE_SWAP=1` is set.
+pub(crate) const PROFILES: &[ProfileSpec] = &[
+    ProfileSpec {
+        appid: 1169040,
+        name: "Necesse",
+        verified: true,
+        buildid: Some("27112537"),
+        lwjgl: Some("3.4.1"),
+        steamworks4j: Some("1.10.2-FAIR"),
+        main_jar: Some("Necesse.jar"),
+        main_class: Some("StartSteamClient"),
+        launcher: LauncherKind::JavaJar,
+        required_java: Some(17),
+    },
+    // Songs of Syx's demo: a fat jar with per-platform LWJGL natives, launched
+    // by a Packr binary + config.json. No Steamworks dependency.
+    ProfileSpec {
+        appid: 1279600,
+        name: "Songs of Syx Demo",
+        verified: true,
+        buildid: Some("21240577"),
+        lwjgl: None,
+        steamworks4j: None,
+        main_jar: Some("SongsOfSyx.jar"),
+        main_class: Some("init.MainLaunchLauncher"),
+        launcher: LauncherKind::Packr,
+        required_java: Some(21),
+    },
+];
+
+pub(crate) fn profile_for(appid: u32) -> Option<&'static ProfileSpec> {
+    PROFILES.iter().find(|profile| profile.appid == appid)
+}
+
+pub(crate) fn profile_name(appid: u32) -> &'static str {
+    profile_for(appid)
+        .map(|profile| profile.name)
+        .unwrap_or("generic-java")
+}
+
+/// The Steam launch env makes the wrapper appid-aware without hardcoding.
+pub(crate) fn appid_from_env() -> Option<u32> {
+    ["SteamGameId", "SteamAppId", "SteamOverlayGameId"]
+        .iter()
+        .find_map(|name| env::var(name).ok()?.trim().parse::<u32>().ok())
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PackrConfig {
+    pub(crate) class_path: Vec<String>,
+    pub(crate) main_class: Option<String>,
+    pub(crate) vm_args: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 struct JarInfo {
@@ -36,14 +117,21 @@ struct JarInfo {
 #[derive(Debug, Default)]
 struct Fingerprint {
     appid: u32,
+    profile: Option<&'static ProfileSpec>,
     buildid: Option<String>,
     installdir: Option<String>,
     game_dir: Option<PathBuf>,
     jre_version: Option<String>,
     jre_arch: Option<String>,
     lwjgl_version: Option<String>,
+    lwjgl_bundled: bool,
     steamworks4j: Option<String>,
+    steamworks4j_bundled: bool,
+    main_jar: Option<String>,
+    main_class: Option<String>,
     main_class_present: Option<bool>,
+    launcher: LauncherKind,
+    packr: Option<PackrConfig>,
     jars: Vec<JarInfo>,
 }
 
@@ -118,20 +206,22 @@ fn usage() {
     println!("usage: nativizer <command> [options]");
     println!();
     println!("commands:");
-    println!("  fingerprint [--steam-root DIR | --game-dir DIR]");
-    println!("                inspect a Necesse install and print pinned facts");
-    println!("  run [measurement flags] -- <command> [args...]");
+    println!("  fingerprint [--appid ID] [--steam-root DIR | --game-dir DIR]");
+    println!("                inspect a Java/LWJGL Steam install and print facts");
+    println!("  run [measurement flags] [--appid ID] -- <command> [args...]");
     println!("                launch a command through the runtime swapper");
     println!("  report [--json] [--report DIR]");
     println!("                print the last measurement report");
-    println!("  env         print resolved XDG paths and build facts");
+    println!("  env         print resolved XDG paths and known profiles");
     println!("  version     print the version");
     println!("  help        this text");
     println!();
     println!("wrapper mode (Steam launch option `nativizer %command%`):");
     println!("  nativizer [measurement flags] <command> [args...]");
+    println!("    app id comes from SteamAppId/SteamGameId; profiles are matched by");
+    println!("    inspection (jar/Packr config/JRE/LWJGL), not by game name.");
     println!("    x86_64 host: fingerprint, measure, and run the command untouched");
-    println!("    aarch64 host: swap in the ARM64 runtime, fall back on failure");
+    println!("    aarch64 host: verified profiles swap; unknown apps need --force");
     println!();
     println!("measurement flags:");
     println!("  --measure / --no-measure    force / disable measurement (default: on)");
@@ -160,7 +250,8 @@ fn usage() {
     println!("measurements: ~/.local/state/nativizer/measure/last.csv, last-report.*");
     println!();
     println!("fingerprint prints key=value lines; 'match=true' means the install");
-    println!("matches the pinned (appid, buildid, lwjgl, steamworks4j) tuple.");
+    println!("satisfies its profile (or looks like a generic Java game).");
+    println!("default_appid={DEFAULT_APPID}; known profiles: `nativizer env`.");
 }
 
 pub(crate) fn xdg_path(env_var: &str, fallback: &str) -> PathBuf {
@@ -175,24 +266,40 @@ pub(crate) fn xdg_path(env_var: &str, fallback: &str) -> PathBuf {
 fn cmd_fingerprint(args: &[String]) -> io::Result<()> {
     let mut steam_root: Option<PathBuf> = None;
     let mut game_dir: Option<PathBuf> = None;
+    let mut appid: Option<u32> = None;
     let mut index = 0;
     while index < args.len() {
-        match args[index].as_str() {
+        let raw = args[index].as_str();
+        let (name, inline) = match raw.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+            _ => (raw, None),
+        };
+        match name {
             "--steam-root" => {
-                index += 1;
-                steam_root = Some(PathBuf::from(need(args, index, "--steam-root")?));
+                let (value, next) = arg_value(args, index, inline, name)?;
+                steam_root = Some(PathBuf::from(value));
+                index = next;
             }
             "--game-dir" => {
-                index += 1;
-                game_dir = Some(PathBuf::from(need(args, index, "--game-dir")?));
+                let (value, next) = arg_value(args, index, inline, name)?;
+                game_dir = Some(PathBuf::from(value));
+                index = next;
+            }
+            "--appid" => {
+                let (value, next) = arg_value(args, index, inline, name)?;
+                appid =
+                    Some(value.parse().map_err(|_| {
+                        invalid("--appid expects a numeric Steam app id".to_string())
+                    })?);
+                index = next;
             }
             other => return Err(invalid(format!("unknown option: {other}"))),
         }
-        index += 1;
     }
+    let appid = appid.or_else(appid_from_env).unwrap_or(DEFAULT_APPID);
 
     let fingerprint = if let Some(dir) = game_dir {
-        fingerprint_game_dir(&dir, None, None)?
+        fingerprint_game_dir(appid, &dir, None, None)?
     } else {
         let root = match steam_root.or_else(find_default_steam_root) {
             Some(root) => root,
@@ -202,11 +309,23 @@ fn cmd_fingerprint(args: &[String]) -> io::Result<()> {
                 ))
             }
         };
-        fingerprint_steam_root(&root)?
+        fingerprint_steam_root(&root, appid)?
     };
 
     print_fingerprint(&fingerprint);
     Ok(())
+}
+
+fn arg_value(
+    args: &[String],
+    index: usize,
+    inline: Option<&str>,
+    name: &str,
+) -> io::Result<(String, usize)> {
+    if let Some(value) = inline {
+        return Ok((value.to_string(), index + 1));
+    }
+    Ok((need(args, index + 1, name)?.to_string(), index + 2))
 }
 
 fn need<'a>(args: &'a [String], index: usize, name: &str) -> io::Result<&'a str> {
@@ -231,7 +350,7 @@ fn find_default_steam_root() -> Option<PathBuf> {
         .find(|path| path.join("steamapps/libraryfolders.vdf").is_file())
 }
 
-fn fingerprint_steam_root(root: &Path) -> io::Result<Fingerprint> {
+fn fingerprint_steam_root(root: &Path, appid: u32) -> io::Result<Fingerprint> {
     let vdf = root.join("steamapps/libraryfolders.vdf");
     let mut libraries = vec![root.to_path_buf()];
     if let Ok(text) = fs::read_to_string(&vdf) {
@@ -244,7 +363,7 @@ fn fingerprint_steam_root(root: &Path) -> io::Result<Fingerprint> {
     }
 
     for library in libraries {
-        let acf = library.join(format!("steamapps/appmanifest_{APPID}.acf"));
+        let acf = library.join(format!("steamapps/appmanifest_{appid}.acf"));
         if !acf.is_file() {
             continue;
         }
@@ -255,17 +374,18 @@ fn fingerprint_steam_root(root: &Path) -> io::Result<Fingerprint> {
         let game_dir = installdir
             .as_deref()
             .map(|dir| library.join("steamapps/common").join(dir))
-            .unwrap_or_else(|| library.join("steamapps/common/Necesse"));
-        return fingerprint_game_dir(&game_dir, buildid, installdir);
+            .unwrap_or_else(|| library.join("steamapps/common").join(appid.to_string()));
+        return fingerprint_game_dir(appid, &game_dir, buildid, installdir);
     }
 
     Err(invalid(format!(
-        "appmanifest_{APPID}.acf not found under {}",
+        "appmanifest_{appid}.acf not found under {}",
         root.display()
     )))
 }
 
 fn fingerprint_game_dir(
+    appid: u32,
     game_dir: &Path,
     buildid: Option<String>,
     installdir: Option<String>,
@@ -274,20 +394,32 @@ fn fingerprint_game_dir(
         return Err(invalid(format!("not a directory: {}", game_dir.display())));
     }
 
+    let profile = profile_for(appid);
     let mut fingerprint = Fingerprint {
-        appid: APPID,
+        appid,
+        profile,
         buildid,
         installdir,
         game_dir: Some(game_dir.to_path_buf()),
+        launcher: profile.map(|p| p.launcher).unwrap_or_default(),
         ..Fingerprint::default()
     };
 
     let release_path = game_dir.join("jre/release");
     if let Ok(text) = fs::read_to_string(&release_path) {
         let release = parse_release(&text);
-        fingerprint.jre_version = release.get("JAVA_RUNTIME_VERSION").cloned();
-        fingerprint.jre_arch = release.get("OS_ARCH").cloned();
+        fingerprint.jre_version = release
+            .get("JAVA_RUNTIME_VERSION")
+            .or_else(|| release.get("JAVA_VERSION"))
+            .cloned();
+        fingerprint.jre_arch = release
+            .get("OS_ARCH")
+            .cloned()
+            .or_else(|| elf_arch(&game_dir.join("jre/bin/java")).map(str::to_string));
     }
+
+    // Packr-style native launchers describe their Java invocation here.
+    fingerprint.packr = read_packr_config(game_dir);
 
     let lib_dir = game_dir.join("lib");
     if let Ok(entries) = fs::read_dir(&lib_dir) {
@@ -312,25 +444,190 @@ fn fingerprint_game_dir(
         fingerprint.jars = jars;
     }
 
-    let game_jar = game_dir.join("Necesse.jar");
-    if game_jar.is_file() {
-        fingerprint.main_class_present = Some(
-            zip_entry_names(&game_jar)?
-                .iter()
-                .any(|name| name == MAIN_CLASS),
-        );
+    let main_jar = fingerprint
+        .packr
+        .as_ref()
+        .and_then(|config| config.class_path.first())
+        .map(|value| jar_name(value))
+        .or_else(|| {
+            profile
+                .and_then(|profile| profile.main_jar)
+                .map(str::to_string)
+        })
+        .or_else(|| find_main_jar(game_dir));
+    if let Some(name) = main_jar {
+        fingerprint.main_jar = Some(name.clone());
+        let path = game_dir.join(&name);
+        if path.is_file() {
+            let entries = zip_entry_names(&path)?;
+            let main_class = fingerprint
+                .packr
+                .as_ref()
+                .and_then(|config| config.main_class.clone())
+                .or_else(|| {
+                    profile
+                        .and_then(|profile| profile.main_class)
+                        .map(str::to_string)
+                });
+            fingerprint.main_class = main_class.clone();
+            if let Some(class) = main_class {
+                let entry = format!("{}.class", class.replace('.', "/"));
+                fingerprint.main_class_present = Some(entries.iter().any(|name| name == &entry));
+            }
+            if fingerprint.jars.is_empty() {
+                fingerprint.lwjgl_bundled =
+                    entries.iter().any(|name| name.starts_with("org/lwjgl/"));
+                fingerprint.steamworks4j_bundled = entries.iter().any(|name| {
+                    name.starts_with("com/codedisaster/steamworks/")
+                        || name.starts_with("libsteamworks4j")
+                });
+            }
+        }
     }
 
+    if fingerprint.packr.is_some() {
+        fingerprint.launcher = LauncherKind::Packr;
+    }
     Ok(fingerprint)
+}
+
+fn jar_name(value: &str) -> String {
+    Path::new(value)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| value.to_string())
+}
+
+/// Architecture of a 64-bit ELF binary, for JREs whose `release` file lacks
+/// `OS_ARCH` (the Songs of Syx demo only records `JAVA_VERSION`).
+fn elf_arch(path: &Path) -> Option<&'static str> {
+    let mut file = File::open(path).ok()?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header).ok()?;
+    if &header[0..4] != b"\x7fELF" {
+        return None;
+    }
+    match u16::from_le_bytes([header[18], header[19]]) {
+        0x3e => Some("x86_64"),
+        0xb7 => Some("aarch64"),
+        _ => None,
+    }
+}
+
+fn find_main_jar(game_dir: &Path) -> Option<String> {
+    let mut jars: Vec<(u64, String)> = fs::read_dir(game_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("jar") {
+                return None;
+            }
+            let size = entry.metadata().ok()?.len();
+            Some((size, entry.file_name().to_string_lossy().into_owned()))
+        })
+        .collect();
+    // Largest first: the game jar is normally much larger than Server.jar etc.
+    jars.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
+    jars.into_iter().next().map(|(_, name)| name)
+}
+
+/// Parses a Packr/`config.json`: `mainClass`, `classPath`, `vmArgs`.
+pub(crate) fn read_packr_config(game_dir: &Path) -> Option<PackrConfig> {
+    let text = fs::read_to_string(game_dir.join("config.json")).ok()?;
+    let class_path = json_string_array(&text, "classPath");
+    let main_class = json_string_field(&text, "mainClass");
+    if class_path.is_empty() || main_class.is_none() {
+        return None;
+    }
+    Some(PackrConfig {
+        class_path,
+        main_class,
+        vm_args: json_string_array(&text, "vmArgs"),
+    })
+}
+
+fn json_string_field(text: &str, key: &str) -> Option<String> {
+    let key_pos = text.find(&format!("\"{key}\""))?;
+    let rest = &text[key_pos + key.len() + 2..];
+    let colon = rest.find(':')?;
+    parse_json_string(rest[colon + 1..].trim_start())
+}
+
+fn parse_json_string(rest: &str) -> Option<String> {
+    let mut chars = rest.strip_prefix('"')?.chars();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn json_string_array(text: &str, key: &str) -> Vec<String> {
+    let Some(key_pos) = text.find(&format!("\"{key}\"")) else {
+        return Vec::new();
+    };
+    let rest = &text[key_pos + key.len() + 2..];
+    let Some(start) = rest.find('[') else {
+        return Vec::new();
+    };
+    let rest = &rest[start + 1..];
+    let end = rest.find(']').unwrap_or(rest.len());
+    let mut values = Vec::new();
+    let mut chars = rest[..end].chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => {
+                    if let Some(escaped) = chars.next() {
+                        value.push(match escaped {
+                            'n' => '\n',
+                            'r' => '\r',
+                            't' => '\t',
+                            '"' => '"',
+                            '\\' => '\\',
+                            other => other,
+                        });
+                    }
+                }
+                c => value.push(c),
+            }
+        }
+        values.push(value);
+    }
+    values
 }
 
 fn print_env() {
     println!("version={}", env!("CARGO_PKG_VERSION"));
     println!("target={}", std::env::consts::ARCH);
-    println!("appid={APPID}");
-    println!("expected_buildid={EXPECTED_BUILDID}");
-    println!("expected_lwjgl={EXPECTED_LWJGL}");
-    println!("expected_steamworks4j={EXPECTED_STEAMWORKS4J}");
+    println!("default_appid={DEFAULT_APPID}");
+    println!("default_profile={}", profile_name(DEFAULT_APPID));
+    for profile in PROFILES {
+        println!(
+            "profile={} appid={} verified={} launcher={}",
+            profile.name,
+            profile.appid,
+            profile.verified,
+            profile.launcher.as_str()
+        );
+    }
     println!(
         "config_dir={}",
         xdg_path("XDG_CONFIG_HOME", ".config").display()
@@ -347,8 +644,16 @@ fn print_env() {
 
 fn print_fingerprint(fingerprint: &Fingerprint) {
     let depot = classify_depot(fingerprint);
-    let matched = fingerprint.matches_pins();
+    let matched = fingerprint.matches_profile();
     println!("appid={}", fingerprint.appid);
+    println!(
+        "profile={}",
+        fingerprint
+            .profile
+            .map(|profile| profile.name)
+            .unwrap_or("generic-java")
+    );
+    println!("verified={}", fingerprint.verified());
     println!(
         "buildid={}",
         fingerprint.buildid.as_deref().unwrap_or("<unknown>")
@@ -377,9 +682,20 @@ fn print_fingerprint(fingerprint: &Fingerprint) {
         "lwjgl_version={}",
         fingerprint.lwjgl_version.as_deref().unwrap_or("<unknown>")
     );
+    println!("lwjgl_bundled={}", fingerprint.lwjgl_bundled);
     println!(
         "steamworks4j={}",
         fingerprint.steamworks4j.as_deref().unwrap_or("<unknown>")
+    );
+    println!("steamworks4j_bundled={}", fingerprint.steamworks4j_bundled);
+    println!("launcher={}", fingerprint.launcher.as_str());
+    println!(
+        "main_jar={}",
+        fingerprint.main_jar.as_deref().unwrap_or("<unknown>")
+    );
+    println!(
+        "main_class={}",
+        fingerprint.main_class.as_deref().unwrap_or("<unknown>")
     );
     println!(
         "main_class_present={}",
@@ -388,6 +704,10 @@ fn print_fingerprint(fingerprint: &Fingerprint) {
             .map(|v| v.to_string())
             .unwrap_or_else(|| "<unknown>".to_string())
     );
+    if let Some(packr) = &fingerprint.packr {
+        println!("packr_classpath={}", packr.class_path.join(":"));
+        println!("packr_vmargs={}", packr.vm_args.join(" "));
+    }
     println!("depot={}", depot.as_str());
     for jar in &fingerprint.jars {
         println!(
@@ -402,11 +722,46 @@ fn print_fingerprint(fingerprint: &Fingerprint) {
 }
 
 impl Fingerprint {
-    fn matches_pins(&self) -> bool {
-        self.buildid.as_deref() == Some(EXPECTED_BUILDID)
-            && self.lwjgl_version.as_deref() == Some(EXPECTED_LWJGL)
-            && self.steamworks4j.as_deref() == Some(EXPECTED_STEAMWORKS4J)
-            && self.main_class_present == Some(true)
+    /// Whether this install satisfies its profile (or, for unknown apps, looks
+    /// like a substitutable Java/LWJGL game).
+    fn matches_profile(&self) -> bool {
+        let Some(spec) = self.profile else {
+            return self.jre_arch.is_some() && self.main_jar.is_some();
+        };
+        if let Some(buildid) = spec.buildid {
+            if self.buildid.as_deref() != Some(buildid) {
+                return false;
+            }
+        }
+        if let Some(lwjgl) = spec.lwjgl {
+            if self.lwjgl_version.as_deref() != Some(lwjgl) {
+                return false;
+            }
+        }
+        if let Some(steamworks4j) = spec.steamworks4j {
+            if self.steamworks4j.as_deref() != Some(steamworks4j) {
+                return false;
+            }
+        }
+        if let Some(main_jar) = spec.main_jar {
+            if self.main_jar.as_deref() != Some(main_jar) {
+                return false;
+            }
+        }
+        if spec.main_class.is_some() && self.main_class_present != Some(true) {
+            return false;
+        }
+        self.jre_arch.is_some()
+    }
+
+    fn verified(&self) -> bool {
+        self.profile
+            .map(|profile| profile.verified)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn required_java(&self) -> Option<u32> {
+        self.profile.and_then(|profile| profile.required_java)
     }
 }
 
@@ -420,7 +775,8 @@ fn classify_depot(fingerprint: &Fingerprint) -> Depot {
 
 fn decision(fingerprint: &Fingerprint, depot: Depot, matched: bool) -> &'static str {
     match depot {
-        Depot::LinuxX86_64 if matched => "swap",
+        Depot::LinuxX86_64 if matched && fingerprint.verified() => "swap",
+        Depot::LinuxX86_64 if matched => "inspect-only",
         Depot::LinuxX86_64 => "fallback-version-mismatch",
         Depot::LinuxAarch64 => "already-native",
         Depot::WindowsOrUnknown => {
@@ -638,21 +994,147 @@ mod tests {
     #[test]
     fn match_requires_every_pin() {
         let mut fingerprint = Fingerprint {
-            buildid: Some(EXPECTED_BUILDID.into()),
-            lwjgl_version: Some(EXPECTED_LWJGL.into()),
-            steamworks4j: Some(EXPECTED_STEAMWORKS4J.into()),
+            appid: 1169040,
+            profile: profile_for(1169040),
+            buildid: Some("27112537".into()),
+            lwjgl_version: Some("3.4.1".into()),
+            steamworks4j: Some("1.10.2-FAIR".into()),
             main_class_present: Some(true),
+            main_jar: Some("Necesse.jar".into()),
+            jre_arch: Some("x86_64".into()),
             ..Fingerprint::default()
         };
-        assert!(fingerprint.matches_pins());
+        assert!(fingerprint.matches_profile());
+        assert!(fingerprint.verified());
         assert_eq!(decision(&fingerprint, Depot::LinuxX86_64, true), "swap");
 
         fingerprint.buildid = Some("26678579".into());
-        assert!(!fingerprint.matches_pins());
+        assert!(!fingerprint.matches_profile());
         assert_eq!(
             decision(&fingerprint, Depot::LinuxX86_64, false),
             "fallback-version-mismatch"
         );
+    }
+
+    #[test]
+    fn profiles_are_inspection_driven() {
+        let necesse = profile_for(1169040).unwrap();
+        assert_eq!(necesse.name, "Necesse");
+        assert!(necesse.verified);
+        assert_eq!(necesse.launcher, LauncherKind::JavaJar);
+
+        let syx = profile_for(1279600).unwrap();
+        assert_eq!(syx.name, "Songs of Syx Demo");
+        assert!(syx.verified);
+        assert_eq!(syx.main_class, Some("init.MainLaunchLauncher"));
+        assert_eq!(syx.launcher, LauncherKind::Packr);
+        assert_eq!(syx.required_java, Some(21));
+
+        assert!(profile_for(999).is_none());
+        assert_eq!(profile_name(999), "generic-java");
+    }
+
+    #[test]
+    fn parses_packr_config_json() {
+        let dir = std::env::temp_dir().join(format!("nativizer-packr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{
+  "classPath": ["SongsOfSyx.jar"],
+  "mainClass": "init.MainLaunchLauncher",
+  "useZgcIfSupportedOs": false,
+  "vmArgs": ["-Xmx1G"]
+}"#,
+        )
+        .unwrap();
+        let config = read_packr_config(&dir).unwrap();
+        assert_eq!(config.class_path, vec!["SongsOfSyx.jar"]);
+        assert_eq!(
+            config.main_class.as_deref(),
+            Some("init.MainLaunchLauncher")
+        );
+        assert_eq!(config.vm_args, vec!["-Xmx1G"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fingerprints_necesse_and_packr_games_without_hardcoding() {
+        let root = std::env::temp_dir().join(format!("nativizer-fp-{}", std::process::id()));
+        let necesse = root.join("necesse");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(necesse.join("jre")).unwrap();
+        fs::create_dir_all(necesse.join("lib")).unwrap();
+        fs::write(
+            necesse.join("jre/release"),
+            "JAVA_RUNTIME_VERSION=\"17.0.21.1+2\"\nOS_ARCH=\"x86_64\"\n",
+        )
+        .unwrap();
+        fs::write(necesse.join("lib/lwjgl-3.4.1.jar"), []).unwrap();
+        fs::write(necesse.join("lib/steamworks4j-1.10.2-FAIR.jar"), []).unwrap();
+        tiny_zip(
+            &necesse.join("Necesse.jar"),
+            &[("StartSteamClient.class", b"class")],
+        );
+        let fingerprint = fingerprint_game_dir(
+            1169040,
+            &necesse,
+            Some("27112537".into()),
+            Some("Necesse".into()),
+        )
+        .unwrap();
+        assert_eq!(fingerprint.launcher, LauncherKind::JavaJar);
+        assert_eq!(fingerprint.main_jar.as_deref(), Some("Necesse.jar"));
+        assert_eq!(fingerprint.main_class.as_deref(), Some("StartSteamClient"));
+        assert!(fingerprint.matches_profile());
+        assert!(fingerprint.verified());
+
+        let syx = root.join("syx");
+        fs::create_dir_all(syx.join("jre/bin")).unwrap();
+        fs::write(syx.join("jre/release"), "JAVA_VERSION=\"21.0.9\"\n").unwrap();
+        tiny_elf(&syx.join("jre/bin/java"), 0x3e);
+        fs::write(
+            syx.join("config.json"),
+            r#"{"classPath":["SongsOfSyx.jar"],"mainClass":"init.MainLaunchLauncher","vmArgs":["-Xmx1G"]}"#,
+        )
+        .unwrap();
+        tiny_zip(
+            &syx.join("SongsOfSyx.jar"),
+            &[
+                ("init/MainLaunchLauncher.class", b"class"),
+                ("org/lwjgl/opengl/GL.class", b"class"),
+            ],
+        );
+        let fingerprint =
+            fingerprint_game_dir(1279600, &syx, Some("21240577".into()), None).unwrap();
+        assert_eq!(fingerprint.launcher, LauncherKind::Packr);
+        assert_eq!(fingerprint.main_jar.as_deref(), Some("SongsOfSyx.jar"));
+        assert_eq!(
+            fingerprint.main_class.as_deref(),
+            Some("init.MainLaunchLauncher")
+        );
+        assert!(fingerprint.lwjgl_bundled);
+        assert!(fingerprint.matches_profile());
+        assert!(fingerprint.packr.is_some());
+        assert_eq!(fingerprint.required_java(), Some(21));
+
+        // Unknown app: still inspectable, but never verified.
+        let generic = fingerprint_game_dir(999, &syx, Some("1".into()), None).unwrap();
+        assert!(generic.profile.is_none());
+        assert!(generic.matches_profile());
+        assert!(!generic.verified());
+        assert_eq!(decision(&generic, Depot::LinuxX86_64, true), "inspect-only");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn tiny_elf(path: &Path, machine: u16) {
+        let mut header = vec![0u8; 20];
+        header[0..4].copy_from_slice(b"\x7fELF");
+        header[4] = 2;
+        header[18..20].copy_from_slice(&machine.to_le_bytes());
+        fs::write(path, header).unwrap();
     }
 
     /// Minimal stored-only zip writer, so the reader is tested without deps.

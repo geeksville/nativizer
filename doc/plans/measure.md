@@ -17,7 +17,7 @@ behaviour; validation notes are at the end of this section.
   `libMangoHud_dlsym.so` preloaded before `libMangoHud.so` (verified).
 * `just test` includes a headless measurement smoke assertion; `just
   measure-sim` / `measure-intel` / `measure-swapped` / `report` wrap real runs.
-* Validated: 35 Rust unit tests; sim with marker FPS (30.0) and with MangoHud
+* Validated: 41 Rust unit tests; sim with marker FPS (30.0) and with MangoHud
   (30.0, 0.6.9 CSV); real Necesse depot measured (`fps=120.9`, RSS 2.10 GB /
   PSS 2.05 GB, 1.22 cores, CPU/GPU temps and GPU power) with `steam=ok` and a
   complete report on `--timeout`; aarch64 cross-build + qemu measurement run.

@@ -52,8 +52,52 @@ test: build-sim build-launcher
       --headless --no-steam --no-audio --seconds 2 \
       | jq -e '.schema == "nativizer.measure/1" and .metrics.game_rss_mb.count > 0 and .metrics.game_ram_pct.count > 0'
 
-# Measure the sim with its SIM_FPS markers (needs a display). Prints the JSON
-# report; the per-second CSV is next to it.
+# --- Generic Steam game recipes ---------------------------------------------
+# `just games` lists the verified profiles; other app ids are inspectable but
+# need NATIVIZER_FORCE_SWAP=1 before they may swap on aarch64.
+
+[doc('List known/verified game profiles')]
+games:
+    @echo "1169040  Necesse           (Java 17, LWJGL 3.4.1, Steamworks)"
+    @echo "1279600  Songs of Syx Demo (Java 21, Packr, bundled LWJGL incl. arm64)"
+    @echo "other    generic Java     (fingerprint/measure; inspect-only on ARM)"
+
+[doc('Install a Steam game depot (just install-game 1279600)')]
+install-game appid:
+    bin/run-steam-game.sh --appid {{appid}} --install-only
+
+[doc('Show Steam/depot/launch facts for an app id')]
+status-game appid:
+    bin/run-steam-game.sh --appid {{appid}} --status
+
+[doc('Run any Steam game through nativizer (just run-game 1279600 30)')]
+run-game appid="1169040" timeout="30" *args: build-launcher
+    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
+    if [[ "{{appid}}" == "1169040" ]]; then \
+      bin/run-necesse.sh --timeout "{{timeout}}" --nativizer {{launcher}} "$@"; \
+    else \
+      bin/run-steam-game.sh --appid "{{appid}}" --timeout "{{timeout}}" --nativizer {{launcher}} "$@"; \
+    fi
+
+[doc('Measure any Steam game (just measure-game 1279600 60 5)')]
+measure-game appid="1169040" timeout="90" ignore="30": build-launcher
+    if [[ "{{appid}}" == "1169040" ]]; then \
+      NATIVIZER_MEASURE=1 NATIVIZER_IGNORE_START="{{ignore}}" NATIVIZER_FPS=auto \
+        bin/run-necesse.sh --timeout "{{timeout}}" --nativizer {{launcher}}; \
+    else \
+      bin/run-steam-game.sh --appid "{{appid}}" --timeout "{{timeout}}" --nativizer {{launcher}} \
+        --measure --ignore-start "{{ignore}}"; \
+    fi
+
+[doc('Songs of Syx Demo: run through nativizer (needs Steam)')]
+run-syx timeout="30": build-launcher
+    bin/run-steam-game.sh --appid 1279600 --timeout "{{timeout}}" --nativizer {{launcher}}
+
+[doc('Songs of Syx Demo: measured run + report (needs Steam)')]
+measure-syx timeout="60" ignore="5": build-launcher
+    bin/run-steam-game.sh --appid 1279600 --timeout "{{timeout}}" --nativizer {{launcher}} \
+      --measure --ignore-start "{{ignore}}"
+
 [doc('Measure the sim with marker FPS (needs a display)')]
 measure-sim seconds="5" fps="30": build-sim build-launcher
     report="$(mktemp -d)"; swapper/target/release/nativizer --measure --json --ignore-start=1 \

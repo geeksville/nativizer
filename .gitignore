@@ -4,6 +4,9 @@
 probes/necesse-sim/.gradle/
 probes/necesse-sim/build/
 
+# Captured third-party game lists / recon HTML (can contain account links)
+doc/owned/
+
 # Local harness artifacts (logs, collected device output)
 artifacts/
 

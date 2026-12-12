@@ -14,6 +14,7 @@
 | Emulation (fallback + v0.2 proxy) | **FEX-Emu**, Proton/Wine for Windows depots | Fallback target: original `%command%`. |
 | JNI shim build | C/C++ toolchain targeting `aarch64` linux | `libsteamworks4j.so` compiled against the pinned `steamworks4j` headers/version and linked to Valve's SDK 1.64 ARM64 `libsteam_api.so`. |
 | Probe build | Java + **Gradle wrapper 9.7.1**, packaged under `probes/necesse-sim/` | Uses the game's `steamworks4j-1.10.2-FAIR.jar` (auto-detected) and LWJGL 3.4.1 for both arches. |
+| Generic game harness | `bin/run-steam-game.sh` + Just recipes | App-id driven install/status/run/measure; discovers Packr launchers, `jre/bin/java`, or `--command`; sets Steam env and wraps with nativizer. |
 | Target harness | Bash: `tools/odin/odin.sh` + streamed remote scripts | Deploys/runs/collects over ssh; `ODIN_LOCAL=1` runs the same flow in the devcontainer. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
@@ -56,6 +57,6 @@
 ## Tool Usage Patterns
 
 - Git: single `main` branch, terse lowercase commit subjects (existing: `initial plan`).
-- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the run recipes. Recipes stay thin — logic lives in `bin/`, `tools/odin/` and `swapper/`.
+- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the Necesse run recipes; `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx` are the generic app-id recipes. Recipes stay thin — logic lives in `bin/`, `tools/odin/` and `swapper/`.
 - No CI yet; Rust formatting/clippy are used manually in `swapper/` (24 unit tests).
 - Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`.

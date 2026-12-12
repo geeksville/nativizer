@@ -26,28 +26,37 @@ toolchain and `bin/install-steam.sh` installs Steam on demand (the client needs
 an interactive login, so it is not baked into the image). `tools/odin` deploys
 and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
 is the launcher: fingerprinter, runtime swap, watchdog/fallback and measurement.
-`bin/run-necesse.sh` installs the actual game on demand and runs the unmodified
-depot inside the container, so the Intel baseline is reproducible too.
+The launcher is **profile/inspection driven**, not Necesse-specific: it reads the
+Steam appmanifest, the game's JRE, its jars/Packr `config.json`, and decides from
+those facts. Verified profiles today are Necesse and the **Songs of Syx demo**;
+unknown Java games are fingerprinted and measured but stay inspect-only on ARM
+until a profile pins them. `bin/run-necesse.sh` / `bin/run-steam-game.sh` run
+real depots inside the container, so the Intel baseline is reproducible.
 
-## First target
+## Targets
 
-Necesse (Steam app 1169040) on Armada OS, on an AYN Odin 3 or Retroid Pocket 6.
-Other engines (LÖVE, .NET/FNA, Unity Mono) come later, if the pattern holds up
-on something real.
+- **Necesse** (appid `1169040`) on Armada OS, on an AYN Odin 3 or Retroid
+  Pocket 6.
+- **Songs of Syx demo** (appid `1279600`) as the second LWJGL target: a fat jar
+  with bundled Java 21 and per-platform (including arm64) LWJGL natives,
+  launched by a Packr `songsofsyx` binary + `config.json`.
+- Other engines (LÖVE, .NET/FNA, Unity Mono) come later, if the pattern holds up
+  on something real.
 
 ## Layout
 
 ```text
 .devcontainer/             dev container: JDK 17, Rust, aarch64 cross toolchain, qemu
-bin/                       helper scripts (install-steam.sh, run-necesse.sh)
-probes/inspect-necesse.sh  read-only Phase 0 recon script
+bin/                       helper scripts: install-steam.sh, run-necesse.sh,
+                           run-steam-game.sh (generic app-id harness)
+probes/inspect-necesse.sh  read-only recon script (APPID= selects any game)
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/odin/                deploy/run/collect harness for the ARM64 target
-swapper/                   the launcher itself (Rust; fingerprinter + Phase 1.5 runtime swap)
+swapper/                   the launcher itself (Rust; profiles, swap, watchdog, measurement)
 steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
 manifests/                 per-game compatibility profiles
 doc/plans/                 design doc, target spec, recon notes, measurement plan, build & test guide
-doc/user-guide.md          install, Steam launch option, logs, measurements, developer flags
+doc/user-guide.md          install, Steam launch option, profiles, logs, measurements, flags
 ```
 
 ## Trying the launcher
@@ -69,6 +78,29 @@ NATIVIZER_FORCE_SWAP=1 nativizer %command%
 That replaces the depot's JRE with the system JVM and supervises the game. On
 ARM64 the same binary performs the real swap. Full instructions, log locations,
 fallback reasons and developer variables: `doc/user-guide.md`.
+
+## More than one game
+
+`nativizer` is inspection-driven: it identifies the game from `SteamAppId` (or
+`--appid`), reads the depot's JRE/jars/Packr config, and matches a verified
+profile. The same binary handles a direct `java -jar` launch (Necesse) and a
+native Packr launcher (`songsofsyx`, reconstructed from `config.json`).
+
+```bash
+just games                              # list verified profiles
+just status-game 1279600                # app manifest + discovered launch command
+just install-game 1279600               # install through Steam
+just run-game 1279600 30                # run through nativizer
+just measure-game 1279600 60 5          # measured run (60 s, 5 s warm-up)
+just run-syx 30                         # Songs of Syx Demo shortcut
+just measure-syx 60 5                   # its measured run
+```
+
+`nativizer fingerprint --appid 1279600` prints `profile`, `launcher`, `main_jar`,
+`main_class`, `lwjgl_bundled`, `match` and `decision`. Unknown Java games are
+fingerprinted/measured, but are **inspect-only on aarch64** until a verified
+profile pins their runtime contract (`NATIVIZER_FORCE_SWAP=1` is the developer
+escape hatch), so a game update cannot silently produce a broken swap.
 
 ## Measuring a run
 

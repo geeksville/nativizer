@@ -10,10 +10,27 @@ GPU busy/clock/power, FPS via MangoHud CSV or `SIM_FPS` markers), writes
 emits the same as JSON with `--json`; `nativizer report` re-prints it. Observation
 mode now supervises+measures by default (`--no-measure` restores `exec`,
 `--observe` forces the FEX baseline on aarch64), and SIGTERM/INT/HUP produce a
-report before exiting. Validated: 35 unit tests, `just test`, sim marker and
+report before exiting. Validated: 41 unit tests, `just test`, sim marker and
 MangoHud FPS, the real depot (`fps=120.9`, RSS 2.10 GB/PSS 2.05 GB, 1.22 cores,
 temps/GPU watts, `steam=ok`, complete report on `--timeout`), and the ARM64
 cross-build under qemu. Plan/validation record: `doc/plans/measure.md`.
+
+**Second target generalization (2026-12-12, later): profile system + Songs of
+Syx demo.** The launcher is no longer Necesse-specific. It resolves the app id
+from `SteamAppId`/`SteamGameId` (or `--appid`), reads the appmanifest/JRE/jars,
+and matches `PROFILES` (`Necesse`, `Songs of Syx Demo`); unknown Java games get a
+generic fingerprint (inspect-only on aarch64, `unverified-profile`). Packr
+launchers are supported by reading the game's `config.json`
+(`mainClass`/`classPath`/`vmArgs`) and substituting
+`<runtime>/bin/java <vmArgs> -cp <classPath> <mainClass>`; a profile's required
+Java major is enforced (`runtime-too-old`). The demo (appid 1279600, build
+21240577) ships a fat jar with per-platform LWJGL natives (including arm64),
+Java 21, and a Packr `songsofsyx` launcher. Validated on Intel: observation
+60 FPS/283 MB RSS/1.07 cores, forced Packr swap with the demo JRE 21 at 59.8 FPS,
+`decision=swap`, `launcher=packr`. `bin/run-steam-game.sh` + Just recipes
+(`games`, `status-game`, `install-game`, `run-game`, `measure-game`, `run-syx`,
+`measure-syx`) are the generic harness. Recon script (`probes/inspect-necesse.sh`)
+now accepts any `APPID` and inspects Packr/fat-jar layouts.
 
 **Phase 1 scaffolding is done and validated on Intel.** `probes/necesse-sim`
 (the renamed `necesse-probe`) is a real reproducer: Gradle wrapper 9.7.1,
@@ -40,6 +57,23 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 
 ## Recent Changes
+
+- 2026-12-12: **Generalized profiles + Songs of Syx demo.** Replaced the
+  Necesse constants in `swapper/src/main.rs` with a `PROFILES` table
+  (`Necesse`, `Songs of Syx Demo`), app-id resolution from Steam env/`--appid`,
+  fat-jar/LWJGL detection, Packr `config.json` parsing, and ELF-header JRE arch
+  fallback. `launch.rs` reconstructs Java argv for Packr launchers, enforces the
+  profile's Java major in the runtime resolver, and refuses unverified profiles
+  on aarch64 (`unverified-profile`). Added `bin/run-steam-game.sh` (generic
+  install/status/run/measure for any app id) and Just recipes
+  (`games`, `install-game`, `status-game`, `run-game`, `measure-game`,
+  `run-syx`, `measure-syx`); `probes/inspect-necesse.sh` is generic via
+  `APPID` and understands Packr/fat-jar layouts. Installed the Songs of Syx demo
+  (1279600, build 21240577) and validated observation (60 FPS, 283 MB RSS,
+  1.07 cores) and forced Packr swap with its Java 21 (59.8 FPS). 41 Rust tests.
+  Also moved four tracked SteamDB capture HTMLs with a SteamID from
+  `doc/owned/` to git-ignored `artifacts/owned/` and staged the removal
+  (`doc/owned/` now ignored); the adding commit remains in history.
 
 - 2026-12-12: **Phase 1.6 implemented — measurement & reporting.** Added
   `swapper/src/measure.rs` (std-only sampler: process-tree CPU, RSS/PSS and
@@ -91,11 +125,17 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 ## Next Steps (ordered)
 
 1. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
-   `just measure-intel 90`, which also writes the measurement report) after any
-   change to the launch environment, the jars or the Steamworks wiring (see
-   `doc/plans/build-and-test.md` §4).
-2. Build the aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and link it against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**; diff exported `Java_*` symbols against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`.
-3. Ship the pair through `SIM_PREEXTRACT` (or a shadow jar) and re-run the sim with `--steam` — first under qemu, then on the Odin 3 when it arrives.
+   `just measure-intel 90`) after any launch/jar/Steamworks change, and
+   `just measure-syx 20 5` for the second LWJGL target
+   (`doc/plans/build-and-test.md` §4).
+2. Build the aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and
+   link it against Valve's official SDK 1.64 ARM64 `libsteam_api.so`; diff
+   exported `Java_*` symbols against the recon list. Check whether the Songs of
+   Syx demo initializes the Steamworks entries bundled in its fat jar on ARM
+   (x86 JNI in the demo) and shadow the ARM64 pair if so.
+3. Ship the pair through `SIM_PREEXTRACT` (or a shadow jar), add a Java 21 ARM
+   runtime for the Syx profile, and re-run the sim/games with `--steam` — first
+   under qemu, then on the Odin 3 when it arrives.
 4. ~~Add the watchdog/fallback to `swapper/`~~ **done in Phase 1.5** — drive it from `tools/odin/odin.sh` with the sim's `--crash-early`, `--bad-jni` and `--steam-init-fail` flags, and add on-device runs.
 5. Add CI for the off-device parts (Rust tests, sim build, fingerprint against a `mock-depot/`); the devcontainer is in place for it.
 
@@ -118,6 +158,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 | Game RAM | **RSS summed over the process tree + PSS of the largest member**, and `game_ram_pct = RSS / MemTotal` (`/proc/meminfo`); no root. |
 | Power basis | Battery while discharging → RAPL package + GPU → GPU-only, recorded in the report; RAPL `energy_uj` is root-only on the dev host. |
 | Observation mode now spawns | Needed for measurement/signals; exit code mirrored, `--no-measure` restores pure `exec`. |
+| Game profiles | **Inspection-driven `PROFILES` table** (Necesse, Songs of Syx Demo); match on buildid/jar/main class/LWJGL/steamworks4j + required Java major. Unknown Java apps are fingerprinted/measured but `verified=false`. |
+| Launcher kinds | `java -jar/cp` (Necesse) and native **Packr** (`config.json` → `mainClass`/`classPath`/`vmArgs`, e.g. Songs of Syx). Observation runs the original launcher; swap reconstructs the Java command. |
+| Unknown apps on ARM | Refused by default (`unverified-profile`); `NATIVIZER_FORCE_SWAP=1` is the developer escape hatch. A game update for a verified profile falls back on pin mismatch. |
+| Songs of Syx demo | appid 1279600, build 21240577, Java 21, fat jar with arm64 LWJGL natives, Packr launcher; bundled Steamworks entries need on-ARM verification. |
 | Rust linking model (glibc vs. musl static) | Proposal wants a "single static ARM64 binary"; musl avoids glibc version coupling on Armada OS. Unvalidated. |
 | Steamworks scope for v0.1 | **Official ARM64 SDK first** on Armada/Steam Frame-style clients; rebuild the FAIR JNI and ship it with SDK 1.64 `libsteam_api.so`. Stub/proxy is fallback for x86-only Steam and fault injection, not the primary v0.1 goal. Startup still must not NPE (no offline mode). |
 | Manifest schema | Must align with `/etc/armada/game-tweaks.json`; schema not yet drafted. |
@@ -136,6 +180,27 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - Single `main` branch; commit messages are short lowercase summaries (e.g. `initial plan`).
 
 ## Learnings / Insights
+
+- **Songs of Syx demo layout:** appid 1279600, build 21240577, one fat
+  `SongsOfSyx.jar` (29 MB) with LWJGL classes and `META-INF/linux/arm64` +
+  `linux/x64` natives, bundled Java 21.0.9, a Packr `songsofsyx` binary and
+  `config.json` (`mainClass=init.MainLaunchLauncher`, `vmArgs=["-Xmx1G"]`). No
+  `lib/*.jar`; Steamworks entries are bundled in the fat jar (x86 JNI), so its
+  ARM startup still needs verification.
+- A JRE `release` file may have `JAVA_VERSION` without `OS_ARCH` (the Syx demo);
+  fall back to the ELF `e_machine` of `jre/bin/java`. `JAVA_RUNTIME_VERSION` and
+  `JAVA_VERSION` both appear in the wild.
+- Packr substitutes cleanly: `java <vmArgs> -cp <classPath> <mainClass>` from the
+  install dir. Observation must run the original `./songsofsyx`, not the
+  reconstructed command; only the swap path substitutes.
+- The Packr launcher process itself can dominate RSS (283 MB observation vs
+  ~55 MB for the JVM-only swap); the JVM's own memory report was identical.
+  This is why the report records the process tree and the launcher kind.
+- `--appid`/Steam env scoping matters: unknown Java apps are inspect-only on
+  ARM unless forced, and a profile's Java major is enforced (`runtime-too-old`).
+- Captured SteamDB HTML can contain a `steamdb.info/calculator/<SteamID64>` link;
+  keep such captures out of git (the `doc/owned/` capture was moved to
+  `artifacts/owned/` and ignored after the guard caught it).
 
 - MangoHud 0.6.9 (Ubuntu noble) silently fails to hook GL with only
   `libMangoHud.so`; preloading `libMangoHud_dlsym.so` **before** it makes the

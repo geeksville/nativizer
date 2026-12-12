@@ -61,6 +61,10 @@ shows the recipes). It wraps the commands used below:
 | `just measure-sim [SECS] [FPS]` | measure the sim with its `SIM_FPS` markers (needs a display) |
 | `just measure-intel [SECS]` / `just measure-swapped [SECS]` | measured real depot runs (Steam needed) |
 | `just report [-- --json]` | re-print the last measurement report |
+| `just games` | list the verified profiles (Necesse, Songs of Syx Demo) |
+| `just install-game APPID` / `just status-game APPID` | install / inspect any Steam app |
+| `just run-game APPID [SECS]` / `just measure-game APPID [SECS] [IGNORE]` | generic run/measure |
+| `just run-syx [SECS]` / `just measure-syx [SECS] [IGNORE]` | Songs of Syx Demo shortcuts |
 
 The recipes assume the devcontainer; `run-n-intel`/`run-n-swapped` need a
 running, logged-in Steam client with the depot installed.
@@ -239,6 +243,37 @@ Facts land on stderr as `nativizer: key=value` and in
 `~/.local/state/nativizer/last-run.log`; fallbacks append to
 `last-fallback.log`. The real Intel depot can be exercised through the wrapper
 with `bin/run-necesse.sh --nativizer swapper/target/release/nativizer`.
+
+### Second target: Songs of Syx Demo
+
+The demo (appid `1279600`, build `21240577`) is a fat `SongsOfSyx.jar` with a
+bundled Java 21 and per-platform LWJGL natives (including `linux/arm64`), plus a
+Packr `songsofsyx` launcher and `config.json`
+(`mainClass=init.MainLaunchLauncher`, `vmArgs=["-Xmx1G"]`). The launcher is
+inspection-driven, so no game-specific flag is needed:
+
+```bash
+just install-game 1279600
+just status-game 1279600
+nativizer fingerprint --appid 1279600
+just run-syx 20                     # observation (x86_64)
+just measure-syx 20 5               # observation + report
+```
+
+On Intel, prove the Packr substitution with the demo's own Java 21 (the host
+JDK 17 is too old for the profile):
+
+```bash
+G="$HOME/.steam/steam/steamapps/common/Songs of Syx Demo"
+NATIVIZER_FORCE_SWAP=1 NATIVIZER_JAVA="$G/jre/bin/java" \
+  bin/run-steam-game.sh --appid 1279600 --timeout 15 \
+  --nativizer swapper/target/release/nativizer --measure --ignore-start 5
+```
+
+Expected facts: `decision=swap`, `launcher=packr`, `required_java=21`,
+`java_major=21`, `packr_launcher=./songsofsyx`, `main_class=init.MainLaunchLauncher`,
+FPS ≈ 60. Unknown app ids are inspect-only on ARM (`unverified-profile`) unless
+`NATIVIZER_FORCE_SWAP=1`.
 
 ### Measurement runs
 

@@ -1,19 +1,23 @@
 # nativizer launcher
 
-Rust, std-only, single binary. Scope: the fingerprinter plus the Phase 1.5
-launcher — the thing that a Steam launch option calls as `nativizer %command%`.
+Rust, std-only, single binary. Scope: the fingerprinter plus the launcher and
+measurement — the thing that a Steam launch option calls as
+`nativizer %command%`. It is profile/inspection-driven: appid (Steam env or
+`--appid`), JRE, jars, Packr `config.json`, LWJGL natives.
 
 ```bash
 cargo fmt --check
 cargo clippy --all-targets
-cargo test                    # 35 unit tests
+cargo test                    # 41 unit tests
 cargo build --release
 
-# inspect an install
-cargo run -- fingerprint --steam-root "$HOME/.steam/steam"
+# inspect any app (Necesse by default; --appid selects another)
+cargo run -- fingerprint --appid 1169040
+cargo run -- fingerprint --appid 1279600
 
 # wrapper mode: observation + measurement on x86_64, ARM64 swap on aarch64
 cargo run -- /path/to/jre/bin/java -jar Necesse.jar
+cargo run -- /path/to/Songs\ of\ Syx\ Demo/songsofsyx   # Packr launcher
 
 # forced same-arch JVM swap (mechanism proof)
 NATIVIZER_FORCE_SWAP=1 cargo run -- /path/to/jre/bin/java -jar Necesse.jar
@@ -32,14 +36,16 @@ The launcher prints `nativizer: key=value` lines to stderr and writes
 | Host | Default | `NATIVIZER_FORCE_SWAP=1` |
 | --- | --- | --- |
 | x86_64 | `inspect-only`: fingerprint, measure, run the original command | `swap`: resolve a host JVM and supervise the child |
-| aarch64 | `swap`: ARM64 runtime from `~/.local/share/nativizer/runtimes/*/bin/java` | `swap` with extra diagnostics |
+| aarch64 | `swap` for verified profiles (Necesse, Songs of Syx Demo); unknown Java games fall back `unverified-profile` | `swap` even for unverified apps (mechanism proof) |
 
 `--observe` forces the observation path on aarch64 (the FEX baseline for A/B);
-`--no-measure` restores the old pure `exec` behaviour.
+`--no-measure` restores the old pure `exec` behaviour. The swap handles direct
+`java -jar` commands and native Packr launchers whose `config.json` names the
+main class/classpath (Songs of Syx), and requires the profile's Java major.
 
-Failures fall back to the original command: missing/wrong-architecture JVM,
-architecture mismatch, unhandled depot, pin mismatch (ARM production path),
-spawn errors, known failure markers (`Could not load platform`,
+Failures fall back to the original command: missing/wrong-architecture/too-old
+JVM, unverified profile (ARM), unhandled depot, pin mismatch (ARM production
+path), spawn errors, known failure markers (`Could not load platform`,
 `UnsatisfiedLinkError`, `SteamAPI.init=false`, `steamfailed`) and non-zero exits
 inside the 10 s window. `NATIVIZER_NO_FALLBACK=1` exits instead of re-executing.
 
