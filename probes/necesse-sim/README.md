@@ -64,9 +64,14 @@ java -cp "build/install/necesse-sim/lib/*" \
   nativizer.sim.NecesseSim --seconds 2 --gamepad-seconds 0.5
 ```
 
-The Steamworks run needs a logged-in Steam client, which the devcontainer does
-not have. On a Steam-capable machine (ask the human about adding Steam to the
-devcontainer if you need it on Intel):
+The Steamworks run needs a running, logged-in Steam client. In the devcontainer
+install it on demand (`bin/` is on `PATH`) and log in once:
+
+```bash
+install-steam.sh && steam
+```
+
+Then:
 
 ```bash
 cd probes/necesse-sim

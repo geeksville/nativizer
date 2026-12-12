@@ -72,8 +72,10 @@
 	},
 	// git reads this instead of the bind-mounted host ~/.gitconfig, so the
 	// credential-helper rewrite in post-create.sh stays container-local.
+	// `bin/` holds helper scripts (install-steam.sh) and is on PATH.
 	"remoteEnv": {
-		"GIT_CONFIG_GLOBAL": "/home/vscode/.gitconfig.container"
+		"GIT_CONFIG_GLOBAL": "/home/vscode/.gitconfig.container",
+		"PATH": "/workspaces/nativizer/bin:${containerEnv:PATH}"
 	},
 	"remoteUser": "vscode",
 	"postCreateCommand": "bash .devcontainer/post-create.sh",

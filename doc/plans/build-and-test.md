@@ -20,6 +20,9 @@ the Odin 3 has not arrived.
   across container restarts.
 * Container `/tmp` is a tmpfs: LWJGL's extraction dir is re-created on every
   launch, so do not keep anything durable there.
+* **Steam is not in the image.** If a run needs the real client, install it on
+  demand with `install-steam.sh` (in `bin/`, already on `PATH`), then `steam`
+  and log in once. It is intentionally not part of `.devcontainer/Dockerfile`.
 
 ## 2. Verified toolchain
 
@@ -74,8 +77,7 @@ java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
 java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
     --seconds 2 --audio-seconds 0.3 --gamepad-seconds 0.5
 
-# Steamworks baseline: needs a logged-in Steam client, which the devcontainer
-# does not have. Run this on a Steam-capable machine instead:
+# Steamworks baseline: install and log in to Steam first (see below), then:
 SteamAppId=1169040 SteamGameId=1169040 java \
     -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
     --headless --no-audio --steam-optional
@@ -272,7 +274,7 @@ natives. That is the next Phase 1 task.
 | `glfwInit()` fails in the container | No display passed through; use `--headless`, or start the container with the X11 mounts from `devcontainer.json` |
 | `classpath=FAIL (lwjgl=absent)` | Wrong arch or the natives jars are missing from `build/install/.../lib`; rebuild |
 | `extraction=FAIL ... Steam depot` | A native was loaded from `steamapps/`; do not proceed, the swap is writing into the depot |
-| `SteamAPI.init=false` | No Steam client in the devcontainer (expected); test Steamworks on the device or a Steam-capable machine |
+| `SteamAPI.init=false` | Steam client not running/logged in: run `install-steam.sh`, start `steam`, log in once (see `.devcontainer/README.md`) |
 | `SIM_RUN_EXIT=124` | The timeout killed it: expected for `--steam-init-fail`; otherwise raise `ODIN_TIMEOUT` or check for a dialog |
 | `ssh: Permission denied (publickey)` | `ssh-copy-id`; `ODIN_SSH_OPTS` deliberately runs in `BatchMode` |
 | Long deploy times | The distribution is ~7 MB; check Wi-Fi, or rsync once and use `run` |

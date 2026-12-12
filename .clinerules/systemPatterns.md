@@ -45,6 +45,7 @@ Temurin 17.0.21.1+2 aarch64 + LWJGL 3.4.1 linux-arm64 natives
 | Watchdog launcher | Spawn native `java` with the game's original JVM flags, cwd, and classpath shadowing (ARM64 jars before `Necesse.jar`); `GameSteamLibraryLoader` overwrites `org.lwjgl.librarypath`, so a plain `-D` flag is not enough. Supervise early failure markers/dialog hang plus non-zero exit; on failure log diagnostics, kill the child, and `exec` the original FEX `%command%`. |
 | `necesse-sim` | Reproducer app exercising JVM/native loading, GL+Gamescope scanout, gamepad+OpenAL, official ARM64 Steamworks init; `--crash-early` / `--bad-jni` / `--steam-init-fail` flags for deterministic fault injection; structured `result.json`; future `mock-depot/` for wrapper tests. |
 | `tools/odin` | Bash harness: streams `facts.sh`/`run-sim.sh` to the target over ssh, deploys the `installDist`, runs the sim under a timeout, and collects `console.log`/`result.json` into `artifacts/odin/`. `ODIN_LOCAL=1` runs the same flow in the devcontainer (directly, no distrobox). |
+| `bin/install-steam.sh` | Opt-in Steam client for the devcontainer: adds i386, installs Ubuntu's `steam-installer`, links `steam`; `bin/` is on `PATH`. Not baked into the image (interactive login, large self-update). |
 | `steam-proxy/` (fallback) | Only for x86-only Steam clients: `steam-api-proxy-x86_64` (FEX side, loads real Valve lib) + ARM64 `libsteam_api.so` shim over a Unix domain socket. Not needed when the Steam client is ARM64. |
 
 ## Key Design Patterns

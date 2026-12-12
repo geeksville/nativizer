@@ -43,6 +43,24 @@ directly in this container instead of shelling out to a distrobox, so
 `ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam`
 exercises the whole loop here without touching the host.
 
+## Steam on demand
+
+Steam is deliberately **not** part of the image: it needs an interactive login
+(Steam Guard), pulls ~200 MB of 32-bit libraries and then self-updates another
+~500 MB into the container home. Most builds and sim runs do not need it.
+
+To exercise the real Steamworks path on Intel:
+
+```bash
+install-steam.sh   # idempotent: adds i386, installs steam-installer, links `steam`
+steam              # first run downloads the client; log in once
+```
+
+`install-steam.sh` lives in `bin/`, which is on `PATH` in the container
+(`on-shell-start.sh` for interactive shells, `remoteEnv` for VS Code
+terminals). Client state lives in the container home, so a rebuild means
+re-running the script and logging in again.
+
 ## Host assumptions
 
 * Linux x86_64 host, user uid/gid **1000**, Podman (or Docker with the
@@ -54,8 +72,7 @@ exercises the whole loop here without touching the host.
 
 ## Not in the image (by design)
 
-* The Steam client, `libsteam_api.so`, FEX-Emu, Gamescope, Mesa GPU drivers for
-  Adreno: those are validated on the ARM64 device (`doc/plans/build-and-test.md`
-  section 9). If Intel-side Steam testing becomes useful, ask the human about
-  adding Steam to this image (never install it on the host).
+* The Steam client / game depots are not baked in; `install-steam.sh` (in `bin/`,
+  see above) installs Steam on demand. FEX-Emu, Gamescope and Adreno GPU drivers
+  are validated on the ARM64 device (`doc/plans/build-and-test.md` section 9).
 * The copyrighted game depot / FAIR jar.

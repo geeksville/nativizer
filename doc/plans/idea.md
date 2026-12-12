@@ -192,8 +192,8 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 > **Status 2026-12-12:** the app and build system landed as
 > `probes/necesse-sim` (Gradle wrapper 9.7.1, pinned LWJGL 3.4.1 +
 > steamworks4j 1.10.2-FAIR) and was validated on the Intel dev box, including a
-> real Steamworks init against the installed Steam client (captured before the
-> devcontainer landed; the image itself has no Steam client). `tools/odin` adds
+> real Steamworks init against the installed Steam client (the devcontainer now
+> installs Steam on demand with `bin/install-steam.sh`). `tools/odin` adds
 > the SSH deploy/run/collect harness for the ARM64 target, and `swapper/` has a
 > working Rust fingerprinter (`match=true`, `decision=swap` on the installed
 > depot) with a validated `aarch64-unknown-linux-gnu` cross-build. Remaining:

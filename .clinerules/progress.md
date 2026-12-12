@@ -8,6 +8,7 @@
 | Memory bank | ✅ Committed (`04d80f1 add bank`); `environment-rules.md` added, edits uncommitted |
 | Repo root docs | ✅ `README.md` + GPL-3.0 `LICENSE` |
 | Devcontainer (`.devcontainer/`) | ✅ The dev environment (JDK 17, Rust + aarch64 cross, qemu, harness tools); distrobox retired |
+| Steam on Intel (devcontainer) | ✅ On-demand `bin/install-steam.sh`; client installed and reached the login window |
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ✅ Written, validated against the local install |
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
@@ -27,6 +28,7 @@
 - Environment rule established: the **devcontainer** (`.devcontainer/`) is the only place for toolchains; the Bazzite host stays pristine (no rpm/deb installs) and the former `ubuntu-dev2` distrobox is retired.
 - A **devcontainer** (`.devcontainer/`) now carries the pinned toolchain — Temurin 17.0.21.1+2, Rust 1.96 with clippy/rustfmt/rust-analyzer and the aarch64 target, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static`, ssh/rsync/jq, and X11/GL/ALSA/Pulse runtime libs. The image and its config were validated by building it and running `cargo test`/cross-build/qemu, `./gradlew installDist` against the real FAIR jar, and `necesse-sim` headless + window/GL/audio runs in-container.
 - The devcontainer supports immediate Rust work and ARM64 cross-builds; `qemu-aarch64-static` is available for cheap smoke tests.
+- Steam can be installed in the devcontainer on demand (`bin/install-steam.sh`, `bin/` on `PATH`); the client self-updates and reaches the login window. Login is interactive, so it is not baked into the image.
 - Phase 0 facts are pinned: Linux depot 1169045 / build 27112537, game 1.4.0, Temurin 17.0.21.1+2, LWJGL 3.4.1+2 (core/glfw/opengl/openal/stb), `steamworks4j-1.10.2-FAIR` (369 JNI symbols), exact JVM flags, launch/env contract, native extraction path, and the Steam-init failure path.
 - JDK 17 is installed in the devcontainer (`javac`/`javap`); the host remains untouched.
 - Steamworks ARM64 is verified as official: SDK 1.63+ ships `linuxarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib and exports every `libsteam_api` symbol the JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`).
@@ -116,6 +118,7 @@
 - 2026-12-12 — **Day-to-day builds move to a devcontainer.** The cloned `.devcontainer/` was rewritten for this project: Temurin 17, Rust 1.96 + aarch64 toolchain, qemu, ssh/rsync/jq, GL/X11/audio libs; the template's Python/astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/`just` stack was removed. The rule against host package installs is unchanged.
 - 2026-12-12 — **Distrobox is deprecated; the devcontainer is the dev environment.** `environment-rules.md` now points everything at `.devcontainer/` (no `ubuntu-dev2`, no `ODIN_BOX`), `tools/odin/odin.sh` runs `build` and `ODIN_LOCAL=1` directly in the current container, and the READMEs/`doc/plans/build-and-test.md` dropped their `distrobox enter` prefixes. Intel-side Steam is still absent from the image; if it becomes useful, ask the human about adding it there rather than on the host.
 - 2026-12-12 — **Gradle wrapper bumped to 9.7.1** (`089141c`) and the Cline extension was added to the devcontainer.
+- 2026-12-12 — **Steam is on demand in the devcontainer, not in the image.** `bin/install-steam.sh` enables i386, installs `steam-installer` and links `steam`; `bin/` is on `PATH` via `on-shell-start.sh` and `remoteEnv`. Verified: the client updated and reached the login window on the host display, and `~/.steam/sdk64/steamclient.so` is available. Client state is container-local, so a rebuild re-installs/re-logs in.
 
 ## Immediate Next Actions
 
@@ -123,3 +126,4 @@
 2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports against the recon symbol list.
 3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` (qemu first, then the device).
 4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6.
+5. Log in to the devcontainer Steam client and re-run `necesse-sim --steam-optional` on Intel to restore the live Steamworks baseline.

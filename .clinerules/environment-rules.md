@@ -56,17 +56,23 @@ or start it with the `devcontainer` CLI. If the container runtime itself is
 down, stop and tell the human — there is no sanctioned host/distrobox
 workaround any more.
 
-## Steam on Intel (open question)
+## Steam on Intel (on demand)
 
-The image intentionally has **no Steam client, no game depot and no
-`libsteam_api.so`**. So the sim's real `SteamAPI.init()` path — the behavioural
-baseline recorded in `probes/necesse-sim/README.md` — cannot be re-run here,
-and neither can any Steam game.
+The image intentionally has **no Steam client**. Installing it needs an
+interactive login (Steam Guard), ~200 MB of 32-bit libraries and a ~500 MB
+client self-update, and most builds/tests do not need it. Do **not** bake it
+into `.devcontainer/Dockerfile`.
 
-If running Steam or a Steam game on Intel would help (Steamworks regression
-testing, reading the FAIR jar/JNI straight from the depot, fingerprinting a real
-install), **ask the human about adding Steam to the devcontainer**. Never
-install it on the host.
+When real Steamworks/Steam-games testing on Intel is useful:
+
+```bash
+install-steam.sh     # idempotent; adds i386, installs steam-installer, links `steam`
+steam                # first run downloads the client; log in once
+```
+
+`bin/` is on `PATH` in the container. The client lives in the container home,
+so a rebuild requires re-running the script and logging in again. Never install
+Steam on the host.
 
 ## What still cannot be validated off-device
 

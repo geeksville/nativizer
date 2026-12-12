@@ -22,10 +22,10 @@ Early days, but the reproducer is real now. `probes/necesse-sim` is a small
 Java + LWJGL + Steamworks app that mirrors Necesse's runtime stack, builds with
 a pinned Gradle wrapper, and was validated on Intel against the actual game
 libraries (including a real `SteamAPI.init()`). The devcontainer carries the
-toolchain; the Steam client itself is not in it, so Steamworks runs happen on
-the device. `tools/odin` deploys and runs the sim on an ARM64 target over SSH
-and collects the logs. `swapper/` has a working fingerprinter; the watchdog and
-fallback are next.
+toolchain and `bin/install-steam.sh` installs Steam on demand (the client needs
+an interactive login, so it is not baked into the image). `tools/odin` deploys
+and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
+has a working fingerprinter; the watchdog and fallback are next.
 
 ## First target
 
@@ -37,6 +37,7 @@ on something real.
 
 ```text
 .devcontainer/             dev container: JDK 17, Rust, aarch64 cross toolchain, qemu
+bin/                       helper scripts (install-steam.sh)
 probes/inspect-necesse.sh  read-only Phase 0 recon script
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/odin/                deploy/run/collect harness for the ARM64 target
@@ -65,6 +66,15 @@ be exercised without the Odin 3:
 
 ```bash
 ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam
+```
+
+Steam is not baked into the image (it needs an interactive login and ~700 MB of
+files). To run the real Steamworks path on Intel, install it on demand and log
+in once:
+
+```bash
+install-steam.sh     # bin/ is on PATH; idempotent
+steam                # first run downloads the client
 ```
 
 `doc/plans/build-and-test.md` has the full guide: cross-compiling for
