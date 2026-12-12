@@ -42,8 +42,8 @@ tools/check-no-pii.sh --staged    # index only (usable as a pre-commit hook)
 tools/check-no-pii.sh --history   # every commit reachable from any ref
 ```
 
-Exit status is non-zero when something matches. It also flags the
-`origin/main` pre-rewrite history until the redaction is force-pushed — that is
+Exit status is non-zero when something matches. While a redaction is still
+pending a force-push, it will also flag the old `origin/main` commits — that is
 correct, not a false positive.
 
 A scanner cannot recognise a bare login name; rule 1 is the real control.
