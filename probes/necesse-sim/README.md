@@ -82,8 +82,7 @@ SteamAppId=1169040 SteamGameId=1169040 java \
 
 That baseline was captured on Intel and re-verified inside the devcontainer with
 Steam installed on demand (`install-steam.sh`) and logged in: `SteamAPI.init=true`,
-account `<redacted:accountid>`, `AppBuildId=27112537`, 51 achievements and 2 subscribed
-Workshop items.
+`AppBuildId=27112537`, 51 achievements and 2 subscribed Workshop items.
 
 ## Flags
 

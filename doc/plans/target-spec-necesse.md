@@ -52,8 +52,12 @@ installdir       Necesse
 buildid          27112537
 SizeOnDisk       540,696,815 bytes
 InstalledDepots  1169045 (manifest 3082056123139017673)
-LastOwner        <redacted:steamid64>
+LastOwner        <redacted>
 ```
+
+`LastOwner` is the owning Steam account's SteamID64; it is redacted because an
+account identifier is personal data and the swap logic never needs it. App/depot
+/build IDs are content identifiers and stay verbatim.
 
 `steamapps/compatdata/1169040/` is empty ⇒ this is the **native Linux depot**,
 not a Windows depot under Proton. On Armada OS the same Steam/FEX stack will
@@ -420,7 +424,7 @@ SteamAPI.init();
 
 | Environment | `loadLibraries` | `restartAppIfNecessary` | `initEx` | `init` | Extras |
 | --- | --- | --- | --- | --- | --- |
-| Normal `HOME`, Steam running, `SteamAppId=1169040` | `true` | `false` | `OK` | `true` | SteamID64 `<redacted:steamid64>` (account `<redacted:accountid>`), `AppBuildId=27112537`, language `english` |
+| Normal `HOME`, Steam running, `SteamAppId=1169040` | `true` | `false` | `OK` | `true` | valid SteamID64 returned (redacted), `AppBuildId=27112537`, language `english` |
 | `HOME=/tmp/...` (Steam undiscoverable), `SteamAppId/GameId=1169040`, restart skipped | `true` | — | `FailedGeneric` | `false` | `SteamAPI_Init()` cannot find `<HOME>/.steam/sdk64/steamclient.so` |
 
 Notes:

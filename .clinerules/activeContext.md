@@ -8,9 +8,8 @@ pinned LWJGL 3.4.1 (both x64 and arm64 natives), the game's
 `steamworks4j-1.10.2-FAIR` jar, and subsystems for env/classpath precedence,
 GLFW+OpenGL, gamepads, OpenAL, Steamworks and native-extraction (`/proc/self/maps`).
 It passes end-to-end in the devcontainer, including a **real Steamworks init**
-with Steam installed on demand and logged in (account `<redacted:accountid>`,
-`AppBuildId=27112537`, 51 achievements, 2 UGC items; a full-stack `--steam` run
-passes).
+with Steam installed on demand and logged in (`AppBuildId=27112537`, 51
+achievements, 2 UGC items; a full-stack `--steam` run passes).
 
 `tools/odin` adds the SSH deploy/run/collect harness for the ARM64 target
 (`check`, `build`, `deploy`, `run`, `deploy-run`, `collect`, `logs`), with
@@ -47,7 +46,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - 2026-12-12: `devcontainer up` validated the config/features/mounts; `devcontainer-lock.json` trimmed to git + github-cli.
 - 2026-12-12: Gradle wrapper bumped to **9.7.1** (`089141c`, along with the Cline extension in the devcontainer). The wrapper is self-contained; the 8.14.3 mentions elsewhere are historical.
 - 2026-12-12: **The devcontainer is now the dev environment; distrobox is deprecated.** `environment-rules.md` was rewritten around `.devcontainer/` (Temurin 17, Gradle 9.7.1 wrapper, Rust 1.96 + aarch64 target, cross binutils, qemu, ssh/rsync/jq, GL/X11/audio libs; `REMOTE_CONTAINERS=true` marks a container shell), with an explicit "Distrobox is deprecated" section and a note to *ask the human* if Intel-side Steam should be added to the image *(superseded later the same day: Steam is installed on demand, see below)*. `tools/odin/odin.sh` no longer shells out to `distrobox`: `build` and `ODIN_LOCAL=1` run directly in the current container (`ODIN_BOX` removed), and `remote/{facts,run-sim}.sh`, the READMEs, `doc/plans/build-and-test.md`, `swapper/.cargo/config.toml`, `probes/SteamInitProbe.java` and the memory bank were updated to match.
-- 2026-12-12: **Steamworks validated in the devcontainer.** With Steam installed on demand (`bin/install-steam.sh`) and logged in, `necesse-sim --steam-optional` and a full-stack `--steam` run both pass: `restartAppIfNecessary=false`, `initEx=OK`, `init=true`, account `<redacted:accountid>` (`<redacted:steamid64>`), `AppBuildId=27112537`, 51 achievements, 2 UGC items. The JNI loaded `/home/vscode/.steam/debian-installation/linux64/steamclient.so`; window/GL (Radeon 8060S, Mesa 25.2.8, GL 4.6, 60 fps), OpenAL 48 kHz and 10 gamepads also pass in the same run.
+- 2026-12-12: **Steamworks validated in the devcontainer.** With Steam installed on demand (`bin/install-steam.sh`) and logged in, `necesse-sim --steam-optional` and a full-stack `--steam` run both pass: `restartAppIfNecessary=false`, `initEx=OK`, `init=true`, `AppBuildId=27112537`, 51 achievements, 2 UGC items (account identifiers deliberately not recorded). The JNI loaded `/home/vscode/.steam/debian-installation/linux64/steamclient.so`; window/GL (Radeon 8060S, Mesa 25.2.8, GL 4.6, 60 fps), OpenAL 48 kHz and 10 gamepads also pass in the same run.
 
 ## Next Steps (ordered)
 
