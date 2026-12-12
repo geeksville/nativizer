@@ -36,12 +36,14 @@ The launcher prints `nativizer: key=value` lines to stderr and writes
 | Host | Default | `NATIVIZER_FORCE_SWAP=1` |
 | --- | --- | --- |
 | x86_64 | `inspect-only`: fingerprint, measure, run the original command | `swap`: resolve a host JVM and supervise the child |
-| aarch64 | `swap` for verified profiles (Necesse, Songs of Syx Demo); unknown Java games fall back `unverified-profile` | `swap` even for unverified apps (mechanism proof) |
+| aarch64 | `swap` for verified profiles (Necesse, Songs of Syx Demo, Space Haven); unknown Java games fall back `unverified-profile` | `swap` even for unverified apps (mechanism proof) |
 
 `--observe` forces the observation path on aarch64 (the FEX baseline for A/B);
 `--no-measure` restores the old pure `exec` behaviour. The swap handles direct
 `java -jar` commands and native Packr launchers whose `config.json` names the
-main class/classpath (Songs of Syx), and requires the profile's Java major.
+main class/classpath (Songs of Syx, Space Haven), and requires the profile's Java
+major. LibGDX games on ARM64 also stage an alias directory so Space Haven's
+hardcoded `gdx64`/`gdx-freetype64` names resolve to ARM64 natives.
 
 Failures fall back to the original command: missing/wrong-architecture/too-old
 JVM, unverified profile (ARM), unhandled depot, pin mismatch (ARM production
@@ -56,7 +58,8 @@ inside the 10 s window. `NATIVIZER_NO_FALLBACK=1` exits instead of re-executing.
 | `NATIVIZER_FORCE_SWAP=1` | Swap even when the host already matches the depot |
 | `NATIVIZER_JAVA` | Pin the runtime's `bin/java` |
 | `NATIVIZER_NO_FALLBACK=1` | Do not re-exec the original command |
-| `NATIVIZER_STEAMWORKS_LIB` | Copy `.so` files into LWJGL's extraction dir |
+| `NATIVIZER_STEAMWORKS_LIB` | Stage `.so` files for LWJGL/Steamworks (and ARM64 aliases) |
+| `NATIVIZER_LIBGDX_LIBS` | ARM64 LibGDX native directory to stage with `gdx64` aliases |
 | `NATIVIZER_EXTRACT_DIR` / `NATIVIZER_LWJGL_VERSION` | Override extraction dir |
 | `NATIVIZER_MEASURE` / `NATIVIZER_JSON` / `NATIVIZER_IGNORE_START` | Measurement on/off, JSON report, warm-up |
 | `NATIVIZER_FPS` / `NATIVIZER_FPS_MARKER` / `NATIVIZER_MANGOHUD_LIB` | FPS source controls |
@@ -69,6 +72,7 @@ inside the 10 s window. `NATIVIZER_NO_FALLBACK=1` exits instead of re-executing.
 | `src/main.rs` | CLI, fingerprint constants, `.acf`/`vdf`/`release`/zip parsers |
 | `src/launch.rs` | wrapper parsing, mode matrix, runtime resolver, supervision, fallback |
 | `src/measure.rs` | sampler, `/proc` + `/sys` sensors, MangoHud CSV/markers, reports |
+| `native-overrides/libgdx/1.12.1/linux-arm64/` | matching ARM64 LibGDX natives aliased for Space Haven |
 | `.cargo/config.toml` | `aarch64-unknown-linux-gnu` linker (`aarch64-linux-gnu-gcc`) |
 | `Cargo.toml` | std-only; release profile stripped/LTO |
 

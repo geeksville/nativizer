@@ -38,9 +38,10 @@ Temurin 17.0.21.1+2 aarch64 + LWJGL 3.4.1 linux-arm64 natives
 
 | Component | Responsibility |
 | --- | --- |
-| Fingerprinter | Inspect the app id (Steam env/`--appid`), `appmanifest`, JRE, jars and an optional Packr `config.json`; match a verified `PROFILES` entry (Necesse, Songs of Syx Demo) or a generic Java fallback. Target budget: **<20 ms**. |
+| Fingerprinter | Inspect the app id (Steam env/`--appid`), `appmanifest`, JRE, jars and an optional Packr `config.json`; detect LWJGL/LibGDX and their ARM64 natives; match a verified `PROFILES` entry (Necesse, Songs of Syx Demo, Space Haven) or a generic Java fallback. Target budget: **<20 ms**. |
 | Compatibility registry | Layered JSON: system `/etc/armada/native-swap.json`, user `~/.config/nativizer/overrides.json`; keys `(steam_appid, steam_buildid, lwjgl_version, steamworks4j_version, libsteam_api_version)` → profile + runtime pin. Mirrors Armada `game-tweaks.json` conventions. |
-| Runtime resolver | Map profile → pinned ARM64 toolchain in `~/.local/share/nativizer/runtimes/`; enforce the profile's Java major (17 Necesse / 21 Syx) and architecture. |
+| Runtime resolver | Map profile → pinned ARM64 toolchain in `~/.local/share/nativizer/runtimes/`; enforce the profile's Java major (17 Necesse/Space Haven, 21 Syx) and architecture. |
+| Native override | For LibGDX on aarch64, stage the matching ARM64 `libgdx`/`libgdx-freetype` payload (repo `swapper/native-overrides/libgdx/<version>/linux-arm64/` or `NATIVIZER_LIBGDX_LIBS`) with `gdx64` aliases and prepend it to `-cp`/`java.library.path`; optionally add ARM64 Steamworks `*64.so`. |
 | Env & save bridge | Strip x86 `LD_PRELOAD` (Steam x86 overlay hooks), reconcile Proton vs. Linux save paths with backup-first, apply per-SoC Mesa/GLFW variables. |
 | Watchdog launcher | Spawn the runtime with the game's original JVM flags (or a Packr `java <vmArgs> -cp <classPath> <mainClass>` command) and cwd; supervise markers/hang/exit; fall back to the original `%command%`. |
 | Measurement & reporting | 1 Hz sampler over the supervised process tree (`/proc` stat/IO/smaps, `/proc/stat`, PSI, `/proc/meminfo`), hwmon/thermal/RAPL/battery/GPU `/sys`, optional host-arch MangoHud CSV and in-band FPS markers. Writes `last.csv` + text/JSON reports under `~/.local/state/nativizer/measure/`, checkpoints every 15 s, prints an exit summary, and exposes `nativizer report`. `--ignore-start`, `--json`, `--observe`, `--no-measure`; SIGTERM/INT/HUP still produce a final report on `timeout`/Steam quit. |

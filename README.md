@@ -28,10 +28,11 @@ and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
 is the launcher: fingerprinter, runtime swap, watchdog/fallback and measurement.
 The launcher is **profile/inspection driven**, not Necesse-specific: it reads the
 Steam appmanifest, the game's JRE, its jars/Packr `config.json`, and decides from
-those facts. Verified profiles today are Necesse and the **Songs of Syx demo**;
-unknown Java games are fingerprinted and measured but stay inspect-only on ARM
-until a profile pins them. `bin/run-necesse.sh` / `bin/run-steam-game.sh` run
-real depots inside the container, so the Intel baseline is reproducible.
+those facts. Verified profiles today are Necesse, the **Songs of Syx demo** and
+**Space Haven**; unknown Java games are fingerprinted and measured but stay
+inspect-only on ARM until a profile pins them. `bin/run-necesse.sh` /
+`bin/run-steam-game.sh` run real depots inside the container, so the Intel
+baseline is reproducible.
 
 ## Targets
 
@@ -40,6 +41,10 @@ real depots inside the container, so the Intel baseline is reproducible.
 - **Songs of Syx demo** (appid `1279600`) as the second LWJGL target: a fat jar
   with bundled Java 21 and per-platform (including arm64) LWJGL natives,
   launched by a Packr `songsofsyx` binary + `config.json`.
+- **Space Haven** (appid `979110`) as the LibGDX target: a fat jar with
+  LibGDX 1.12.1 + LWJGL 3.3.6 Linux ARM64 natives, launched by a Packr
+  `spacehaven` binary. The game hardcodes `gdx64` names, so nativizer stages
+  the bundled ARM64 LibGDX payload under those aliases.
 - Other engines (LÖVE, .NET/FNA, Unity Mono) come later, if the pattern holds up
   on something real.
 
@@ -53,6 +58,7 @@ probes/inspect-necesse.sh  read-only recon script (APPID= selects any game)
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/odin/                deploy/run/collect harness for the ARM64 target
 swapper/                   the launcher itself (Rust; profiles, swap, watchdog, measurement)
+swapper/native-overrides/  ARM64 LibGDX payloads staged for Space Haven
 steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
 manifests/                 per-game compatibility profiles
 doc/plans/                 design doc, target spec, recon notes, measurement plan, build & test guide
@@ -94,10 +100,13 @@ just run-game 1279600 30                # run through nativizer
 just measure-game 1279600 60 5          # measured run (60 s, 5 s warm-up)
 just run-syx 30                         # Songs of Syx Demo shortcut
 just measure-syx 60 5                   # its measured run
+just run-spacehaven 30                  # Space Haven shortcut
+just measure-spacehaven 60 5            # its measured run
 ```
 
 `nativizer fingerprint --appid 1279600` prints `profile`, `launcher`, `main_jar`,
-`main_class`, `lwjgl_bundled`, `match` and `decision`. Unknown Java games are
+`main_class`, `lwjgl_bundled`, `libgdx`, `libgdx_arm64_bundled`, `match` and
+`decision`. Unknown Java games are
 fingerprinted/measured, but are **inspect-only on aarch64** until a verified
 profile pins their runtime contract (`NATIVIZER_FORCE_SWAP=1` is the developer
 escape hatch), so a game update cannot silently produce a broken swap.

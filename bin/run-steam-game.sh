@@ -5,7 +5,7 @@
 # Read-only against the depot: nothing inside steamapps/common/<game> is written.
 # The launch command is discovered by inspection:
 #   1. `--command "..."` override
-#   2. a native Packr launcher (`songsofsyx`, etc.) when present
+#   2. a native Packr launcher (`config.json` + `songsofsyx`/`spacehaven`)
 #   3. `LinuxNvidiaFix.sh` if the depot ships only that wrapper
 #   4. `jre/bin/java -jar <largest root jar>` (pass --java-args for tuning)
 #
@@ -23,7 +23,8 @@
 #   --dry-run           print the resolved command and exit
 #   -h, --help          show this help
 #
-# Environment: APPID, STEAM_ROOT, STEAM_GAME_STATE_DIR, NATIVIZER_BIN.
+# Environment: APPID, STEAM_ROOT, STEAM_GAME_STATE_DIR, NATIVIZER_BIN,
+# NATIVIZER_LIBGDX_LIBS (ARM64 LibGDX override dir).
 #
 # Exit status: 0 = ran (or status/install/dry-run), 1 = failure, 2 = usage.
 set -euo pipefail
@@ -162,10 +163,22 @@ detect_launch() {
     LAUNCH_KIND="override"
     return
   fi
-  if [[ -x "$GAME/songsofsyx" ]]; then
-    LAUNCH_CMD=(./songsofsyx)
-    LAUNCH_KIND="packr-launcher"
-    return
+  if [[ -f "$GAME/config.json" ]]; then
+    local launcher
+    for launcher in "$GAME/songsofsyx" "$GAME/spacehaven"; do
+      if [[ -x "$launcher" ]]; then
+        LAUNCH_CMD=("./$(basename "$launcher")")
+        LAUNCH_KIND="packr-launcher"
+        return
+      fi
+    done
+    launcher="$(find "$GAME" -maxdepth 1 -type f -perm -u+x \
+      ! -name '*.jar' ! -name '*.so' ! -name '*.png' ! -name '*.json' -print -quit 2>/dev/null || true)"
+    if [[ -n "$launcher" ]]; then
+      LAUNCH_CMD=("./$(basename "$launcher")")
+      LAUNCH_KIND="packr-launcher"
+      return
+    fi
   fi
   if [[ -x "$GAME/LinuxNvidiaFix.sh" ]]; then
     LAUNCH_CMD=(./LinuxNvidiaFix.sh)

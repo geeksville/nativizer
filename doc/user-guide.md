@@ -23,13 +23,15 @@ removing the launch option fully reverts everything.
 
 - A Steam game that is just bytecode plus native libraries. Verified profiles
   today: **Necesse** (appid `1169040`, build `27112537`, Java 17, LWJGL 3.4.1,
-  Steamworks) and the **Songs of Syx demo** (appid `1279600`, Java 21, Packr
-  launcher, bundled LWJGL with arm64 natives). Unknown Java games are
-  fingerprinted and measured, but stay inspect-only on ARM until a profile is
-  verified.
+  Steamworks), the **Songs of Syx demo** (appid `1279600`, Java 21, Packr
+  launcher, bundled LWJGL with arm64 natives) and **Space Haven** (appid
+  `979110`, Java 17, Packr launcher, LibGDX 1.12.1 with bundled Linux ARM64
+  natives). Unknown Java games are fingerprinted and measured, but stay
+  inspect-only on ARM until a profile is verified.
 - On ARM64: an ARM64 Steam client (Armada OS) and an ARM64 runtime in nativizer's
   runtime directory (see [ARM64 runtimes](#arm64-runtimes)). The runtime must be
-  at least the profile's Java major (17 for Necesse, 21 for Songs of Syx).
+  at least the profile's Java major (17 for Necesse and Space Haven, 21 for
+  Songs of Syx).
 - The `nativizer` binary somewhere on your `PATH`, e.g.
   `~/.local/bin/nativizer`. No root, no installation into the game folder.
 
@@ -65,6 +67,15 @@ launch argv is `./songsofsyx` (or similar) and the game ships a
 `<runtime>/bin/java <vmArgs> -cp <classPath> <mainClass>` from the install dir.
 Observation mode still runs the original launcher untouched.
 
+**LibGDX** profiles (Space Haven) get the same Packr treatment, plus a native
+override. Space Haven's `MainClass` disables LibGDX's arch-aware loader and asks
+LWJGL for `gdx64`/`gdx-freetype64` by name. Its jar already contains the matching
+LibGDX 1.12.1 ARM64 builds, so nativizer stages them (and any ARM64 Steamworks
+`.so` from `NATIVIZER_STEAMWORKS_LIB`) in a cache with those aliases and prepends
+it to `-cp`/`java.library.path`. The override payload lives at
+`swapper/native-overrides/libgdx/1.12.1/linux-arm64/`; set
+`NATIVIZER_LIBGDX_LIBS=<dir>` to use another matching build.
+
 ## Build it
 
 Everything builds inside the repo devcontainer (see `doc/plans/build-and-test.md`).
@@ -83,6 +94,8 @@ Copy the binary wherever you keep tools:
 
 ```bash
 install -Dm755 swapper/target/release/nativizer ~/.local/bin/nativizer
+# one-time copy of the bundled ARM64 LibGDX override payload:
+just install-native-overrides
 ```
 
 ## Use it with Steam
@@ -288,6 +301,22 @@ NATIVIZER_JAVA="$HOME/.steam/steam/steamapps/common/Songs of Syx Demo/jre/bin/ja
 
 `just run-syx 30` / `just measure-syx 60 5` wrap the same commands.
 
+Space Haven (LibGDX) uses the same harness:
+
+```bash
+just status-game 979110
+bin/run-steam-game.sh --appid 979110 --timeout 15 \
+  --nativizer swapper/target/release/nativizer --measure --ignore-start 5
+# forced flow on Intel (host Java 17, x86 LibGDX natives):
+NATIVIZER_FORCE_SWAP=1 bin/run-steam-game.sh --appid 979110 --timeout 20 \
+  --nativizer swapper/target/release/nativizer --measure --ignore-start 5
+```
+
+`just run-spacehaven 30` / `just measure-spacehaven 60 5` wrap the same commands.
+On ARM the swap stages the LibGDX override; the bundled Steamworks4j is
+`1.10.0` **x86-only**, so supply an ARM64 pair through
+`NATIVIZER_STEAMWORKS_LIB` before expecting Steam features.
+
 ## Privacy
 
 The game's own logs (`~/.config/Necesse/latest-log.txt`) and the console copies
@@ -303,9 +332,11 @@ commits. See `.clinerules/privacy-rules.md`.
 - No save bridge yet: `-datadir` is passed through untouched.
 - No Armada manifest integration or Steam proxy.
 - ARM64 Steamworks still needs the rebuilt `libsteamworks4j.so` pair (Phase 2);
-  `NATIVIZER_STEAMWORKS_LIB` only exercises the shadowing path. The Songs of Syx
-  demo bundles Steamworks entries in its fat jar (x86 JNI in the demo); verify
-  whether it initializes Steamworks on ARM before relying on the native swap.
-- No LibGDX adapter yet (Space Haven is the next engine after the Packr/LWJGL
-  path).
+  `NATIVIZER_STEAMWORKS_LIB` only exercises the staging path. The Songs of Syx
+  demo and Space Haven bundle Steamworks entries in their fat jars (x86 JNI in
+  both); verify whether they initialize Steamworks on ARM before relying on the
+  native swap.
+- The LibGDX adapter is inspection-driven for Space Haven; other LibGDX games
+  need a matching ARM64 LibGDX payload in `NATIVIZER_LIBGDX_LIBS` or the data
+  cache until their profiles are verified.
 

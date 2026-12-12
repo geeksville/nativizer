@@ -61,10 +61,12 @@ shows the recipes). It wraps the commands used below:
 | `just measure-sim [SECS] [FPS]` | measure the sim with its `SIM_FPS` markers (needs a display) |
 | `just measure-intel [SECS]` / `just measure-swapped [SECS]` | measured real depot runs (Steam needed) |
 | `just report [-- --json]` | re-print the last measurement report |
-| `just games` | list the verified profiles (Necesse, Songs of Syx Demo) |
+| `just games` | list the verified profiles (Necesse, Songs of Syx Demo, Space Haven) |
 | `just install-game APPID` / `just status-game APPID` | install / inspect any Steam app |
 | `just run-game APPID [SECS]` / `just measure-game APPID [SECS] [IGNORE]` | generic run/measure |
 | `just run-syx [SECS]` / `just measure-syx [SECS] [IGNORE]` | Songs of Syx Demo shortcuts |
+| `just run-spacehaven [SECS]` / `just measure-spacehaven [SECS] [IGNORE]` | Space Haven shortcuts |
+| `just install-native-overrides` | copy the ARM64 LibGDX payload into `~/.local/share/nativizer/` |
 
 The recipes assume the devcontainer; `run-n-intel`/`run-n-swapped` need a
 running, logged-in Steam client with the depot installed.
@@ -274,6 +276,32 @@ Expected facts: `decision=swap`, `launcher=packr`, `required_java=21`,
 `java_major=21`, `packr_launcher=./songsofsyx`, `main_class=init.MainLaunchLauncher`,
 FPS ≈ 60. Unknown app ids are inspect-only on ARM (`unverified-profile`) unless
 `NATIVIZER_FORCE_SWAP=1`.
+
+### Third target: Space Haven (LibGDX)
+
+Space Haven (appid `979110`, build `23680735`) is a fat `spacehaven.jar` with
+LibGDX `1.12.1`, LWJGL `3.3.6` and Linux ARM64 natives (`libgdxarm64.so`,
+`libgdx-freetypearm64.so`, `linux/arm64/org/lwjgl/*`). It ships Zulu Java 8 and
+a Packr `spacehaven` launcher (`mainClass=fi.bugbyte.spacehaven.steam.SpacehavenSteam`,
+`vmArgs=["-Xmx4G"]`). The profile requires Java 17.
+
+`MainClass.loadNativesExtracted()` disables LibGDX's loader and asks LWJGL for
+`gdx64`/`gdx-freetype64`, so on ARM nativizer stages
+`swapper/native-overrides/libgdx/1.12.1/linux-arm64/` with those aliases and
+prepends the cache to `-cp`/`java.library.path`:
+
+```bash
+just status-game 979110
+nativizer fingerprint --appid 979110
+just measure-spacehaven 20 5                     # observation
+NATIVIZER_FORCE_SWAP=1 just measure-spacehaven 20 5   # host-JVM mechanism proof
+```
+
+Observed on Intel: `profile=Space Haven`, `framework=libgdx`,
+`libgdx_version=1.12.1`, `libgdx_arm64_bundled=true`, observation
+`fps≈120.6`, RSS ≈1012 MB; forced swap `decision=swap`, host Java 17,
+`fps≈120.8`, RSS ≈718 MB. The bundled Steamworks4j is `1.10.0` x86-only; an
+ARM64 pair is still required for Steam features on the device.
 
 ### Measurement runs
 

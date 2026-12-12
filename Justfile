@@ -36,6 +36,10 @@ build-launcher:
 build-launcher-arm:
     cd swapper && cargo build --release --target aarch64-unknown-linux-gnu
 
+[doc('Install the bundled ARM64 LibGDX overrides into the user data dir')]
+install-native-overrides:
+    bin/install-native-overrides.sh
+
 # shellcheck is limited to warnings because the existing scripts carry a few
 # info-level notes.
 [doc('PII guard, fmt/clippy/tests, sim build + headless run, measurement smoke, shellcheck')]
@@ -60,6 +64,7 @@ test: build-sim build-launcher
 games:
     @echo "1169040  Necesse           (Java 17, LWJGL 3.4.1, Steamworks)"
     @echo "1279600  Songs of Syx Demo (Java 21, Packr, bundled LWJGL incl. arm64)"
+    @echo "979110   Space Haven       (Java 17, Packr, LibGDX 1.12.1 incl. arm64)"
     @echo "other    generic Java     (fingerprint/measure; inspect-only on ARM)"
 
 [doc('Install a Steam game depot (just install-game 1279600)')]
@@ -96,6 +101,15 @@ run-syx timeout="30": build-launcher
 [doc('Songs of Syx Demo: measured run + report (needs Steam)')]
 measure-syx timeout="60" ignore="5": build-launcher
     bin/run-steam-game.sh --appid 1279600 --timeout "{{timeout}}" --nativizer {{launcher}} \
+      --measure --ignore-start "{{ignore}}"
+
+[doc('Space Haven: run through nativizer (needs Steam)')]
+run-spacehaven timeout="30": build-launcher
+    bin/run-steam-game.sh --appid 979110 --timeout "{{timeout}}" --nativizer {{launcher}}
+
+[doc('Space Haven: measured run + report (needs Steam)')]
+measure-spacehaven timeout="60" ignore="5": build-launcher
+    bin/run-steam-game.sh --appid 979110 --timeout "{{timeout}}" --nativizer {{launcher}} \
       --measure --ignore-start "{{ignore}}"
 
 [doc('Measure the sim with marker FPS (needs a display)')]

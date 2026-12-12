@@ -32,6 +32,20 @@ Java 21, and a Packr `songsofsyx` launcher. Validated on Intel: observation
 `measure-syx`) are the generic harness. Recon script (`probes/inspect-necesse.sh`)
 now accepts any `APPID` and inspects Packr/fat-jar layouts.
 
+**Third target: Space Haven + LibGDX (2026-12-12, later).** Added appid `979110`
+(profile `Space Haven`, build `23680735`) and `Framework::LibGdx`. Inspection now
+reports `framework`, `libgdx`, `libgdx_version` (1.12.1), `libgdx_arm64_bundled`
+and `lwjgl_arm64_bundled`. Space Haven's `MainClass` disables LibGDX's loader and
+asks LWJGL for `gdx64`/`gdx-freetype64`, so the launcher stages
+`swapper/native-overrides/libgdx/1.12.1/linux-arm64/` with aliases
+(`libgdx64.so`, `libgdx-freetype64.so`, optional Steamworks `*64.so`) and
+prepends it to `-cp` / `java.library.path` on aarch64. `NATIVIZER_LIBGDX_LIBS`
+overrides the payload; `bin/run-steam-game.sh` now detects any Packr launcher
+(`spacehaven`, `songsofsyx`, or config.json candidate). Validated on Intel:
+observation `fps=120.6`, RSS 1012 MB; forced host-JVM swap `fps=120.8`,
+RSS 718 MB, `decision=swap`, `launcher=packr`, `framework=libgdx`. The bundled
+Steamworks4j is 1.10.0 x86-only (ARM pair still pending).
+
 **Phase 1 scaffolding is done and validated on Intel.** `probes/necesse-sim`
 (the renamed `necesse-probe`) is a real reproducer: Gradle wrapper 9.7.1,
 pinned LWJGL 3.4.1 (both x64 and arm64 natives), the game's
@@ -57,6 +71,19 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 
 ## Recent Changes
+
+- 2026-12-12: **Space Haven + LibGDX support.** Added appid `979110` (build
+  `23680735`) as a verified profile with `Framework::LibGdx`; inspection detects
+  LibGDX 1.12.1, Linux ARM64 LibGDX/LWJGL natives and prints
+  `framework/libgdx/libgdx_version/libgdx_arm64_bundled/lwjgl_arm64_bundled`.
+  Added an ARM64 native-override stage (`NATIVIZER_LIBGDX_LIBS`, bundled
+  `swapper/native-overrides/libgdx/1.12.1/linux-arm64/`) that aliases
+  `gdx64`/`gdx-freetype64` and optional Steamworks `*64.so`, then prepends them
+  to `-cp`/`java.library.path`. `bin/run-steam-game.sh` discovers any Packr
+  launcher; `run-spacehaven`/`measure-spacehaven` recipes added. Validated:
+  observation 120.6 FPS/1012 MB RSS, forced host-JVM swap 120.8 FPS/718 MB,
+  `decision=swap`, `framework=libgdx`; 44 Rust tests, `just test`, aarch64
+  cross-build/qemu. Bundled Steamworks4j 1.10.0 is x86-only.
 
 - 2026-12-12: **Generalized profiles + Songs of Syx demo.** Replaced the
   Necesse constants in `swapper/src/main.rs` with a `PROFILES` table
@@ -125,9 +152,9 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 ## Next Steps (ordered)
 
 1. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
-   `just measure-intel 90`) after any launch/jar/Steamworks change, and
-   `just measure-syx 20 5` for the second LWJGL target
-   (`doc/plans/build-and-test.md` §4).
+   `just measure-intel 90`) after any launch/jar/Steamworks change,
+   `just measure-syx 20 5` for the second LWJGL target, and
+   `just measure-spacehaven 20 5` for LibGDX (`doc/plans/build-and-test.md` §4).
 2. Build the aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and
    link it against Valve's official SDK 1.64 ARM64 `libsteam_api.so`; diff
    exported `Java_*` symbols against the recon list. Check whether the Songs of
@@ -158,7 +185,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 | Game RAM | **RSS summed over the process tree + PSS of the largest member**, and `game_ram_pct = RSS / MemTotal` (`/proc/meminfo`); no root. |
 | Power basis | Battery while discharging → RAPL package + GPU → GPU-only, recorded in the report; RAPL `energy_uj` is root-only on the dev host. |
 | Observation mode now spawns | Needed for measurement/signals; exit code mirrored, `--no-measure` restores pure `exec`. |
-| Game profiles | **Inspection-driven `PROFILES` table** (Necesse, Songs of Syx Demo); match on buildid/jar/main class/LWJGL/steamworks4j + required Java major. Unknown Java apps are fingerprinted/measured but `verified=false`. |
+| Game profiles | **Inspection-driven `PROFILES` table** (Necesse, Songs of Syx Demo, Space Haven); match on buildid/jar/main class/LWJGL/steamworks4j/framework + required Java major. Unknown Java apps are fingerprinted/measured but `verified=false`. |
+| LibGDX natives | **Space Haven bundles matching LibGDX 1.12.1 Linux ARM64 libs; the profile aliases them to `gdx64`/`gdx-freetype64` via a staged classpath dir.** Other LibGDX games use `NATIVIZER_LIBGDX_LIBS`/the data cache. |
 | Launcher kinds | `java -jar/cp` (Necesse) and native **Packr** (`config.json` → `mainClass`/`classPath`/`vmArgs`, e.g. Songs of Syx). Observation runs the original launcher; swap reconstructs the Java command. |
 | Unknown apps on ARM | Refused by default (`unverified-profile`); `NATIVIZER_FORCE_SWAP=1` is the developer escape hatch. A game update for a verified profile falls back on pin mismatch. |
 | Songs of Syx demo | appid 1279600, build 21240577, Java 21, fat jar with arm64 LWJGL natives, Packr launcher; bundled Steamworks entries need on-ARM verification. |

@@ -168,6 +168,25 @@ report() {
     done
   fi
 
+  section "LibGDX"
+  if [[ -n "${MAINJAR:-}" && -f "$MAINJAR" ]] && have unzip; then
+    if [[ "$(unzip -Z1 "$MAINJAR" 2>/dev/null | grep -c '^com/badlogic/gdx/' || true)" -gt 0 ]]; then
+      if have javap; then
+        javap -classpath "$MAINJAR" -constants com.badlogic.gdx.Version 2>/dev/null |
+          sed -n 's/.*VERSION = "\(.*\)";/  version: \1/p'
+      fi
+      echo "  bundled natives:"
+      unzip -l "$MAINJAR" 2>/dev/null |
+        awk '$4 ~ /(^|\/)(lib)?gdx[^\/]*\.(so|dll|dylib)$/ {printf "    %9d %s\n", $1, $4}' |
+        head -n 20 || true
+      if [[ "$(unzip -Z1 "$MAINJAR" 2>/dev/null | grep -c '^linux/arm64/org/lwjgl/' || true)" -gt 0 ]]; then
+        echo "  LWJGL Linux ARM64 natives: bundled"
+      fi
+    else
+      echo "  not a LibGDX game"
+    fi
+  fi
+
   section "steamworks4j"
   local sw
   sw="$(find "$GAME/lib" -maxdepth 1 -name 'steamworks4j-*.jar' 2>/dev/null | head -n1 || true)"

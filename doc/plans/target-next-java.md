@@ -22,6 +22,26 @@ Both ***Songs of Syx*** and ***Space Haven*** are **outstanding next targets** f
 >   `fps=59.8`, `decision=swap`, `launcher=packr`.
 > * try it with `just status-game 1279600`, `just run-syx 20`,
 >   `just measure-syx 20 5`, or `bin/run-steam-game.sh`.
+>
+> **Verified in this repo (2026-12-12, Space Haven, appid `979110`).**
+> * buildid `23680735`, install dir `SpaceHaven`; bundled **Zulu Java 8.0.472**
+>   (`OS_ARCH=amd64`). It runs on Java 17; nativizer's profile requires 17.
+> * one fat `spacehaven.jar` (193 MB) with LibGDX **1.12.1**, LWJGL
+>   **3.3.6-snapshot**, and Linux ARM64 natives: `libgdxarm64.so`,
+>   `libgdx-freetypearm64.so`, `linux/arm64/org/lwjgl/*`.
+> * Packr `spacehaven` launcher + `config.json`:
+>   `classPath=["spacehaven.jar"]`, `mainClass=fi.bugbyte.spacehaven.steam.SpacehavenSteam`,
+>   `vmArgs=["-Xmx4G"]`.
+> * `MainClass.loadNativesExtracted()` disables LibGDX's `SharedLibraryLoader`
+>   and asks LWJGL for `gdx64`/`gdx-freetype64`. nativizer stages the ARM64
+>   LibGDX payload (from `swapper/native-overrides/libgdx/1.12.1/linux-arm64/`)
+>   under those aliases and prepends it to `-cp`/`java.library.path`.
+> * measured on Intel: observation `fps≈120.6`, RSS 1012 MB; forced host-JVM
+>   swap `decision=swap`, Java 17, `fps≈120.8`, RSS 718 MB.
+> * bundled Steamworks4j is **1.10.0 x86-only**; supply an ARM64 pair with
+>   `NATIVIZER_STEAMWORKS_LIB` for Steam features on ARM.
+> * try it with `just status-game 979110`, `just run-spacehaven 20`,
+>   `just measure-spacehaven 20 5`.
 
 
 ***Songs of Syx*** is almost a 1:1 drop-in for your existing *Necesse* LWJGL 3 pipeline, whereas ***Space Haven*** is the cleanest stepping stone to add **LibGDX** support (which then unlocks *Slay the Spire*, *Mindustry*, and *Slice & Dice*).
@@ -56,7 +76,7 @@ Because *Songs of Syx* is built directly on **LWJGL 3** with its own `jre/` fold
 
 The one new problem it forces your Rust nativizer to solve is **LibGDX's `SharedLibraryLoader**`:
 
-* **How LibGDX differs from raw LWJGL:** LibGDX packs its own native C/C++ libraries (`libgdx64.so`, `libgdx-freetype64.so`, plus LWJGL/OpenAL binaries) *inside* `spacehaven.jar` and unpacks them to `/tmp/libgdx<user>/` at startup.
+* **How LibGDX differs from raw LWJGL:** LibGDX packs its own native C/C++ libraries (`libgdx64.so`, `libgdx-freetype64.so`, plus LWJGL/OpenAL binaries) *inside* `spacehaven.jar` and unpacks them at startup. Space Haven build `23680735` also ships matching `libgdxarm64.so` / `libgdx-freetypearm64.so` and `linux/arm64` LWJGL natives; its loader still asks for the `64` names, which nativizer aliases on ARM.
 * **How to swap them cleanly without touching Steam's JAR:**
 1. Supply matching `aarch64` builds of `libgdx` (`libgdxarm64.so` / `libgdx64.so`) and `libgdx-freetype` in your runtime cache—LibGDX itself supports Linux ARM64 natively (it's maintained for Raspberry Pi / ARM Linux).
 2. Put your ARM64 native-override JAR (or directory) **ahead of `spacehaven.jar` on the `-cp` classpath**, or point `java.library.path` / `-Dorg.lwjgl.librarypath` at your cached ARM64 natives so `SharedLibraryLoader` loads the ARM64 `.so` binaries instead of the bundled x86_64 ones.

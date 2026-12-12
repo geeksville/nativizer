@@ -53,10 +53,11 @@
 5. **Game/Steam identity:** AppID `1169040`, Linux depot `1169045`, build `27112537`, game version `1.4.0`.
 6. **Armada Steam runtime:** ARM64 Steam client (`bins_sdk_linuxarm64`, `~/.steam/sdkarm64 -> .../Steam/linuxarm64`), FEX + Proton for x86 games. Verify official ARM64 Steamworks init on-device.
 7. **Still to capture on-device:** Mesa/Freedreno/Turnip and Gamescope versions on Armada OS; Steam overlay hooks and virtual-controller naming.
+8. **Space Haven (LibGDX):** appid `979110`, build `23680735`, Zulu Java 8, LibGDX `1.12.1`, LWJGL `3.3.6-snapshot`, Packr `spacehaven`; Linux ARM64 LibGDX payload in `swapper/native-overrides/libgdx/1.12.1/linux-arm64/`, Steamworks4j `1.10.0` x86-only (ARM pair pending).
 
 ## Tool Usage Patterns
 
 - Git: single `main` branch, terse lowercase commit subjects (existing: `initial plan`).
-- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the Necesse run recipes; `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx` are the generic app-id recipes. Recipes stay thin — logic lives in `bin/`, `tools/odin/` and `swapper/`.
-- No CI yet; Rust formatting/clippy are used manually in `swapper/` (24 unit tests).
+- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the Necesse run recipes; `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx/run-spacehaven/measure-spacehaven` are the generic app-id recipes. Recipes stay thin — logic lives in `bin/`, `tools/odin/` and `swapper/`.
+- No CI yet; Rust formatting/clippy are used manually in `swapper/` (44 unit tests).
 - Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`.

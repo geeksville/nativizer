@@ -17,7 +17,7 @@
 | `tools/odin` target harness | ✅ Works in local mode (`ODIN_LOCAL=1`); device run pending the Odin 3 |
 | `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher + Phase 1.6 measurement done; save bridge/manifest still pending |
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
-| Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse + Songs of Syx Demo), generic app id, Packr `config.json` launches, fat-jar LWJGL detection, required-Java checks; demo observation + forced Packr swap validated |
+| Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
 | `steam-proxy/` (fallback only) | ❌ Not started; likely unnecessary on Armada's ARM64 Steam |
 | Manifests (`manifests/`, Armada `native-swap.json`) | ❌ Not started |
 | `mock-depot/` (CI fixture) | ❌ Not started |
@@ -39,9 +39,10 @@
 - The **real game** runs in the devcontainer: `bin/run-necesse.sh` asks the running Steam client to install appid 1169040 if missing, then launches the unmodified depot with its own JRE (`17.0.21.1`), LWJGL 3.4.1+2 and FAIR Steamworks JNI. Validated: GL 4.6 on the Radeon 8060S (Mesa 25.2.8), authenticated client start, 2 Workshop mods loaded, 90 s soak → `verdict=PASS`.
 - A real `SteamAPI.init()` succeeds in the devcontainer (Steam installed on demand with `bin/install-steam.sh`, logged in): `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. A full-stack `--steam` run passes with window/GL/audio/gamepad. This is the behavioural baseline the ARM64 build must reproduce.
 - `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
-- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 41 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
+- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 44 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
 - **Measurement (Phase 1.6)** is in the launcher: per-second game CPU/RSS/PSS/RAM %, system CPU/PSI, CPU/GPU temps, RAPL/battery/GPU watts, energy/frame and FPS (MangoHud CSV, 0.6.x dlsym chain, or `SIM_FPS` markers), with `--ignore-start`, `--json`, `--report`, `--observe` and `--no-measure`; reports are under `~/.local/state/nativizer/measure/` and re-printable with `nativizer report`. The real depot measured `fps=120.9`, RSS 2.10 GB / PSS 2.05 GB, 1.22 cores, 76.8 °C CPU, 38.8 W GPU, `steam=ok` and a complete report on `--timeout`; the aarch64 build samples under qemu; `just test` includes a headless JSON/RAM smoke assertion. MangoHud is in the devcontainer image.
-- **The launcher is profile/inspection-driven** (Phase 1.7): app id from Steam env/`--appid`, appmanifest/JRE/jars, `PROFILES` for Necesse and the Songs of Syx demo, generic Java apps inspect-only on ARM, Packr `config.json` substitution (`java <vmArgs> -cp <classPath> <mainClass>`), required Java major, fat-jar LWJGL detection. `bin/run-steam-game.sh` + `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx` generalize the harness. The demo (1279600, build 21240577) was measured at 60 FPS/283 MB RSS in observation and 59.8 FPS via the forced Packr swap with its Java 21.
+- **The launcher is profile/inspection-driven** (Phase 1.7): app id from Steam env/`--appid`, appmanifest/JRE/jars, `PROFILES` for Necesse, the Songs of Syx demo and Space Haven, generic Java apps inspect-only on ARM, Packr `config.json` substitution (`java <vmArgs> -cp <classPath> <mainClass>`), required Java major, fat-jar LWJGL/LibGDX detection. `bin/run-steam-game.sh` + `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx` generalize the harness. The demo (1279600, build 21240577) was measured at 60 FPS/283 MB RSS in observation and 59.8 FPS via the forced Packr swap with its Java 21.
+- **Space Haven (979110, build 23680735)** is the LibGDX target: LibGDX 1.12.1 + LWJGL 3.3.6 + Linux ARM64 natives in `spacehaven.jar`, Zulu Java 8, Packr `spacehaven`. `MainClass` asks for `gdx64`/`gdx-freetype64`, so nativizer stages `swapper/native-overrides/libgdx/1.12.1/linux-arm64/` with aliases (and optional ARM Steamworks `*64.so`) ahead of `-cp`. Intel: observation 120.6 FPS/1012 MB RSS; forced host-JVM swap 120.8 FPS/718 MB, `decision=swap`, `framework=libgdx`.
 - `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; real ARM64 validation still needs the device.
 - The repo **`Justfile`** (with `just` 1.59 in the image) is the everyday entry point: `just test` (PII guard + fmt/clippy/24 unit tests + sim build + headless sim run + shellcheck) passes; `just run-n-intel` and `just run-n-swapped` both reached `verdict=PASS` against the real depot (observation vs. host-JVM swap); `just run-n-arm` cross-builds and runs the aarch64 binary under qemu (`ODIN_LOCAL=1`) or on the device via the new `tools/odin/odin.sh launcher-run`.
 
@@ -87,7 +88,9 @@
 - [x] Launcher support for Packr commands (substitute `java <vmArgs> -cp <classPath> <mainClass>`), profile Java-major enforcement (`runtime-too-old`), `unverified-profile` on aarch64 unless forced.
 - [x] Generic harness `bin/run-steam-game.sh` + Just recipes (`games`, `install-game`, `status-game`, `run-game`, `measure-game`, `run-syx`, `measure-syx`); recon script accepts any `APPID`.
 - [x] Songs of Syx demo (1279600): installed, observed (60 FPS, 283 MB RSS, 1.07 cores), forced Packr swap with demo Java 21 (59.8 FPS, `decision=swap`, `launcher=packr`).
+- [x] Space Haven (979110): LibGDX 1.12.1 + Linux ARM64 natives detected, `spacehaven` Packr swap, ARM64 override staging (`gdx64` aliases), Intel observation/forced swap validated.
 - [ ] On ARM: Java 21 runtime, verify whether the demo's bundled Steamworks JNI initializes (shadow ARM64 pair if so), run `--observe` vs swap A/B.
+- [ ] On ARM: verify Space Haven's staged LibGDX override and whether its Steamworks4j 1.10.0 x86 JNI absence is graceful; supply an ARM64 pair via `NATIVIZER_STEAMWORKS_LIB` for Steam features.
 
 ### Phase 2 — Manual native run of real Necesse (Week 2)
 - [x] Intel baseline for the real game: `bin/run-necesse.sh` installs the depot on demand and launches it in the devcontainer (validated: GL 4.6, Steamworks auth, Workshop mods, 90 s soak).
@@ -161,10 +164,19 @@
 
 - 2026-12-12 — **Phase 1.7: profile/inspection-driven launcher + Songs of Syx demo.** Replaced the Necesse-only constants with a `PROFILES` table and `--appid`/Steam-env resolution; added generic JRE/jar/fat-jar inspection, Packr `config.json` parsing and Java-command substitution, a required-Java check, and an `unverified-profile` guard on aarch64. `bin/run-steam-game.sh` plus generic Just recipes handle any Steam app; `probes/inspect-necesse.sh` accepts any `APPID`. Installed the demo (1279600, build 21240577) and validated observation (60 FPS, 283 MB RSS, 1.07 cores) and the forced Packr swap with its Java 21 (59.8 FPS, `decision=swap`, `launcher=packr`). 41 unit tests; `just test` green. Also moved SteamDB capture HTMLs that contained a SteamID out of `doc/owned/` into git-ignored `artifacts/owned/` and staged the removal.
 
+- 2026-12-12 — **Space Haven brings LibGDX into the launcher.** appid `979110`
+  (build `23680735`) is a verified Packr/LibGDX profile. Inspection detects
+  `com/badlogic/gdx`, LibGDX `1.12.1`, and the ARM64 natives the game bundles;
+  because Space Haven asks LWJGL for `gdx64`/`gdx-freetype64`, aarch64 swaps stage
+  `swapper/native-overrides/libgdx/1.12.1/linux-arm64/` with aliases ahead of the
+  classpath (and accept `NATIVIZER_LIBGDX_LIBS`). Intel observation/forced swap
+  passed; the bundled Steamworks4j 1.10.0 remains x86-only.
+
 ## Immediate Next Actions
 
 1. Review/commit this batch: profile generalization (`swapper/src/main.rs`, `launch.rs`, tests), `bin/run-steam-game.sh`, `Justfile`, recon script, docs, `doc/owned` removal and memory bank.
 2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
+3. On ARM, run Space Haven with the staged LibGDX override; confirm the bundled Steamworks4j absence is graceful or supply an ARM64 pair via `NATIVIZER_STEAMWORKS_LIB`.
 3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` for Necesse (qemu first, then the device).
 4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6; run `just run-n-arm -- --observe --measure ...` for the FEX baseline and the Syx demo once a Java 21 ARM runtime is installed.
 5. On-device: verify the battery/temperature/GPU-busy sensors and the A/B report delta; extend measurement with true per-frame timing if needed.

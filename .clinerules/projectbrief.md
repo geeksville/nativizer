@@ -23,6 +23,7 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 
 - **Necesse** (Steam AppID `1169040`): verified **Temurin 17.0.21.1+2 + LWJGL 3.4.1+2 + custom `steamworks4j` 1.10.2-FAIR**, game 1.4.0 / build 27112537.
 - **Songs of Syx demo** (appid `1279600`, build 21240577): bundled Java 21.0.9, fat `SongsOfSyx.jar` with per-platform (including arm64) LWJGL natives, Packr `songsofsyx` + `config.json` (`init.MainLaunchLauncher`, `-Xmx1G`), bundled Steamworks entries.
+- **Space Haven** (appid `979110`, build 23680735): bundled Zulu Java 8, fat `spacehaven.jar` with LibGDX 1.12.1 + LWJGL 3.3.6 and Linux ARM64 natives, Packr `spacehaven` (`fi.bugbyte.spacehaven.steam.SpacehavenSteam`, `-Xmx4G`); the profile requires Java 17 and stages the ARM64 LibGDX aliases.
 - Game logic lives in platform-independent bytecode (`Necesse.jar`), so only the runtime needs swapping.
 - Steamworks ARM64 is officially available (SDK 1.63+); use **SDK 1.64 ARM64 `libsteam_api.so`** with the rebuilt ARM64 JNI.
 

@@ -50,6 +50,7 @@ pub(crate) const ENV_FORCE_SWAP: &str = "NATIVIZER_FORCE_SWAP";
 pub(crate) const ENV_JAVA: &str = "NATIVIZER_JAVA";
 pub(crate) const ENV_NO_FALLBACK: &str = "NATIVIZER_NO_FALLBACK";
 pub(crate) const ENV_STEAMWORKS_LIB: &str = "NATIVIZER_STEAMWORKS_LIB";
+pub(crate) const ENV_LIBGDX_LIBS: &str = "NATIVIZER_LIBGDX_LIBS";
 pub(crate) const ENV_EXTRACT_DIR: &str = "NATIVIZER_EXTRACT_DIR";
 pub(crate) const ENV_LWJGL_VERSION: &str = "NATIVIZER_LWJGL_VERSION";
 
@@ -313,13 +314,175 @@ fn shell_join(argv: &[String]) -> String {
 }
 
 /// Builds the Java argv for a Packr `config.json` launch.
-fn packr_args(config: &PackrConfig) -> Vec<OsString> {
+fn packr_args(config: &PackrConfig, plan: Option<&NativePlan>) -> Vec<OsString> {
     let mut args: Vec<OsString> = config.vm_args.iter().map(OsString::from).collect();
+    if let Some(plan) = plan {
+        args.push(OsString::from(format!(
+            "-Djava.library.path={}",
+            plan.dir.display()
+        )));
+        args.push(OsString::from(format!(
+            "-Dorg.lwjgl.librarypath={}",
+            plan.dir.display()
+        )));
+    }
     args.push(OsString::from("-cp"));
-    args.push(OsString::from(config.class_path.join(":")));
+    let class_path = match plan {
+        Some(plan) => format!("{}:{}", plan.dir.display(), config.class_path.join(":")),
+        None => config.class_path.join(":"),
+    };
+    args.push(OsString::from(class_path));
     args.push(OsString::from(
         config.main_class.clone().unwrap_or_default(),
     ));
+    args
+}
+
+/// Native files staged ahead of the game classpath on ARM64.
+#[derive(Debug, Clone)]
+struct NativePlan {
+    dir: PathBuf,
+}
+
+/// LibGDX/Space Haven asks LWJGL for these unsuffixed names even on ARM64.
+fn native_alias(name: &str) -> Option<&'static str> {
+    match name {
+        "libgdxarm64.so" | "libgdx64.so" => Some("libgdx64.so"),
+        "libgdx-freetypearm64.so" | "libgdx-freetype64.so" => Some("libgdx-freetype64.so"),
+        "libsteam_api.so" | "libsteam_api64.so" => Some("libsteam_api64.so"),
+        "libsteamworks4j.so" | "libsteamworks4j64.so" => Some("libsteamworks4j64.so"),
+        _ => None,
+    }
+}
+
+fn find_libgdx_bundle(version: &str) -> Option<PathBuf> {
+    let relative = PathBuf::from("native-overrides/libgdx")
+        .join(version)
+        .join("linux-arm64");
+    let mut candidates = Vec::new();
+    if let Some(dir) = env::var_os(ENV_LIBGDX_LIBS) {
+        candidates.push(PathBuf::from(dir));
+    }
+    candidates.push(crate::xdg_path("XDG_DATA_HOME", ".local/share").join(&relative));
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../../").join(&relative));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative));
+    candidates.into_iter().find(|dir| dir.is_dir())
+}
+
+/// Copies the ARM64 payload into a cache with the `gdx64`/`steam_api64` aliases
+/// Space Haven's native loader asks for. Only ARM64 ELF files are accepted.
+fn stage_native_bundle(source: &Path, dest: &Path) -> Result<Vec<String>, &'static str> {
+    fs::create_dir_all(dest).map_err(|_| "libgdx-native-error")?;
+    let mut staged = Vec::new();
+    for entry in fs::read_dir(source).map_err(|_| "libgdx-native-error")? {
+        let path = entry.map_err(|_| "libgdx-native-error")?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("so") {
+            continue;
+        }
+        if crate::elf_arch(&path) != Some("aarch64") {
+            return Err("libgdx-native-wrong-arch");
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        fs::copy(&path, dest.join(name)).map_err(|_| "libgdx-native-error")?;
+        staged.push(name.to_string());
+        if let Some(alias) = native_alias(name) {
+            if alias != name {
+                fs::copy(&path, dest.join(alias)).map_err(|_| "libgdx-native-error")?;
+                staged.push(alias.to_string());
+            }
+        }
+    }
+    staged.sort();
+    staged.dedup();
+    Ok(staged)
+}
+
+fn prepare_native_plan(
+    fingerprint: &Fingerprint,
+    host_arch: &str,
+    report: &mut Report,
+) -> Result<Option<NativePlan>, &'static str> {
+    if host_arch != "aarch64" || !fingerprint.libgdx {
+        return Ok(None);
+    }
+    report.set("framework", "libgdx");
+    report.set("libgdx", "true");
+    report.set(
+        "libgdx_version",
+        fingerprint.libgdx_version.as_deref().unwrap_or("<unknown>"),
+    );
+    report.set(
+        "libgdx_arm64_bundled",
+        fingerprint.libgdx_arm64_bundled.to_string(),
+    );
+    let needs_aliases = fingerprint
+        .profile
+        .map(|profile| profile.libgdx_aliases)
+        .unwrap_or(false);
+    let version = fingerprint.libgdx_version.as_deref().unwrap_or("unknown");
+    let Some(source) = find_libgdx_bundle(version) else {
+        if !needs_aliases && fingerprint.libgdx_arm64_bundled {
+            report.set("libgdx_natives", "bundled-arm64");
+            return Ok(None);
+        }
+        return Err("libgdx-natives-missing");
+    };
+    let dest = crate::xdg_path("XDG_DATA_HOME", ".local/share")
+        .join("native-overrides/libgdx")
+        .join(version)
+        .join("aarch64");
+    let mut staged = stage_native_bundle(&source, &dest)?;
+    if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
+        let mut steam = stage_native_bundle(Path::new(&dir), &dest)?;
+        staged.append(&mut steam);
+        staged.sort();
+        staged.dedup();
+    }
+    if !staged.iter().any(|name| name.starts_with("libgdx")) {
+        return Err("libgdx-natives-missing");
+    }
+    report.set("libgdx_natives", source.display().to_string());
+    report.set("libgdx_override", dest.display().to_string());
+    report.set("libgdx_staged", staged.join(","));
+    Ok(Some(NativePlan { dir: dest }))
+}
+
+fn apply_native_plan(
+    argv: &[String],
+    java_index: Option<usize>,
+    plan: &NativePlan,
+) -> Vec<OsString> {
+    let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
+    let insert_at = java_index.map(|index| index + 1).unwrap_or(0);
+    let prelude = [
+        OsString::from(format!("-Djava.library.path={}", plan.dir.display())),
+        OsString::from(format!("-Dorg.lwjgl.librarypath={}", plan.dir.display())),
+    ];
+    for (offset, flag) in prelude.into_iter().enumerate() {
+        args.insert(insert_at + offset, flag);
+    }
+    let search_from = java_index.unwrap_or(0);
+    if let Some(index) = args
+        .iter()
+        .enumerate()
+        .skip(search_from)
+        .find(|(_, arg)| *arg == "-cp" || *arg == "-classpath")
+        .map(|(index, _)| index)
+    {
+        if let Some(value) = args.get(index + 1) {
+            args[index + 1] = OsString::from(format!(
+                "{}:{}",
+                plan.dir.display(),
+                value.to_string_lossy()
+            ));
+        }
+    }
     args
 }
 
@@ -453,6 +616,20 @@ fn add_fingerprint_facts(report: &mut Report, fingerprint: &Fingerprint) {
                 "<unknown>".to_string()
             }
         }),
+    );
+    report.set("framework", fingerprint.framework().as_str());
+    report.set("libgdx", fingerprint.libgdx.to_string());
+    report.set(
+        "libgdx_version",
+        fingerprint.libgdx_version.as_deref().unwrap_or("<unknown>"),
+    );
+    report.set(
+        "libgdx_arm64_bundled",
+        fingerprint.libgdx_arm64_bundled.to_string(),
+    );
+    report.set(
+        "lwjgl_arm64_bundled",
+        fingerprint.lwjgl_arm64_bundled.to_string(),
     );
     report.set(
         "steamworks4j",
@@ -827,6 +1004,7 @@ fn spawn_supervised(
     java_index: Option<usize>,
     java: Option<&Path>,
     packr: Option<&PackrConfig>,
+    native_plan: Option<&NativePlan>,
     sanitise_env: bool,
     mode: &str,
     measure_opts: &measure::Options,
@@ -849,6 +1027,9 @@ fn spawn_supervised(
         report.set("classpath", config.class_path.join(":"));
         report.set("vm_args", config.vm_args.join(" "));
         report.set("launcher", "packr");
+    }
+    if let Some(plan) = native_plan {
+        report.set("native_classpath", plan.dir.display().to_string());
     }
 
     if sanitise_env {
@@ -913,11 +1094,17 @@ fn spawn_supervised(
 
     let (program, args): (OsString, Vec<OsString>) =
         if let (Some(java), Some(config)) = (java, packr) {
-            (java.as_os_str().to_owned(), packr_args(config))
+            (java.as_os_str().to_owned(), packr_args(config, native_plan))
         } else {
             let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
             if let (Some(index), Some(java)) = (java_index, java) {
                 args[index] = java.as_os_str().to_owned();
+            }
+            if let Some(plan) = native_plan {
+                args = apply_native_plan(argv, java_index, plan);
+                if let (Some(index), Some(java)) = (java_index, java) {
+                    args[index] = java.as_os_str().to_owned();
+                }
             }
             (args.remove(0), args)
         };
@@ -1180,6 +1367,7 @@ pub(crate) fn run_command(
                     None,
                     None,
                     packr.as_ref(),
+                    None,
                     false,
                     label,
                     measure_opts,
@@ -1204,12 +1392,24 @@ pub(crate) fn run_command(
                     return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
                 }
             };
+            let native_plan = match probe.fingerprint.as_ref() {
+                Some(fingerprint) => match prepare_native_plan(fingerprint, host_arch, &mut report)
+                {
+                    Ok(plan) => plan,
+                    Err(reason) => {
+                        report.set("decision", format!("fallback-{reason}"));
+                        return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
+                    }
+                },
+                None => None,
+            };
             report.set("decision", "swap");
             spawn_supervised(
                 argv,
                 java_index,
                 Some(&java),
                 packr.as_ref(),
+                native_plan.as_ref(),
                 true,
                 "swap",
                 measure_opts,
@@ -1550,7 +1750,7 @@ mod tests {
             main_class: Some("init.MainLaunchLauncher".to_string()),
             vm_args: vec!["-Xmx1G".to_string()],
         };
-        let args: Vec<String> = packr_args(&config)
+        let args: Vec<String> = packr_args(&config, None)
             .into_iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
@@ -1558,6 +1758,66 @@ mod tests {
             args,
             vec!["-Xmx1G", "-cp", "SongsOfSyx.jar", "init.MainLaunchLauncher"]
         );
+    }
+
+    #[test]
+    fn native_plan_prepends_the_classpath_and_library_path() {
+        let config = PackrConfig {
+            class_path: vec!["spacehaven.jar".to_string()],
+            main_class: Some("fi.bugbyte.spacehaven.steam.SpacehavenSteam".to_string()),
+            vm_args: vec!["-Xmx4G".to_string()],
+        };
+        let plan = NativePlan {
+            dir: PathBuf::from("/tmp/gdx-arm64"),
+        };
+        let args: Vec<String> = packr_args(&config, Some(&plan))
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "-Xmx4G",
+                "-Djava.library.path=/tmp/gdx-arm64",
+                "-Dorg.lwjgl.librarypath=/tmp/gdx-arm64",
+                "-cp",
+                "/tmp/gdx-arm64:spacehaven.jar",
+                "fi.bugbyte.spacehaven.steam.SpacehavenSteam"
+            ]
+        );
+    }
+
+    #[test]
+    fn libgdx_aliases_match_the_names_space_haven_asks_for() {
+        assert_eq!(native_alias("libgdxarm64.so"), Some("libgdx64.so"));
+        assert_eq!(
+            native_alias("libgdx-freetypearm64.so"),
+            Some("libgdx-freetype64.so")
+        );
+        assert_eq!(native_alias("libsteam_api.so"), Some("libsteam_api64.so"));
+        assert_eq!(
+            native_alias("libsteamworks4j.so"),
+            Some("libsteamworks4j64.so")
+        );
+        assert_eq!(native_alias("libopenal.so"), None);
+    }
+
+    #[test]
+    fn stages_the_bundled_libgdx_arm64_payload_with_aliases() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("native-overrides/libgdx/1.12.1/linux-arm64");
+        if !source.is_dir() {
+            return;
+        }
+        let dest = env::temp_dir().join(format!("nativizer-gdx-stage-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+        let staged = stage_native_bundle(&source, &dest).unwrap();
+        assert!(staged.contains(&"libgdxarm64.so".to_string()));
+        assert!(staged.contains(&"libgdx64.so".to_string()));
+        assert!(staged.contains(&"libgdx-freetypearm64.so".to_string()));
+        assert!(staged.contains(&"libgdx-freetype64.so".to_string()));
+        assert_eq!(crate::elf_arch(&dest.join("libgdx64.so")), Some("aarch64"));
+        let _ = fs::remove_dir_all(&dest);
     }
 
     #[test]

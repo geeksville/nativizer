@@ -38,6 +38,24 @@ impl LauncherKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Framework {
+    /// Raw LWJGL (or a game engine built directly on it).
+    #[default]
+    Lwjgl,
+    /// LibGDX, which has its own `SharedLibraryLoader` and native names.
+    LibGdx,
+}
+
+impl Framework {
+    fn as_str(self) -> &'static str {
+        match self {
+            Framework::Lwjgl => "lwjgl",
+            Framework::LibGdx => "libgdx",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProfileSpec {
     pub(crate) appid: u32,
@@ -50,6 +68,12 @@ pub(crate) struct ProfileSpec {
     pub(crate) main_class: Option<&'static str>,
     pub(crate) launcher: LauncherKind,
     pub(crate) required_java: Option<u32>,
+    pub(crate) framework: Framework,
+    /// LibGDX version the game was built against, when known.
+    pub(crate) libgdx: Option<&'static str>,
+    /// True when the game asks LWJGL for `gdx64` (Space Haven does), so the
+    /// ARM64 bundle must be aliased to the unsuffixed 64-bit names.
+    pub(crate) libgdx_aliases: bool,
 }
 
 /// Verified profiles. A verified profile may swap on aarch64; unknown apps are
@@ -66,6 +90,9 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         main_class: Some("StartSteamClient"),
         launcher: LauncherKind::JavaJar,
         required_java: Some(17),
+        framework: Framework::Lwjgl,
+        libgdx: None,
+        libgdx_aliases: false,
     },
     // Songs of Syx's demo: a fat jar with per-platform LWJGL natives, launched
     // by a Packr binary + config.json. No Steamworks dependency.
@@ -80,6 +107,29 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         main_class: Some("init.MainLaunchLauncher"),
         launcher: LauncherKind::Packr,
         required_java: Some(21),
+        framework: Framework::Lwjgl,
+        libgdx: None,
+        libgdx_aliases: false,
+    },
+    // Space Haven is LibGDX 1.12.1 on LWJGL 3. Its jar ships Linux ARM64
+    // LibGDX natives, but MainClass.loadNativesExtracted() asks LWJGL for
+    // `gdx64`/`gdx-freetype64` and disables LibGDX's own arch-aware loader, so
+    // the ARM64 files must be aliased to those names by nativizer. The bundled
+    // JRE is Zulu 8; Java 17 runs the Java-8 bytecode with a newer GC.
+    ProfileSpec {
+        appid: 979110,
+        name: "Space Haven",
+        verified: true,
+        buildid: Some("23680735"),
+        lwjgl: None,
+        steamworks4j: None,
+        main_jar: Some("spacehaven.jar"),
+        main_class: Some("fi.bugbyte.spacehaven.steam.SpacehavenSteam"),
+        launcher: LauncherKind::Packr,
+        required_java: Some(17),
+        framework: Framework::LibGdx,
+        libgdx: Some("1.12.1"),
+        libgdx_aliases: true,
     },
 ];
 
@@ -125,6 +175,10 @@ struct Fingerprint {
     jre_arch: Option<String>,
     lwjgl_version: Option<String>,
     lwjgl_bundled: bool,
+    lwjgl_arm64_bundled: bool,
+    libgdx: bool,
+    libgdx_version: Option<String>,
+    libgdx_arm64_bundled: bool,
     steamworks4j: Option<String>,
     steamworks4j_bundled: bool,
     main_jar: Option<String>,
@@ -239,6 +293,7 @@ fn usage() {
     println!("  NATIVIZER_JAVA=<path>        pin the runtime's bin/java");
     println!("  NATIVIZER_STEAMWORKS_LIB=<dir>");
     println!("                               copy .so files into the LWJGL extraction dir");
+    println!("  NATIVIZER_LIBGDX_LIBS=<dir>  ARM64 LibGDX override dir (aliases gdx64)");
     println!("  NATIVIZER_NO_FALLBACK=1      do not re-exec the original command on failure");
     println!("  NATIVIZER_EXTRACT_DIR=<dir>  override the LWJGL extraction dir");
     println!("  NATIVIZER_LWJGL_VERSION=<v>  extraction dir version (default 3.4.1+2)");
@@ -444,6 +499,27 @@ fn fingerprint_game_dir(
         fingerprint.jars = jars;
     }
 
+    fingerprint.libgdx = fingerprint
+        .jars
+        .iter()
+        .any(|jar| jar.name.starts_with("gdx-") || jar.name.starts_with("gdx-platform-"));
+    if fingerprint.libgdx {
+        fingerprint.libgdx_version = fingerprint
+            .jars
+            .iter()
+            .find(|jar| jar.name.starts_with("gdx-"))
+            .and_then(|jar| jar.version.clone())
+            .or_else(|| {
+                profile
+                    .and_then(|profile| profile.libgdx)
+                    .map(str::to_string)
+            });
+        fingerprint.lwjgl_arm64_bundled = fingerprint
+            .jars
+            .iter()
+            .any(|jar| jar.classifier.as_deref() == Some("natives-linux-arm64"));
+    }
+
     let main_jar = fingerprint
         .packr
         .as_ref()
@@ -482,6 +558,22 @@ fn fingerprint_game_dir(
                         || name.starts_with("libsteamworks4j")
                 });
             }
+            fingerprint.libgdx |= entries
+                .iter()
+                .any(|name| name.starts_with("com/badlogic/gdx/"));
+            if fingerprint.libgdx {
+                if fingerprint.libgdx_version.is_none() {
+                    fingerprint.libgdx_version = profile
+                        .and_then(|profile| profile.libgdx)
+                        .map(str::to_string);
+                }
+                fingerprint.libgdx_arm64_bundled =
+                    entries.iter().any(|name| name == "libgdxarm64.so")
+                        && entries.iter().any(|name| name == "libgdx-freetypearm64.so");
+            }
+            fingerprint.lwjgl_arm64_bundled |= entries.iter().any(|name| {
+                name.starts_with("linux/arm64/") || name.starts_with("META-INF/linux/arm64/")
+            });
         }
     }
 
@@ -500,7 +592,7 @@ fn jar_name(value: &str) -> String {
 
 /// Architecture of a 64-bit ELF binary, for JREs whose `release` file lacks
 /// `OS_ARCH` (the Songs of Syx demo only records `JAVA_VERSION`).
-fn elf_arch(path: &Path) -> Option<&'static str> {
+pub(crate) fn elf_arch(path: &Path) -> Option<&'static str> {
     let mut file = File::open(path).ok()?;
     let mut header = [0u8; 20];
     file.read_exact(&mut header).ok()?;
@@ -621,11 +713,12 @@ fn print_env() {
     println!("default_profile={}", profile_name(DEFAULT_APPID));
     for profile in PROFILES {
         println!(
-            "profile={} appid={} verified={} launcher={}",
+            "profile={} appid={} verified={} launcher={} framework={}",
             profile.name,
             profile.appid,
             profile.verified,
-            profile.launcher.as_str()
+            profile.launcher.as_str(),
+            profile.framework.as_str()
         );
     }
     println!(
@@ -683,6 +776,14 @@ fn print_fingerprint(fingerprint: &Fingerprint) {
         fingerprint.lwjgl_version.as_deref().unwrap_or("<unknown>")
     );
     println!("lwjgl_bundled={}", fingerprint.lwjgl_bundled);
+    println!("lwjgl_arm64_bundled={}", fingerprint.lwjgl_arm64_bundled);
+    println!("framework={}", fingerprint.framework().as_str());
+    println!("libgdx={}", fingerprint.libgdx);
+    println!(
+        "libgdx_version={}",
+        fingerprint.libgdx_version.as_deref().unwrap_or("<unknown>")
+    );
+    println!("libgdx_arm64_bundled={}", fingerprint.libgdx_arm64_bundled);
     println!(
         "steamworks4j={}",
         fingerprint.steamworks4j.as_deref().unwrap_or("<unknown>")
@@ -722,6 +823,17 @@ fn print_fingerprint(fingerprint: &Fingerprint) {
 }
 
 impl Fingerprint {
+    /// Framework inferred from the install, falling back to the profile pin.
+    fn framework(&self) -> Framework {
+        if self.libgdx {
+            Framework::LibGdx
+        } else {
+            self.profile
+                .map(|profile| profile.framework)
+                .unwrap_or_default()
+        }
+    }
+
     /// Whether this install satisfies its profile (or, for unknown apps, looks
     /// like a substitutable Java/LWJGL game).
     fn matches_profile(&self) -> bool {
@@ -751,6 +863,9 @@ impl Fingerprint {
         if spec.main_class.is_some() && self.main_class_present != Some(true) {
             return false;
         }
+        if spec.framework == Framework::LibGdx && !self.libgdx {
+            return false;
+        }
         self.jre_arch.is_some()
     }
 
@@ -766,9 +881,9 @@ impl Fingerprint {
 }
 
 fn classify_depot(fingerprint: &Fingerprint) -> Depot {
-    match fingerprint.jre_arch.as_deref() {
-        Some("x86_64") => Depot::LinuxX86_64,
-        Some("aarch64") | Some("arm64") => Depot::LinuxAarch64,
+    match fingerprint.jre_arch.as_deref().map(str::trim) {
+        Some("x86_64") | Some("amd64") | Some("x64") | Some("x86-64") => Depot::LinuxX86_64,
+        Some("aarch64") | Some("arm64") | Some("armv8") => Depot::LinuxAarch64,
         _ => Depot::WindowsOrUnknown,
     }
 }
@@ -987,6 +1102,11 @@ mod tests {
             ..Fingerprint::default()
         };
         assert_eq!(classify_depot(&fingerprint), Depot::LinuxAarch64);
+        let fingerprint = Fingerprint {
+            jre_arch: Some("amd64".into()),
+            ..Fingerprint::default()
+        };
+        assert_eq!(classify_depot(&fingerprint), Depot::LinuxX86_64);
         let fingerprint = Fingerprint::default();
         assert_eq!(classify_depot(&fingerprint), Depot::WindowsOrUnknown);
     }
@@ -1029,6 +1149,33 @@ mod tests {
         assert_eq!(syx.main_class, Some("init.MainLaunchLauncher"));
         assert_eq!(syx.launcher, LauncherKind::Packr);
         assert_eq!(syx.required_java, Some(21));
+
+        let spacehaven = profile_for(979110).unwrap();
+        assert_eq!(spacehaven.name, "Space Haven");
+        assert!(spacehaven.verified);
+        assert_eq!(spacehaven.buildid, Some("23680735"));
+        assert_eq!(spacehaven.launcher, LauncherKind::Packr);
+        assert_eq!(spacehaven.framework, Framework::LibGdx);
+        assert_eq!(spacehaven.libgdx, Some("1.12.1"));
+        assert!(spacehaven.libgdx_aliases);
+        assert_eq!(spacehaven.required_java, Some(17));
+
+        let fingerprint = Fingerprint {
+            appid: 979110,
+            profile: Some(spacehaven),
+            buildid: Some("23680735".into()),
+            main_jar: Some("spacehaven.jar".into()),
+            main_class_present: Some(true),
+            jre_arch: Some("x86_64".into()),
+            libgdx: true,
+            ..Fingerprint::default()
+        };
+        assert!(fingerprint.matches_profile());
+        let without_libgdx = Fingerprint {
+            libgdx: false,
+            ..fingerprint
+        };
+        assert!(!without_libgdx.matches_profile());
 
         assert!(profile_for(999).is_none());
         assert_eq!(profile_name(999), "generic-java");
