@@ -56,6 +56,18 @@ install-steam.sh   # idempotent: adds i386, installs steam-installer, links `ste
 steam              # first run downloads the client; log in once
 ```
 
+Then, still with a logged-in client:
+
+```bash
+run-necesse.sh --status      # depot install state, buildid, display, axis
+run-necesse.sh --timeout 90  # install appid 1169040 on demand and launch it
+```
+
+`run-necesse.sh` (also in `bin/`) asks the running client to install the game if
+the depot is missing, then launches the depot's own JVM with the launch
+environment captured in the Target Spec. `verdict=PASS` means the game reached
+an authenticated Steamworks client — the Intel baseline for the ARM64 swap.
+
 `install-steam.sh` lives in `bin/`, which is on `PATH` in the container
 (`on-shell-start.sh` for interactive shells, `remoteEnv` for VS Code
 terminals). Client state lives in the container home, so a rebuild means

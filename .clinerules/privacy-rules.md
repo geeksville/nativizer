@@ -27,9 +27,11 @@ stat names, workshop item IDs, file hashes, ELF symbol and dependency dumps.
    commit message.** That re-publishes it. `tools/check-no-pii.sh` matches
    regexes (SteamID shapes, `account <digits>` phrasing) for this reason.
 4. **Runtime artifacts stay out of the repo.** `necesse-sim` prints the logged-in
-   identity into `result.json`/console logs on purpose (it is a Steam probe);
-   those land in `~/.local/state/nativizer/...` and `artifacts/` (git-ignored).
-   Never paste them into a doc without redacting.
+   identity into `result.json`/console logs on purpose (it is a Steam probe), and
+   `bin/run-necesse.sh` keeps the game's console output under
+   `~/.local/state/nativizer/necesse-run/`; the game's own
+   `latest-log.txt` records it too. Those land in `~/.local/state/nativizer/...`
+   and `artifacts/` (git-ignored). Never paste them into a doc without redacting.
 5. **If PII lands in a commit, a follow-up "remove it" commit is not enough** —
    the object is in history and, if pushed, in the public repo. Fix the files,
    then rewrite the affected refs and force-push.

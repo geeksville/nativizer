@@ -25,7 +25,9 @@ libraries (including a real `SteamAPI.init()`). The devcontainer carries the
 toolchain and `bin/install-steam.sh` installs Steam on demand (the client needs
 an interactive login, so it is not baked into the image). `tools/odin` deploys
 and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
-has a working fingerprinter; the watchdog and fallback are next.
+has a working fingerprinter; the watchdog and fallback are next. `bin/run-necesse.sh`
+installs the actual game on demand and runs the unmodified depot inside the
+container, so the Intel baseline is reproducible too.
 
 ## First target
 
@@ -37,7 +39,7 @@ on something real.
 
 ```text
 .devcontainer/             dev container: JDK 17, Rust, aarch64 cross toolchain, qemu
-bin/                       helper scripts (install-steam.sh)
+bin/                       helper scripts (install-steam.sh, run-necesse.sh)
 probes/inspect-necesse.sh  read-only Phase 0 recon script
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/odin/                deploy/run/collect harness for the ARM64 target
@@ -75,6 +77,15 @@ in once:
 ```bash
 install-steam.sh     # bin/ is on PATH; idempotent
 steam                # first run downloads the client
+```
+
+Once the client is running and logged in, `run-necesse.sh` installs the real
+depot on demand and launches it with the depot's own JVM — the Intel baseline
+the ARM64 swap has to match:
+
+```bash
+run-necesse.sh --status       # is the depot there, is Steam up, which buildid
+run-necesse.sh --timeout 90   # install if needed, launch the unmodified game
 ```
 
 `doc/plans/build-and-test.md` has the full guide: cross-compiling for

@@ -9,6 +9,7 @@
 | Repo root docs | ✅ `README.md` + GPL-3.0 `LICENSE` |
 | Devcontainer (`.devcontainer/`) | ✅ The dev environment (JDK 17, Rust + aarch64 cross, qemu, harness tools); distrobox retired |
 | Steam on Intel (devcontainer) | ✅ On-demand `bin/install-steam.sh`; client installed and reached the login window |
+| Real Necesse on Intel (devcontainer) | ✅ `bin/run-necesse.sh` installs appid 1169040 on demand and launches the unmodified depot: GL 4.6, LWJGL 3.4.1+2, Steamworks auth, 2 Workshop mods, 90 s soak `verdict=PASS` |
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ✅ Written, validated against the local install |
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
@@ -33,6 +34,7 @@
 - JDK 17 is installed in the devcontainer (`javac`/`javap`); the host remains untouched.
 - Steamworks ARM64 is verified as official: SDK 1.63+ ships `linuxarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib and exports every `libsteam_api` symbol the JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`).
 - `probes/necesse-sim` builds with the committed Gradle **9.7.1** wrapper and runs in the container: GLFW/OpenGL 4.6, OpenAL, gamepad enumeration, classpath-precedence report, and `/proc/self/maps` extraction proof.
+- The **real game** runs in the devcontainer: `bin/run-necesse.sh` asks the running Steam client to install appid 1169040 if missing, then launches the unmodified depot with its own JRE (`17.0.21.1`), LWJGL 3.4.1+2 and FAIR Steamworks JNI. Validated: GL 4.6 on the Radeon 8060S (Mesa 25.2.8), authenticated client start, 2 Workshop mods loaded, 90 s soak → `verdict=PASS`.
 - A real `SteamAPI.init()` succeeds in the devcontainer (Steam installed on demand with `bin/install-steam.sh`, logged in): `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. A full-stack `--steam` run passes with window/GL/audio/gamepad. This is the behavioural baseline the ARM64 build must reproduce.
 - `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
 - `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 7 unit tests, `cargo fmt`/`clippy` clean.
@@ -59,6 +61,7 @@
 - [ ] Validate on Odin 3 / Retroid Pocket 6: official ARM64 Steamworks init, rendering, `drm_info` direct scanout, gamepad, audio; A/B Freedreno vs. Zink.
 
 ### Phase 2 — Manual native run of real Necesse (Week 2)
+- [x] Intel baseline for the real game: `bin/run-necesse.sh` installs the depot on demand and launches it in the devcontainer (validated: GL 4.6, Steamworks auth, Workshop mods, 90 s soak).
 - [ ] Minimal shell harness applying probe-proven runtime + env to untouched `Necesse.jar`.
 - [ ] Verify menus, world load, controller, audio, save continuity.
 - [ ] FEX vs. native benchmarks: cold launch, late-game 25+ settler CPU stress, 60 FPS wattage soak, `perf` flamegraphs, `mangoapp` frametimes.

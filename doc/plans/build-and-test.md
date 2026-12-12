@@ -106,6 +106,54 @@ java -cp "build/install/necesse-sim/lib/*" nativizer.sim.NecesseSim \
     --headless --no-audio --steam-init-fail  # hangs; kill it
 ```
 
+### The real game (`bin/run-necesse.sh`)
+
+`necesse-sim` mirrors the stack; this runs the **unmodified** Steam depot, with
+the depot's own JRE, LWJGL and FAIR Steamworks JNI, using the launch contract
+from `doc/plans/target-spec-necesse.md` §1.2/§1.3. It is the ground truth any
+ARM64 swap has to reproduce, and it needs Steam running and logged in (the
+account must own the app).
+
+```bash
+bin/run-necesse.sh --status            # Steam root, install state, buildid, display
+bin/run-necesse.sh --dry-run           # resolved env + exact java command
+bin/run-necesse.sh --timeout 90        # install if needed, run 90 s, then stop
+bin/run-necesse.sh --install-only      # only fetch/update the depot
+bin/run-necesse.sh --datadir /tmp/necesse-saves   # isolated save/config root
+bin/run-necesse.sh --via-steam         # Steam's own launch config instead
+bin/run-necesse.sh -- -disablemods     # extra game args go after `--`
+```
+
+Missing depot? The script asks the running client to install it
+(`steam steam://install/1169040`) and waits up to `NECESSE_INSTALL_TIMEOUT`
+(default 1800 s), printing download state every 30 s. Nothing inside
+`steamapps/common/` is ever written.
+
+Verified in the devcontainer on 2026-12-12 (build 27112537, Radeon 8060S /
+Mesa 25.2.8, GL 4.6):
+
+```text
+  OS arch: amd64
+  Java version: 17.0.21.1
+  LWJGL version: 3.4.1+2
+  Natives path: INTERNAL
+  Started client on version 1.4.0 build 27112537 with authentication <redacted>
+  Found 2 subscribed items from Steam Workshop
+NECESSE_RUN appid=1169040 buildid=27112537 steam=ok exit=124 ran=90s verdict=PASS
+```
+
+`verdict=PASS` means the depot reached an **authenticated** Steamworks client —
+not that a human played it. The exit status only matters until that point: a
+clean quit (`exit=0`), a `--timeout` stop (`exit=124`) and Steam's
+`pipes.cpp ... Fatal assert` when a window is closed abruptly all pass, as long
+as the client-start line is in the log.
+
+Logs: the game writes `~/.config/Necesse/latest-log.txt` (or
+`<datadir>/latest-log.txt`); the console copy is kept in
+`~/.local/state/nativizer/necesse-run/`. **Both contain your SteamID** — they are
+runtime artifacts and must never be pasted into the repo
+(`.clinerules/privacy-rules.md`).
+
 ## 5. Build the Rust launcher (`swapper/`)
 
 The launcher is std-only (no crates), so builds are fast and reproducible.
@@ -275,6 +323,9 @@ natives. That is the next Phase 1 task.
 | `classpath=FAIL (lwjgl=absent)` | Wrong arch or the natives jars are missing from `build/install/.../lib`; rebuild |
 | `extraction=FAIL ... Steam depot` | A native was loaded from `steamapps/`; do not proceed, the swap is writing into the depot |
 | `SteamAPI.init=false` | Steam client not running/logged in: run `install-steam.sh`, start `steam`, log in once (see `.devcontainer/README.md`) |
+| `run-necesse.sh` hangs at `asking Steam to install` | The client is logged out or the account does not own appid 1169040; log in on the client window, or raise `NECESSE_INSTALL_TIMEOUT` |
+| `../common/pipes.cpp ... Fatal assert` a second or two after `Started client` | The Steam client dropped the game's IPC pipe (app not tracked, e.g. client restarted or stale mobile session in a container). Restart/re-login the client, or use `--via-steam`; the game had already authenticated, so this is a Steam-side teardown, not a game/JNI bug |
+| `Failed to create /var/home for shader cache (Permission denied)` | Mesa fell back to an unwritable path; harmless. `run-necesse.sh` sets `MESA_SHADER_CACHE_DIR` when `steamapps/shadercache/<appid>` exists |
 | `SIM_RUN_EXIT=124` | The timeout killed it: expected for `--steam-init-fail`; otherwise raise `ODIN_TIMEOUT` or check for a dialog |
 | `ssh: Permission denied (publickey)` | `ssh-copy-id`; `ODIN_SSH_OPTS` deliberately runs in `BatchMode` |
 | Long deploy times | The distribution is ~7 MB; check Wi-Fi, or rsync once and use `run` |
