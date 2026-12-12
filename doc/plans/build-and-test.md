@@ -57,7 +57,7 @@ shows the recipes). It wraps the commands used below:
 | `just build-sim` / `just build-launcher` / `just build-launcher-arm` | the three builds (section 3 and 5) |
 | `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |
 | `just run-n-swapped [SECS] [JAVA] [game args]` | the same with `NATIVIZER_FORCE_SWAP=1` and an optional `NATIVIZER_JAVA` |
-| `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `ODIN_LOCAL=1`) |
+| `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `TARGET_LOCAL=1`) |
 | `just measure-sim [SECS] [FPS]` | measure the sim with its `SIM_FPS` markers (needs a display) |
 | `just measure-intel [SECS]` / `just measure-swapped [SECS]` | measured real depot runs (Steam needed) |
 | `just report [-- --json]` | re-print the last measurement report |
@@ -349,8 +349,8 @@ qemu-aarch64-static -L /usr/aarch64-linux-gnu \
 
 The same command can run `fingerprint --steam-root "$HOME/.steam/steam"` against
 the x86 depot to exercise the parsers end-to-end on ARM64. `just run-n-arm`
-does all of the above (build + qemu run, artifacts in `artifacts/odin/`);
-`ODIN_LOCAL=1 just run-n-arm env` exercises the argument path.
+does all of the above (build + qemu run, artifacts in `artifacts/target/`);
+`TARGET_LOCAL=1 just run-n-arm env` exercises the argument path.
 
 Static musl builds (`aarch64-unknown-linux-musl` + `+crt-static`) are an option
 if glibc version coupling on Armada ever becomes a problem. Armada is glibc
@@ -362,68 +362,68 @@ based, so the default build links glibc dynamically; musl is unvalidated so far.
 
 ```bash
 ssh-keygen -t ed25519 -C nativizer   # if you do not have a key yet
-ssh-copy-id deck@<odin-ip>
+ssh-copy-id steamos
 ```
 
 `~/.ssh/config`:
 
 ```sshconfig
-Host odin
-    HostName <odin-ip>
-    User deck
+Host frame
+    HostName frame
+    User steamos
     ServerAliveInterval 5
 ```
 
 Then:
 
 ```bash
-tools/odin/odin.sh check
+tools/target/target.sh check
 ```
 
 This prints the device facts the wrapper cares about: OS, kernel, `uname -m`
 (must be `aarch64`), the ARM64 `java`, the Steam root, `sdkarm64`, the Necesse
 depot and buildid, the DRM nodes, Gamescope/MangoHud, and the Mesa variables.
-Everything is saved under `artifacts/odin/<timestamp>-check/facts.txt`.
+Everything is saved under `artifacts/target/<timestamp>-check/facts.txt`.
 
 ### 6.2 The sim
 
 ```bash
 # build + deploy + run, default args (--steam --seconds 5)
-tools/odin/odin.sh deploy-run
+tools/target/target.sh deploy-run
 
-# explicit args; -- separates odin.sh options from sim options
-tools/odin/odin.sh deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
+# explicit args; -- separates target.sh options from sim options
+tools/target/target.sh deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
 
 # the FEX baseline: the game's own x86 JRE and jars
-SIM_RUNTIME=depot SIM_MODE=depot tools/odin/odin.sh deploy-run -- --headless --no-steam
+SIM_RUNTIME=depot SIM_MODE=depot tools/target/target.sh deploy-run -- --headless --no-steam
 
 # verify the steam-init hang is detected
-ODIN_TIMEOUT=20 tools/odin/odin.sh run -- --steam-init-fail
+TARGET_TIMEOUT=20 tools/target/target.sh run -- --steam-init-fail
 ```
 
 Artifacts (`console.log`, `exit-code`, `result.json`, `last-run/`) land in
-`artifacts/odin/`. `tools/odin/odin.sh logs` tails the newest run.
+`artifacts/target/`. `tools/target/target.sh logs` tails the newest run.
 
 ### 6.3 The launcher binary
 
 ```bash
 just run-n-arm                 # build + rsync + `nativizer version`, artifacts kept
 just run-n-arm env             # any nativizer subcommand
-ODIN_LOCAL=1 just run-n-arm    # same flow in this container, via qemu
+TARGET_LOCAL=1 just run-n-arm    # same flow in this container, via qemu
 ```
 
-The recipes call `tools/odin/odin.sh launcher-run`, which copies
+The recipes call `tools/target/target.sh launcher-run`, which copies
 `swapper/target/aarch64-unknown-linux-gnu/release/nativizer` to
-`$ODIN_WORKDIR/nativizer/` and runs it with a timeout (`ODIN_TIMEOUT`), keeping
-`console.log`/`exit-code` under `artifacts/odin/<timestamp>-launcher/`. In
-`ODIN_LOCAL=1` mode the binary is run from the repo through
+`$TARGET_WORKDIR/nativizer/` and runs it with a timeout (`TARGET_TIMEOUT`), keeping
+`console.log`/`exit-code` under `artifacts/target/<timestamp>-launcher/`. In
+`TARGET_LOCAL=1` mode the binary is run from the repo through
 `qemu-aarch64-static`. The equivalent manual steps are:
 
 ```bash
-ssh odin 'mkdir -p ~/nativizer/bin'
+ssh frame 'mkdir -p ~/nativizer/bin'
 rsync -a swapper/target/aarch64-unknown-linux-gnu/release/nativizer \
-  odin:~/nativizer/bin/
-ssh odin '~/nativizer/bin/nativizer version && \
+  frame:~/nativizer/bin/
+ssh frame '~/nativizer/bin/nativizer version && \
           ~/nativizer/bin/nativizer fingerprint'
 ```
 
@@ -442,22 +442,50 @@ Game Mode. For scanout work, run it inside the Gamescope session (Steam's
 `gamescope -f -- ./bin/necesse-sim ...`) and inspect `drm_info` in parallel:
 
 ```bash
-ssh odin 'drm_info | head -60'
+ssh frame 'drm_info | head -60'
 ```
 
 Remember: no nested Gamescope, and strip `LD_PRELOAD` (the harness does).
 
+### 6.5 The Steam Frame (current target)
+
+The Frame runs SteamOS with gamescope in Game Mode and has **no system JVM**;
+the depot's JRE is x86 and cannot be executed from a plain ssh shell (no
+`binfmt_misc` handler). Use the provisioned ARM64 runtime instead:
+
+```bash
+just target-check                 # facts: aarch64, Steam, app-dir, sensors
+just target-java                  # Temurin 17 aarch64 -> ~/.local/share/nativizer/runtimes/
+just target-launcher -- version
+just target-launcher -- fingerprint --appid 1169040
+
+# headless first, then on the gamescope display (:1 is Steam's game display)
+just target-sim -- --headless --no-steam --no-audio
+SIM_DISPLAY=:1 SIM_XDG_RUNTIME_DIR=/run/user/1000 \
+  just target-sim -- --no-steam --no-audio --seconds 20
+
+# the real depot through nativizer (%command% semantics)
+GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 120
+```
+
+On the Frame the measurement report uses the gamescope stats pipe
+(`fps` + `focus=<appid>`) instead of injecting MangoHud, CPU temperature from
+the hottest `cpu*`/`cpuss*` thermal zone, GPU clock from
+`/sys/class/devfreq/3d00000.gpu`, and SoC power from the `max34417` rails.
+Details and the remaining blockers (ARM64 `libsteamworks4j.so`, ARM64 LWJGL
+natives) are in `doc/plans/steamframe.md`.
+
 ## 7. On-device validation checklist
 
-Run these in order when the Odin 3 arrives; each one has an artifact directory.
+Run these in order on a new target; each one has an artifact directory.
 
 | # | Command | Pass criteria |
 | --- | --- | --- |
-| 1 | `tools/odin/odin.sh check` | `machine aarch64`, ARM64 `java`, `necesse-dir` + `necesse-buildid=27112537`, `sdkarm64` present, `/dev/dri` non-empty |
-| 2 | `tools/odin/odin.sh deploy-run -- --headless --no-audio --steam` | `SIM_RESULT steam=PASS` with SteamID/AppBuildId 27112537 |
+| 1 | `tools/target/target.sh check` | `machine aarch64`, ARM64 `java`, `app-dir` + `app-buildid=27112537`, `sdkarm64` present, `/dev/dri` non-empty |
+| 2 | `tools/target/target.sh deploy-run -- --headless --no-audio --steam` | `SIM_RESULT steam=PASS` with SteamID/AppBuildId 27112537 |
 | 3 | `deploy-run -- --seconds 10 --fullscreen --gamepad-seconds 5` | `window/gl/gamepad/audio=PASS`; GL_RENDERER is Freedreno or Zink |
-| 4 | `ssh odin 'drm_info'` while (3) runs | direct scanout of the sim's buffer |
-| 5 | `ODIN_TIMEOUT=20 run -- --steam-init-fail` | exit 124, log ends at the `SIM_FAULT` hang marker |
+| 4 | `ssh frame 'drm_info'` while (3) runs | direct scanout of the sim's buffer |
+| 5 | `TARGET_TIMEOUT=20 run -- --steam-init-fail` | exit 124, log ends at the `SIM_FAULT` hang marker |
 | 6 | `SIM_RUNTIME=depot SIM_MODE=depot deploy-run -- --headless --no-steam` | FEX baseline; compare startup time and CPU |
 | 7 | `SIM_MODE=depot SIM_PREEXTRACT=<arm64 .so dir> run -- --steam` | natives load from the pre-populated directory, not the depot |
 
@@ -479,8 +507,8 @@ natives. That is the next Phase 1 task.
 | `run-necesse.sh` hangs at `asking Steam to install` | The client is logged out or the account does not own appid 1169040; log in on the client window, or raise `NECESSE_INSTALL_TIMEOUT` |
 | `../common/pipes.cpp ... Fatal assert` a second or two after `Started client` | The Steam client dropped the game's IPC pipe (app not tracked, e.g. client restarted or stale mobile session in a container). Restart/re-login the client, or use `--via-steam`; the game had already authenticated, so this is a Steam-side teardown, not a game/JNI bug |
 | `Failed to create /var/home for shader cache (Permission denied)` | Mesa fell back to an unwritable path; harmless. `run-necesse.sh` sets `MESA_SHADER_CACHE_DIR` when `steamapps/shadercache/<appid>` exists |
-| `SIM_RUN_EXIT=124` | The timeout killed it: expected for `--steam-init-fail`; otherwise raise `ODIN_TIMEOUT` or check for a dialog |
-| `ssh: Permission denied (publickey)` | `ssh-copy-id`; `ODIN_SSH_OPTS` deliberately runs in `BatchMode` |
+| `SIM_RUN_EXIT=124` | The timeout killed it: expected for `--steam-init-fail`; otherwise raise `TARGET_TIMEOUT` or check for a dialog |
+| `ssh: Permission denied (publickey)` | `ssh-copy-id`; `TARGET_SSH_OPTS` deliberately runs in `BatchMode` |
 | Long deploy times | The distribution is ~7 MB; check Wi-Fi, or rsync once and use `run` |
 
 ## 9. What cannot be validated off-device
@@ -501,7 +529,7 @@ natives. That is the next Phase 1 task.
 2. Ship the pair as `SIM_PREEXTRACT` natives (or a shadow jar) and re-run the
    sim with `--steam` on the device.
 3. Add the watchdog/fallback to `swapper/` and drive it from
-   `tools/odin/odin.sh` using the fault-injection flags.
+   `tools/target/target.sh` using the fault-injection flags.
 4. Add CI for the parts that do not need a device (Rust tests, sim build,
    fingerprint against a mock depot); the devcontainer is already in place for
    the job.

@@ -14,7 +14,9 @@
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
 | `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
-| `tools/odin` target harness | ✅ Works in local mode (`ODIN_LOCAL=1`); device run pending the Odin 3 |
+| `tools/target` target harness | ✅ Drives the Steam Frame over ssh (facts, provision-java, sim, launcher, game-run) and `TARGET_LOCAL=1` in the container |
+| First ARM64 device (Steam Frame) | ✅ `nativizer` runs natively, fingerprints the real depot, sim passes headless + windowed (zink/Turnip), ARM measurement works |
+| ARM64 Steamworks JNI | ❌ The one remaining blocker (`libsteam_api.so` x86 in the FAIR jar) |
 | `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher + Phase 1.6 measurement done; save bridge/manifest still pending |
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
@@ -38,13 +40,24 @@
 - `probes/necesse-sim` builds with the committed Gradle **9.7.1** wrapper and runs in the container: GLFW/OpenGL 4.6, OpenAL, gamepad enumeration, classpath-precedence report, and `/proc/self/maps` extraction proof.
 - The **real game** runs in the devcontainer: `bin/run-necesse.sh` asks the running Steam client to install appid 1169040 if missing, then launches the unmodified depot with its own JRE (`17.0.21.1`), LWJGL 3.4.1+2 and FAIR Steamworks JNI. Validated: GL 4.6 on the Radeon 8060S (Mesa 25.2.8), authenticated client start, 2 Workshop mods loaded, 90 s soak → `verdict=PASS`.
 - A real `SteamAPI.init()` succeeds in the devcontainer (Steam installed on demand with `bin/install-steam.sh`, logged in): `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. A full-stack `--steam` run passes with window/GL/audio/gamepad. This is the behavioural baseline the ARM64 build must reproduce.
-- `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
-- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 44 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
+- `tools/target` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `TARGET_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
+- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 48 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
 - **Measurement (Phase 1.6)** is in the launcher: per-second game CPU/RSS/PSS/RAM %, system CPU/PSI, CPU/GPU temps, RAPL/battery/GPU watts, energy/frame and FPS (MangoHud CSV, 0.6.x dlsym chain, or `SIM_FPS` markers), with `--ignore-start`, `--json`, `--report`, `--observe` and `--no-measure`; reports are under `~/.local/state/nativizer/measure/` and re-printable with `nativizer report`. The real depot measured `fps=120.9`, RSS 2.10 GB / PSS 2.05 GB, 1.22 cores, 76.8 °C CPU, 38.8 W GPU, `steam=ok` and a complete report on `--timeout`; the aarch64 build samples under qemu; `just test` includes a headless JSON/RAM smoke assertion. MangoHud is in the devcontainer image.
 - **The launcher is profile/inspection-driven** (Phase 1.7): app id from Steam env/`--appid`, appmanifest/JRE/jars, `PROFILES` for Necesse, the Songs of Syx demo and Space Haven, generic Java apps inspect-only on ARM, Packr `config.json` substitution (`java <vmArgs> -cp <classPath> <mainClass>`), required Java major, fat-jar LWJGL/LibGDX detection. `bin/run-steam-game.sh` + `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx` generalize the harness. The demo (1279600, build 21240577) was measured at 60 FPS/283 MB RSS in observation and 59.8 FPS via the forced Packr swap with its Java 21.
 - **Space Haven (979110, build 23680735)** is the LibGDX target: LibGDX 1.12.1 + LWJGL 3.3.6 + Linux ARM64 natives in `spacehaven.jar`, Zulu Java 8, Packr `spacehaven`. `MainClass` asks for `gdx64`/`gdx-freetype64`, so nativizer stages `swapper/native-overrides/libgdx/1.12.1/linux-arm64/` with aliases (and optional ARM Steamworks `*64.so`) ahead of `-cp`. Intel: observation 120.6 FPS/1012 MB RSS; forced host-JVM swap 120.8 FPS/718 MB, `decision=swap`, `framework=libgdx`.
-- `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; real ARM64 validation still needs the device.
-- The repo **`Justfile`** (with `just` 1.59 in the image) is the everyday entry point: `just test` (PII guard + fmt/clippy/24 unit tests + sim build + headless sim run + shellcheck) passes; `just run-n-intel` and `just run-n-swapped` both reached `verdict=PASS` against the real depot (observation vs. host-JVM swap); `just run-n-arm` cross-builds and runs the aarch64 binary under qemu (`ODIN_LOCAL=1`) or on the device via the new `tools/odin/odin.sh launcher-run`.
+- **First ARM64 device validated (Steam Frame, SteamOS/SM8650):** the aarch64
+  `nativizer` runs natively and fingerprints the installed Necesse depot
+  (`match=true`, `decision=swap`); Temurin 17.0.21.1+2 aarch64 is provisioned on
+  the device; `necesse-sim` passes headless and windowed (zink/Turnip Adreno
+  750, Mesa 27.0.0-devel, OpenAL 48 kHz, 5 natives extracted under
+  `/tmp/lwjgl_steamos/3.4.1+2/arm64`); measurement reports real ARM data
+  (gamescope fps source, 19-sensor CPU temperature max, devfreq GPU clock,
+  `max34417` rail power, battery `max1720x`). The real depot gets through LWJGL
+  once the ARM64 LWJGL natives are staged (`NATIVIZER_LWJGL_LIBS`,
+  `bin/fetch-lwjgl-arm64.sh`) and now fails only on the x86
+  `libsteam_api.so`/`libsteamworks4j.so`.
+- `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; the Steam Frame is now the real validation device.
+- The repo **`Justfile`** (with `just` 1.59 in the image) is the everyday entry point: `just test` (PII guard + fmt/clippy/24 unit tests + sim build + headless sim run + shellcheck) passes; `just run-n-intel` and `just run-n-swapped` both reached `verdict=PASS` against the real depot (observation vs. host-JVM swap); `just run-n-arm` cross-builds and runs the aarch64 binary under qemu (`TARGET_LOCAL=1`) or on the device via the new `tools/target/target.sh launcher-run`.
 
 ## What's Left to Build (roadmap checklist)
 
@@ -57,10 +70,10 @@
 ### Phase 1 — Build & validate `necesse-sim` (Days 3–7)
 - [x] JDK 17 in the devcontainer (Temurin 17, `javac`/`javap`).
 - [x] Committed Gradle **wrapper 9.7.1** (bumped from 8.14.3); scaffolded `probes/necesse-sim/` pinned to the Target Spec (LWJGL 3.4.1 x64+arm64, FAIR jar auto-detection).
-- [x] Devcontainer (`.devcontainer/`) with JDK 17, Rust 1.96 + aarch64 target, cross binutils, qemu and the odin harness tools; built and exercised in-container.
+- [x] Devcontainer (`.devcontainer/`) with JDK 17, Rust 1.96 + aarch64 target, cross binutils, qemu and the remote-target harness tools; built and exercised in-container.
 - [x] `NecesseSim`: LWJGL load path, GLFW GL render + `GL_RENDERER`/`GL_VERSION`, gamepad polling, OpenAL tone, `SteamAPI.loadLibraries(loader)` / `restartAppIfNecessary(1169040)` / `initEx()` / `init()` + SteamUser/SteamApps/SteamUserStats/SteamUGC readout, `/proc/self/maps` extraction report.
 - [x] Fault flags `--crash-early`, `--bad-jni`, `--steam-init-fail[=hang|exit]`, `--slow-start`.
-- [x] Full-stack + Steamworks run validated on Intel; `tools/odin` harness validated in local mode.
+- [x] Full-stack + Steamworks run validated on Intel; `tools/target` harness validated in local mode.
 - [ ] Build `libsteamworks4j.so` for aarch64 from 1.10.2 source, linked against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**; diff the 369 JNI exports.
 - [ ] `mock-depot/` with x86_64 JRE for wrapper/fingerprint tests.
 - [ ] Baseline run under FEX-Emu; then native ARM64 run with official ARM64 Steamworks.
@@ -91,6 +104,24 @@
 - [x] Space Haven (979110): LibGDX 1.12.1 + Linux ARM64 natives detected, `spacehaven` Packr swap, ARM64 override staging (`gdx64` aliases), Intel observation/forced swap validated.
 - [ ] On ARM: Java 21 runtime, verify whether the demo's bundled Steamworks JNI initializes (shadow ARM64 pair if so), run `--observe` vs swap A/B.
 - [ ] On ARM: verify Space Haven's staged LibGDX override and whether its Steamworks4j 1.10.0 x86 JNI absence is graceful; supply an ARM64 pair via `NATIVIZER_STEAMWORKS_LIB` for Steam features.
+
+### Phase 1.8 — First on-device ARM64 session: Steam Frame (2026-12-12)
+- [x] Generalize the harness: `tools/odin` → `tools/target` (`TARGET_*`, legacy
+      `ODIN_*` aliases, artifacts under `artifacts/target/`, ControlMaster,
+      explicit env forwarding), new `provision-java` and `game-run` commands.
+- [x] Provision the pinned ARM64 Temurin 17 JRE on the device (SHA-256 checked).
+- [x] `nativizer version`, `env`, `fingerprint --appid 1169040` on-device
+      (`match=true`, `decision=swap`).
+- [x] `necesse-sim`: headless PASS; windowed PASS on gamescope (`:1`) with
+      zink/Turnip Adreno 750 and OpenAL; natives extracted to arm64.
+- [x] Measurement on ARM: gamescope stats FPS source, flat MangoHud discovery,
+      19-sensor CPU temperature, devfreq GPU clock/temp, rail power.
+- [x] LWJGL ARM64 native override (`NATIVIZER_LWJGL_LIBS`,
+      `bin/fetch-lwjgl-arm64.sh`); real depot now fails only at Steamworks.
+- [ ] ARM64 `libsteamworks4j.so` + SDK 1.64 `libsteam_api.so`; then a real
+      native Necesse run on the Frame.
+- [ ] Steam launch-option wiring for the FEX baseline A/B and gamescope
+      `focus=<appid>` FPS attribution on real games.
 
 ### Phase 2 — Manual native run of real Necesse (Week 2)
 - [x] Intel baseline for the real game: `bin/run-necesse.sh` installs the depot on demand and launches it in the devcontainer (validated: GL 4.6, Steamworks auth, Workshop mods, 90 s soak).
@@ -148,11 +179,11 @@
 - 2026-12-12 — **Project renamed to `nativizer`.** The `armada-native-swap` working name is retired everywhere (docs, memory bank, recon script, XDG paths under `~/.config|share|state/nativizer/`). Added a friendly `README.md` and the GPL-3.0 `LICENSE` at the repo root.
 - 2026-12-12 — **The reproducer is now `necesse-sim`.** `probes/necesse-probe` was renamed to `probes/necesse-sim` (the old name survives only as a historical note) and implemented with a committed Gradle 8.14.3 wrapper, a `nativizer.sim` package, structured results (`result.json`) and fault injection.
 - 2026-12-12 — **Steamworks subsystem is opt-in in the sim** (`--steam`, `--steam-optional`), because headless CI runs cannot depend on a logged-in Steam client; `--steam-init-fail` remains for watchdog tests.
-- 2026-12-12 — **Target testing gets its own harness** (`tools/odin`), not ad-hoc ssh commands: artifacts are always collected, and `ODIN_LOCAL=1` makes the flow testable without the device.
+- 2026-12-12 — **Target testing gets its own harness** (`tools/target`), not ad-hoc ssh commands: artifacts are always collected, and `TARGET_LOCAL=1` makes the flow testable without the device.
 - 2026-12-12 — **Rust is confirmed as the launcher language in practice** (`swapper/` crate, std-only, `cargo fmt`/`clippy`/`test` clean), with the ARM64 cross-build path proven.
 - 2026-12-12 — **Day-to-day builds move to a devcontainer.** The cloned `.devcontainer/` was rewritten for this project: Temurin 17, Rust 1.96 + aarch64 toolchain, qemu, ssh/rsync/jq, GL/X11/audio libs; the template's Python/astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/`just` stack was removed. The rule against host package installs is unchanged.
-- 2026-12-12 — **`just` becomes the task runner.** `.devcontainer/Dockerfile` pins `just` 1.59.0 (upstream musl tarball + `SHA256SUMS`, since noble ships 1.21) and the root `Justfile` wraps the loop: `just test`, `just build-{sim,launcher,launcher-arm}`, `just run-n-intel`, `just run-n-swapped`, `just run-n-arm`. `tools/odin` gained `launcher-run` so the ARM64 launcher can be exercised off- and on-device like the sim.
-- 2026-12-12 — **Distrobox is deprecated; the devcontainer is the dev environment.** `environment-rules.md` now points everything at `.devcontainer/` (no `ubuntu-dev2`, no `ODIN_BOX`), `tools/odin/odin.sh` runs `build` and `ODIN_LOCAL=1` directly in the current container, and the READMEs/`doc/plans/build-and-test.md` dropped their `distrobox enter` prefixes. *(Superseded later the same day: Steam is installed on demand with `bin/install-steam.sh` instead of being absent or baked in.)*
+- 2026-12-12 — **`just` becomes the task runner.** `.devcontainer/Dockerfile` pins `just` 1.59.0 (upstream musl tarball + `SHA256SUMS`, since noble ships 1.21) and the root `Justfile` wraps the loop: `just test`, `just build-{sim,launcher,launcher-arm}`, `just run-n-intel`, `just run-n-swapped`, `just run-n-arm`. `tools/target` gained `launcher-run` so the ARM64 launcher can be exercised off- and on-device like the sim.
+- 2026-12-12 — **Distrobox is deprecated; the devcontainer is the dev environment.** `environment-rules.md` now points everything at `.devcontainer/` (no `ubuntu-dev2`, no `ODIN_BOX`-era helper), `tools/target/target.sh` runs `build` and `TARGET_LOCAL=1` directly in the current container, and the READMEs/`doc/plans/build-and-test.md` dropped their `distrobox enter` prefixes. *(Superseded later the same day: Steam is installed on demand with `bin/install-steam.sh` instead of being absent or baked in.)*
 - 2026-12-12 — **Gradle wrapper bumped to 9.7.1** (`d2a453c`) and the Cline extension was added to the devcontainer.
 - 2026-12-12 — **PII purge + history rewrite.** A Steam account ID/SteamID64 and the Steam login name had leaked into docs and memory-bank notes. Redacted them, added `.clinerules/privacy-rules.md` and `tools/check-no-pii.sh`, and rewrote local history (`git filter-branch --tree-filter`) over `refs/heads/main` and the Cline checkpoint refs. Consequence: every commit from `phase 0 recon` onward was renumbered (`089141c` → `d2a453c`, `86f0217` → `1194827`, `061ef5b` → `108d49e`); SHAs before the leak (`ede9bcd`, `04d80f1`, `d8e4ff3`) are unchanged. The branch was force-pushed the same day (`origin/main` `86f0217` → `39bc8ce`) and the old objects pruned locally; the pre-purge rollback bundle is kept (git-ignored) in `artifacts/` and can be deleted.
 - 2026-12-12 — **Roadmap gains Phase 1.5.** `doc/plans/idea.md` now puts the first real `nativizer` implementation between the sim milestone and the on-device launch: the launcher is invoked as `nativizer %command%`; on Intel it is observation-only by default (fingerprint + `exec` the original command) and swaps in a host JVM (and optionally an alternative Steamworks `.so` pair) only under the developer env flag `NATIVIZER_FORCE_SWAP=1`, which proves the swap mechanism — same-arch, so not the ARM64 perf claim — against `necesse-sim` first and the real depot second. `doc/user-guide.md` is a Phase 1.5 deliverable. Flags and behaviour are specified, not yet implemented.

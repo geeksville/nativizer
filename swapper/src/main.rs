@@ -283,7 +283,8 @@ fn usage() {
     println!("  --observe                   force observation mode (FEX baseline A/B)");
     println!("  --ignore-start SECS         warm-up to exclude (default 10)");
     println!("  --interval SECS             sample period (default 1)");
-    println!("  --fps MODE                  auto|mangohud|marker|off (default auto)");
+    println!("  --fps MODE                  auto|gamescope|mangohud|marker|off");
+    println!("                              (auto prefers a gamescope stats pipe)");
     println!("  --fps-marker PREFIX         parse '<PREFIX> <fps>' lines from the child");
     println!("  --report DIR                report directory (default <state>/measure)");
     println!("  --verbose                   one measurement line per sample");
@@ -294,12 +295,15 @@ fn usage() {
     println!("  NATIVIZER_STEAMWORKS_LIB=<dir>");
     println!("                               copy .so files into the LWJGL extraction dir");
     println!("  NATIVIZER_LIBGDX_LIBS=<dir>  ARM64 LibGDX override dir (aliases gdx64)");
+    println!("  NATIVIZER_LWJGL_LIBS=<dir>   ARM64 LWJGL override dir (liblwjgl/libglfw/...)");
     println!("  NATIVIZER_NO_FALLBACK=1      do not re-exec the original command on failure");
     println!("  NATIVIZER_EXTRACT_DIR=<dir>  override the LWJGL extraction dir");
     println!("  NATIVIZER_LWJGL_VERSION=<v>  extraction dir version (default 3.4.1+2)");
     println!("  NATIVIZER_MEASURE/JSON/OBSERVE/IGNORE_START/MEASURE_INTERVAL/FPS/");
     println!("  NATIVIZER_FPS_MARKER/REPORT_DIR/MANGOHUD_LIB/NO_MANGOHUD/VERBOSE");
     println!("                               measurement equivalents of the flags above");
+    println!("  NATIVIZER_GAMESCOPE_STATS=<path>  stats pipe (default $XDG_RUNTIME_DIR/");
+    println!("                               gamescope-stats/stats.pipe)");
     println!();
     println!("logs: ~/.local/state/nativizer/last-run.log, last-fallback.log");
     println!("measurements: ~/.local/state/nativizer/measure/last.csv, last-report.*");

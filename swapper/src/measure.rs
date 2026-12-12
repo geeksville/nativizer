@@ -79,11 +79,18 @@ pub(crate) const ENV_REPORT_DIR: &str = "NATIVIZER_REPORT_DIR";
 pub(crate) const ENV_MANGOHUD_LIB: &str = "NATIVIZER_MANGOHUD_LIB";
 pub(crate) const ENV_MANGOHUD_INTERVAL: &str = "NATIVIZER_MANGOHUD_LOG_INTERVAL_MS";
 pub(crate) const ENV_NO_MANGOHUD: &str = "NATIVIZER_NO_MANGOHUD";
+pub(crate) const ENV_GAMESCOPE_STATS: &str = "NATIVIZER_GAMESCOPE_STATS";
 pub(crate) const ENV_VERBOSE: &str = "NATIVIZER_MEASURE_VERBOSE";
+
+use std::os::unix::fs::OpenOptionsExt;
+
+/// `O_NONBLOCK`: gamescope's stats pipe must never block the supervisor.
+const O_NONBLOCK: i32 = 0o4000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FpsMode {
     Auto,
+    Gamescope,
     Mangohud,
     Marker,
     Off,
@@ -93,6 +100,7 @@ impl FpsMode {
     fn parse(value: &str) -> Option<FpsMode> {
         match value.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(FpsMode::Auto),
+            "gamescope" | "gamescope-stats" | "stats" | "stats-pipe" => Some(FpsMode::Gamescope),
             "mangohud" | "mango" => Some(FpsMode::Mangohud),
             "marker" => Some(FpsMode::Marker),
             "off" | "none" | "0" => Some(FpsMode::Off),
@@ -103,6 +111,7 @@ impl FpsMode {
     fn as_str(self) -> &'static str {
         match self {
             FpsMode::Auto => "auto",
+            FpsMode::Gamescope => "gamescope",
             FpsMode::Mangohud => "mangohud",
             FpsMode::Marker => "marker",
             FpsMode::Off => "off",
@@ -284,8 +293,9 @@ pub(crate) fn parse_one(
         }
         "--fps" => {
             let (value, next) = take_value(args, index, inline, name)?;
-            opts.fps = FpsMode::parse(&value)
-                .ok_or_else(|| invalid(format!("{name} expects auto|mangohud|marker|off")))?;
+            opts.fps = FpsMode::parse(&value).ok_or_else(|| {
+                invalid(format!("{name} expects auto|gamescope|mangohud|marker|off"))
+            })?;
             Ok(Some(next))
         }
         "--fps-marker" => {
@@ -468,6 +478,9 @@ pub(crate) struct Summary {
     pub(crate) gaps: u64,
     pub(crate) stalled_s: u64,
     pub(crate) sources: Sources,
+    /// gamescope `focus=` coverage, when the stats pipe was used.
+    pub(crate) gamescope_focus: Option<u32>,
+    pub(crate) gamescope_focus_pct: Option<f64>,
     pub(crate) metrics: Vec<Metric>,
     pub(crate) derived: Derived,
     pub(crate) warnings: Vec<String>,
@@ -542,6 +555,11 @@ impl Summary {
             json_opt_str(self.sources.battery.as_deref()),
             json_opt_str(self.sources.cpu_power.as_deref())
         ));
+        out.push_str(&format!(
+            "  \"gamescope\": {{\"focus_appid\": {}, \"focus_pct\": {}}},\n",
+            json_i32(self.gamescope_focus.map(|value| value as i32)),
+            jnum(self.gamescope_focus_pct)
+        ));
         out.push_str("  \"metrics\": {\n");
         for (index, metric) in self.metrics.iter().enumerate() {
             out.push_str("    ");
@@ -611,6 +629,15 @@ impl Summary {
                 self.sources.fps.as_deref().unwrap_or("?")
             ));
         }
+        if let Some(pct) = self.gamescope_focus_pct {
+            let appid = self
+                .gamescope_focus
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            out.push_str(&format!(
+                "   focus      gamescope focus appid {appid} for {pct:.0}% of samples\n"
+            ));
+        }
         if let Some(cores) = self.stat("cpu_cores") {
             let pct = self.stat("cpu_pct").map(|s| s.avg).unwrap_or(0.0);
             let ms = self
@@ -671,6 +698,17 @@ impl Summary {
             out.push_str(&format!(
                 "   gpu        {:.0}% busy   [{}]\n",
                 busy.avg,
+                self.sources.gpu.as_deref().unwrap_or("?")
+            ));
+        } else if let Some(freq) = self.stat("gpu_freq_mhz") {
+            let temp = self
+                .stat("gpu_temp_c")
+                .map(|s| format!("   {:.1} °C", s.avg))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "   gpu        {:.0} MHz avg{}   [{}]\n",
+                freq.avg,
+                temp,
                 self.sources.gpu.as_deref().unwrap_or("?")
             ));
         }
@@ -1096,10 +1134,84 @@ struct GpuSensors {
     busy: Option<PathBuf>,
     busy_is_ratio: bool,
     freq_hz: Option<PathBuf>,
+    freq_max_hz: Option<PathBuf>,
     freq_mhz: Option<PathBuf>,
     power_uw: Option<PathBuf>,
     temp: Option<TempSensor>,
     junction: Option<TempSensor>,
+}
+
+impl GpuSensors {
+    fn freq_mhz(&self) -> Option<f64> {
+        if let Some(path) = &self.freq_hz {
+            return read_f64(path).map(|hz| hz / 1_000_000.0);
+        }
+        self.freq_mhz.as_ref().and_then(|path| read_f64(path))
+    }
+
+    fn freq_max_mhz(&self) -> Option<f64> {
+        self.freq_max_hz
+            .as_ref()
+            .and_then(|path| read_f64(path))
+            .map(|hz| hz / 1_000_000.0)
+    }
+}
+
+/// A temperature source: one sensor, or a group of zones where the hottest
+/// one is reported (ARM SoCs expose `cpu0-thermal`..`cpu7-thermal` and
+/// `cpuss0`..`cpuss3` instead of a single package sensor).
+#[derive(Debug, Clone)]
+enum TempSource {
+    One(TempSensor),
+    Max(Vec<TempSensor>),
+}
+
+impl TempSource {
+    fn read_c(&self) -> Option<f64> {
+        match self {
+            TempSource::One(sensor) => sensor.read_c(),
+            TempSource::Max(sensors) => hottest(sensors.iter().filter_map(TempSensor::read_c)),
+        }
+    }
+}
+
+/// The hottest of a set of readings (`None` when nothing is readable).
+fn hottest(values: impl Iterator<Item = f64>) -> Option<f64> {
+    values.fold(None, |best: Option<f64>, value| match best {
+        Some(best) if best >= value => Some(best),
+        _ => Some(value),
+    })
+}
+
+/// SoC power rails exposed by a PMIC monitor (`max34417`, INA2xx, ...). Each
+/// `power1_input`/`power1_average` is in microwatts; the sum is the board's
+/// SoC/DRAM draw when RAPL does not exist (ARM devices).
+#[derive(Debug)]
+struct Rails {
+    entries: Vec<(String, PathBuf)>,
+}
+
+impl Rails {
+    fn watts(&self) -> Option<f64> {
+        let mut total = 0.0;
+        let mut seen = false;
+        for (_, path) in &self.entries {
+            if let Some(microwatts) = read_f64(path) {
+                total += microwatts / 1_000_000.0;
+                seen = true;
+            }
+        }
+        if seen {
+            Some(total)
+        } else {
+            None
+        }
+    }
+
+    fn label(&self) -> String {
+        let names: Vec<&str> = self.entries.iter().map(|(name, _)| name.as_str()).collect();
+        format!("rails:{} x{}", names.join("+"), self.entries.len())
+    }
 }
 
 #[derive(Debug)]
@@ -1130,14 +1242,35 @@ impl Battery {
 }
 
 struct Sensors {
-    cpu_temp: Option<TempSensor>,
+    cpu_temp: Option<TempSource>,
     cpu_temp_source: Option<String>,
     gpu: Option<GpuSensors>,
     soc_power: Option<EnergySensor>,
+    rails: Option<Rails>,
     battery: Option<Battery>,
     cpu_freq: Vec<FreqPolicy>,
     total_ram_mb: Option<f64>,
     warnings: Vec<String>,
+}
+
+impl Sensors {
+    /// Human-readable name of the CPU/SoC power source actually in use.
+    fn power_source(&self) -> Option<String> {
+        if self.soc_power.is_some() {
+            Some("rapl".to_string())
+        } else {
+            self.rails.as_ref().map(Rails::label)
+        }
+    }
+
+    fn soc_watts(&mut self, dt: f64) -> Option<f64> {
+        if let Some(sensor) = self.soc_power.as_mut() {
+            if let Some(watts) = sensor.watts(dt) {
+                return Some(watts);
+            }
+        }
+        self.rails.as_ref().and_then(Rails::watts)
+    }
 }
 
 impl Sensors {
@@ -1355,12 +1488,94 @@ fn discover_cpufreq() -> Vec<FreqPolicy> {
     policies
 }
 
+/// Thermal zones that can stand in for a CPU package sensor. ARM SoCs expose
+/// per-core (`cpu0-top`, `cpu3-bottom`) and cluster (`cpuss0`) zones.
+fn cpu_thermal_sources(zones: &[(String, PathBuf)]) -> Vec<TempSensor> {
+    let mut sensors: Vec<TempSensor> = zones
+        .iter()
+        .filter(|(kind, _)| {
+            let kind = kind.to_ascii_lowercase();
+            [
+                "cpu", "cpuss", "soc", "big", "little", "cluster", "package", "x86_pkg",
+            ]
+            .iter()
+            .any(|needle| kind.contains(needle))
+        })
+        .map(|(kind, path)| TempSensor {
+            path: path.clone(),
+            label: kind.clone(),
+        })
+        .collect();
+    sensors.sort_by(|a, b| a.label.cmp(&b.label));
+    sensors.dedup_by(|a, b| a.path == b.path);
+    sensors
+}
+
+/// The GPU frequency domain (`/sys/class/devfreq/<dev>`) used by ARM GPUs that
+/// do not expose an `amdgpu`/`i915` hwmon. `cur_freq`/`max_freq` are in Hz.
+fn discover_devfreq_gpu() -> Option<(String, PathBuf, Option<PathBuf>)> {
+    let entries = fs::read_dir("/sys/class/devfreq").ok()?;
+    let mut found: Vec<(String, PathBuf, Option<PathBuf>)> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Some(name) = read_trim(&dir.join("name")) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !(lower.contains("gpu") || lower.contains("3d") || lower.contains("kgsl")) {
+            continue;
+        }
+        let cur = dir.join("cur_freq");
+        if !cur.is_file() {
+            continue;
+        }
+        let max = Some(dir.join("max_freq")).filter(|path| path.is_file());
+        found.push((name, cur, max));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.into_iter().next()
+}
+
+/// PMIC power rails (`max34417`, INA2xx, ...) as a SoC power source. Values are
+/// microwatts, so the sum is the board's SoC/DRAM draw.
+fn discover_power_rails() -> Option<Rails> {
+    let entries = fs::read_dir("/sys/class/hwmon").ok()?;
+    let mut rails: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Some(name) = read_trim(&dir.join("name")) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !["max34417", "ina2", "ina3221", "pmic"]
+            .iter()
+            .any(|needle| lower.contains(needle))
+        {
+            continue;
+        }
+        let path = ["power1_input", "power1_average"]
+            .iter()
+            .map(|file| dir.join(file))
+            .find(|path| path.is_file());
+        if let Some(path) = path {
+            rails.push((name, path));
+        }
+    }
+    rails.sort_by(|a, b| a.0.cmp(&b.0));
+    if rails.is_empty() {
+        None
+    } else {
+        Some(Rails { entries: rails })
+    }
+}
+
 fn discover_sensors() -> Sensors {
     let mut sensors = Sensors {
         cpu_temp: None,
         cpu_temp_source: None,
         gpu: None,
         soc_power: None,
+        rails: None,
         battery: None,
         cpu_freq: discover_cpufreq(),
         total_ram_mb: fs::read_to_string("/proc/meminfo")
@@ -1385,21 +1600,34 @@ fn discover_sensors() -> Sensors {
     for (name, dir) in &hwmons {
         if matches!(name.as_str(), "k10temp" | "zenpower" | "coretemp") {
             if let Some(sensor) = pick_cpu_temp(dir, name) {
-                sensors.cpu_temp = Some(sensor);
+                sensors.cpu_temp = Some(TempSource::One(sensor));
                 sensors.cpu_temp_source = Some(name.clone());
                 break;
             }
         }
     }
     if sensors.cpu_temp.is_none() {
+        // ARM SoCs expose one hwmon per core/cluster (`cpu0_thermal`,
+        // `cpu3_bottom_thermal`, `cpuss0_thermal`): report the hottest.
+        let mut candidates: Vec<TempSensor> = Vec::new();
         for (name, dir) in &hwmons {
             let lower = name.to_ascii_lowercase();
             if lower.contains("cpu") || lower.contains("soc") || lower.contains("package") {
                 if let Some(sensor) = pick_cpu_temp(dir, name) {
-                    sensors.cpu_temp = Some(sensor);
-                    sensors.cpu_temp_source = Some(name.clone());
-                    break;
+                    candidates.push(sensor);
                 }
+            }
+        }
+        match candidates.len() {
+            0 => {}
+            1 => {
+                let sensor = candidates.remove(0);
+                sensors.cpu_temp_source = Some(sensor.label.clone());
+                sensors.cpu_temp = Some(TempSource::One(sensor));
+            }
+            count => {
+                sensors.cpu_temp_source = Some(format!("hwmon:cpu*/cpuss* ({count} sensors, max)"));
+                sensors.cpu_temp = Some(TempSource::Max(candidates));
             }
         }
     }
@@ -1411,6 +1639,7 @@ fn discover_sensors() -> Sensors {
             busy: busy.clone(),
             busy_is_ratio,
             freq_hz: Some(dir.join("freq1_input")).filter(|path| path.is_file()),
+            freq_max_hz: Some(dir.join("freq1_max")).filter(|path| path.is_file()),
             freq_mhz: None,
             power_uw: Some(dir.join("power1_average"))
                 .filter(|path| path.is_file())
@@ -1427,45 +1656,66 @@ fn discover_sensors() -> Sensors {
             busy,
             busy_is_ratio,
             freq_hz: None,
+            freq_max_hz: None,
             freq_mhz: Some(PathBuf::from("/sys/class/drm/card0/gt_cur_freq_mhz"))
                 .filter(|path| path.is_file()),
             power_uw: None,
             temp: pick_labeled_temp(dir, "temp1"),
             junction: None,
         });
+    } else if let Some((dev, cur_freq, max_freq)) = discover_devfreq_gpu() {
+        // ARM GPU (Adreno/Mali/...): devfreq frequency, no busy counter.
+        sensors.gpu = Some(GpuSensors {
+            name: format!("devfreq:{dev}"),
+            busy,
+            busy_is_ratio,
+            freq_hz: Some(cur_freq),
+            freq_max_hz: max_freq,
+            freq_mhz: None,
+            power_uw: None,
+            temp: None,
+            junction: None,
+        });
+        if sensors
+            .gpu
+            .as_ref()
+            .map(|gpu| gpu.busy.is_none())
+            .unwrap_or(false)
+        {
+            sensors.warn("gpu busy % unavailable (no gpu_busy_percent/kgsl on this kernel)");
+        }
     }
 
     let zones = thermal_zones();
     if sensors.cpu_temp.is_none() {
-        let cpu_zone = zones.iter().find(|(kind, _)| {
-            let kind = kind.to_ascii_lowercase();
-            [
-                "cpu", "soc", "big", "little", "cluster", "package", "x86_pkg",
-            ]
-            .iter()
-            .any(|needle| kind.contains(needle))
-        });
-        if let Some((kind, path)) = cpu_zone {
-            sensors.cpu_temp = Some(TempSensor {
-                path: path.clone(),
-                label: kind.clone(),
-            });
-            sensors.cpu_temp_source = Some(kind.clone());
+        let cpu_zones = cpu_thermal_sources(&zones);
+        if cpu_zones.len() > 1 {
+            let label = format!("thermal:cpu*/cpuss* ({} zones, max)", cpu_zones.len());
+            sensors.cpu_temp = Some(TempSource::Max(cpu_zones));
+            sensors.cpu_temp_source = Some(label);
+        } else if let Some(sensor) = cpu_zones.into_iter().next() {
+            sensors.cpu_temp_source = Some(sensor.label.clone());
+            sensors.cpu_temp = Some(TempSource::One(sensor));
         } else if let Some((kind, path)) = zones.iter().find(|(kind, _)| kind == "acpitz") {
-            sensors.cpu_temp = Some(TempSensor {
+            sensors.cpu_temp = Some(TempSource::One(TempSensor {
                 path: path.clone(),
                 label: kind.clone(),
-            });
+            }));
             sensors.cpu_temp_source = Some("acpitz (approximate)".to_string());
             sensors.warn("cpu temperature from acpitz (approximate)");
         }
     }
     if let Some(gpu) = sensors.gpu.as_mut() {
         if gpu.temp.is_none() {
-            if let Some((kind, path)) = zones
+            let zone = zones
                 .iter()
-                .find(|(kind, _)| kind.to_ascii_lowercase().contains("gpu"))
-            {
+                .find(|(kind, _)| kind.to_ascii_lowercase().contains("gpuss"))
+                .or_else(|| {
+                    zones
+                        .iter()
+                        .find(|(kind, _)| kind.to_ascii_lowercase().contains("gpu"))
+                });
+            if let Some((kind, path)) = zone {
                 gpu.temp = Some(TempSensor {
                     path: path.clone(),
                     label: kind.clone(),
@@ -1475,6 +1725,7 @@ fn discover_sensors() -> Sensors {
     }
 
     sensors.soc_power = discover_rapl(&mut sensors.warnings);
+    sensors.rails = discover_power_rails();
     sensors.battery = discover_battery();
     sensors
 }
@@ -1492,8 +1743,16 @@ pub(crate) fn mangohud_plan(
     base: &Path,
     force_inject: bool,
 ) -> Result<Option<MangoHudPlan>, String> {
-    if matches!(opts.fps, FpsMode::Off | FpsMode::Marker) || env_bool(ENV_NO_MANGOHUD) == Some(true)
+    if matches!(
+        opts.fps,
+        FpsMode::Off | FpsMode::Marker | FpsMode::Gamescope
+    ) || env_bool(ENV_NO_MANGOHUD) == Some(true)
     {
+        return Ok(None);
+    }
+    // Auto: the compositor's own stats are more accurate than injecting an
+    // overlay into a gamescope/mangoapp session.
+    if opts.fps == FpsMode::Auto && GamescopeFeed::available() {
         return Ok(None);
     }
     let preload = match find_mangohud_preload(host_arch) {
@@ -1540,22 +1799,7 @@ fn find_mangohud_preload(host_arch: &str) -> Option<String> {
             return Some(path.display().to_string());
         }
     }
-    let triplet = match host_arch {
-        "aarch64" => "aarch64-linux-gnu",
-        _ => "x86_64-linux-gnu",
-    };
-    let mut dirs = vec![
-        PathBuf::from(format!("/usr/lib/{triplet}/mangohud")),
-        PathBuf::from(format!("/usr/lib/{triplet}")),
-        PathBuf::from("/usr/lib/mangohud"),
-        PathBuf::from("/usr/lib64/mangohud"),
-        PathBuf::from("/usr/lib64"),
-        PathBuf::from("/usr/local/lib/mangohud"),
-    ];
-    if let Some(home) = env::var_os("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/lib/mangohud"));
-    }
-    for dir in dirs {
+    for dir in mangohud_candidate_dirs(host_arch) {
         let shim = dir.join("libMangoHud_shim.so");
         if shim.is_file() && elf_matches_host(&shim, host_arch) {
             return Some(shim.display().to_string());
@@ -1571,6 +1815,31 @@ fn find_mangohud_preload(host_arch: &str) -> Option<String> {
         return Some(main.display().to_string());
     }
     None
+}
+
+/// Where MangoHud's preload libraries live, in probe order. Debian/Ubuntu use
+/// `.../<triplet>/mangohud`, Arch/SteamOS install flat `/usr/lib` (or
+/// `/usr/lib64`), and users can drop a build under `~/.local/lib/mangohud`.
+fn mangohud_candidate_dirs(host_arch: &str) -> Vec<PathBuf> {
+    let triplet = match host_arch {
+        "aarch64" => "aarch64-linux-gnu",
+        _ => "x86_64-linux-gnu",
+    };
+    let mut dirs = vec![
+        PathBuf::from(format!("/usr/lib/{triplet}/mangohud")),
+        PathBuf::from(format!("/usr/lib/{triplet}")),
+        PathBuf::from("/usr/lib/mangohud"),
+        PathBuf::from("/usr/lib64/mangohud"),
+        PathBuf::from("/usr/lib64"),
+        PathBuf::from("/usr/local/lib/mangohud"),
+        // SteamOS/Arch: flat library directory.
+        PathBuf::from("/usr/lib"),
+        PathBuf::from("/usr/local/lib"),
+    ];
+    if let Some(home) = env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".local/lib/mangohud"));
+    }
+    dirs
 }
 
 fn elf_matches_host(path: &Path, host_arch: &str) -> bool {
@@ -1706,6 +1975,170 @@ impl MarkerFeed {
     }
 }
 
+/// gamescope's passive stats pipe (`$XDG_RUNTIME_DIR/gamescope-stats/stats.pipe`
+/// on SteamOS). It publishes `fps=<value>` and `focus=<appid>` about once per
+/// second, so a supervisor can read the compositor's own frame rate without
+/// injecting MangoHud into a gamescope/mangoapp session.
+///
+/// The pipe is opened `O_NONBLOCK`, and `fps` is only trusted while the focused
+/// app id matches the expected Steam app (otherwise the value belongs to the
+/// Steam UI or another window). Without an expected app id every value is kept.
+pub(crate) struct GamescopeFeed {
+    path: PathBuf,
+    file: Option<File>,
+    buffer: String,
+    latest: Option<(f64, Instant)>,
+    focus: Option<u32>,
+    expected: Option<u32>,
+    focus_seen: u64,
+    focus_matched: u64,
+    warning: Option<String>,
+}
+
+impl GamescopeFeed {
+    pub(crate) fn path() -> Option<PathBuf> {
+        if let Some(path) = env::var_os(ENV_GAMESCOPE_STATS) {
+            return Some(PathBuf::from(path));
+        }
+        let runtime = env::var_os("XDG_RUNTIME_DIR")?;
+        let path = PathBuf::from(runtime).join("gamescope-stats/stats.pipe");
+        Some(path)
+    }
+
+    pub(crate) fn available() -> bool {
+        Self::path().map(|path| path.exists()).unwrap_or(false)
+    }
+
+    pub(crate) fn new(expected: Option<u32>) -> GamescopeFeed {
+        let mut feed = GamescopeFeed {
+            path: Self::path().unwrap_or_default(),
+            file: None,
+            buffer: String::new(),
+            latest: None,
+            focus: None,
+            expected,
+            focus_seen: 0,
+            focus_matched: 0,
+            warning: None,
+        };
+        feed.open();
+        feed
+    }
+
+    fn open(&mut self) -> Option<()> {
+        if self.file.is_some() {
+            return Some(());
+        }
+        if self.path.as_os_str().is_empty() {
+            return None;
+        }
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(&self.path)
+        {
+            Ok(file) => {
+                self.file = Some(file);
+                Some(())
+            }
+            Err(err) => {
+                self.warning.get_or_insert_with(|| {
+                    format!(
+                        "gamescope stats: cannot open {}: {err}",
+                        self.path.display()
+                    )
+                });
+                None
+            }
+        }
+    }
+
+    /// Drains the pipe and returns the newest trusted fps value.
+    pub(crate) fn poll(&mut self) -> Option<f64> {
+        self.open();
+        self.file.as_ref()?;
+        let mut chunk = [0u8; 4096];
+        // The fd is non-blocking: EAGAIN just means "no new stats this tick".
+        while let Some(file) = self.file.as_mut() {
+            let read = match file.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            self.buffer
+                .push_str(&String::from_utf8_lossy(&chunk[..read]));
+            let mut lines = Vec::new();
+            while let Some(position) = self.buffer.find('\n') {
+                lines.push(self.buffer.drain(..=position).collect::<String>());
+            }
+            for line in lines {
+                self.observe(line.trim_end());
+            }
+        }
+        self.latest().map(|(fps, _)| fps)
+    }
+
+    fn observe(&mut self, line: &str) {
+        if let Some(value) = line.strip_prefix("fps=") {
+            if let Ok(fps) = value.trim().parse::<f64>() {
+                if fps.is_finite() && fps >= 0.0 {
+                    self.latest = Some((fps, Instant::now()));
+                }
+            }
+        } else if let Some(value) = line.strip_prefix("focus=") {
+            if let Ok(appid) = value.trim().parse::<u32>() {
+                self.focus = Some(appid);
+                self.focus_seen += 1;
+                if self
+                    .expected
+                    .map(|expected| expected == appid)
+                    .unwrap_or(true)
+                {
+                    self.focus_matched += 1;
+                }
+            }
+        }
+    }
+
+    fn latest(&self) -> Option<(f64, Instant)> {
+        let (fps, at) = self.latest?;
+        // Stats are per second: anything older than two intervals is stale.
+        if at.elapsed() > Duration::from_secs(3) {
+            return None;
+        }
+        if let Some(expected) = self.expected {
+            if self.focus.is_some() && self.focus != Some(expected) {
+                return None;
+            }
+        }
+        Some((fps, at))
+    }
+
+    pub(crate) fn focus(&self) -> Option<u32> {
+        self.focus
+    }
+
+    /// Percentage of stats updates whose `focus=` matched the expected app id.
+    pub(crate) fn focus_pct(&self) -> Option<f64> {
+        if self.focus_seen == 0 {
+            return None;
+        }
+        Some(self.focus_matched as f64 / self.focus_seen as f64 * 100.0)
+    }
+
+    pub(crate) fn take_warning(&mut self) -> Option<String> {
+        self.warning.take()
+    }
+}
+
+/// The expected Steam app id from the environment (Steam sets these when it
+/// launches a game; `run-game.sh` sets them for ssh runs).
+pub(crate) fn expected_appid() -> Option<u32> {
+    ["SteamAppId", "SteamGameId"]
+        .iter()
+        .find_map(|name| env::var(name).ok())
+        .and_then(|value| value.trim().parse::<u32>().ok())
+}
+
 fn read_proc_stat(pid: u32) -> Option<ProcStat> {
     let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     parse_proc_stat(&text)
@@ -1801,6 +2234,8 @@ pub(crate) struct Sampler {
     all: AccSet,
     steady: AccSet,
     last_fps_source: Option<&'static str>,
+    gamescope_focus: Option<u32>,
+    gamescope_focus_pct: Option<f64>,
 }
 
 impl Sampler {
@@ -1852,6 +2287,8 @@ impl Sampler {
             all: AccSet::default(),
             steady: AccSet::default(),
             last_fps_source: None,
+            gamescope_focus: None,
+            gamescope_focus_pct: None,
         }
     }
 
@@ -1876,12 +2313,34 @@ impl Sampler {
         }
         if let Some(gpu) = &self.sensors.gpu {
             facts.push(("measure_gpu_source".to_string(), gpu.name.clone()));
+            if let Some(max_mhz) = gpu.freq_max_mhz() {
+                facts.push((
+                    "measure_gpu_freq_max_mhz".to_string(),
+                    format!("{max_mhz:.0}"),
+                ));
+            }
         }
         if let Some(battery) = &self.sensors.battery {
             facts.push(("measure_battery".to_string(), battery.name.clone()));
         }
-        if self.sensors.soc_power.is_some() {
-            facts.push(("measure_cpu_power".to_string(), "rapl".to_string()));
+        if let Some(source) = self.sensors.power_source() {
+            facts.push(("measure_cpu_power".to_string(), source));
+        }
+        if let Some(path) = GamescopeFeed::path() {
+            if path.exists() {
+                facts.push((
+                    "measure_gamescope_stats".to_string(),
+                    path.display().to_string(),
+                ));
+            }
+        }
+        if let Some(status) = self
+            .sensors
+            .battery
+            .as_ref()
+            .and_then(|battery| read_trim(&battery.dir.join("status")))
+        {
+            facts.push(("measure_battery_status".to_string(), status));
         }
         if let Some(total) = self.sensors.total_ram_mb {
             facts.push(("measure_ram_total_mb".to_string(), format!("{total:.0}")));
@@ -1978,6 +2437,7 @@ struct AccSet {
     cpu_temp: Acc,
     soc_power: Acc,
     gpu_busy: Acc,
+    gpu_freq: Acc,
     gpu_power: Acc,
     gpu_temp: Acc,
     bat_power: Acc,
@@ -2026,6 +2486,7 @@ impl AccSet {
         self.cpu_temp.add_opt(sample.cpu_temp);
         self.soc_power.add_opt(sample.soc_power);
         self.gpu_busy.add_opt(sample.gpu_busy);
+        self.gpu_freq.add_opt(sample.gpu_freq);
         self.gpu_power.add_opt(sample.gpu_power);
         self.gpu_temp.add_opt(sample.gpu_temp);
         self.bat_power.add_opt(sample.bat_power);
@@ -2115,6 +2576,11 @@ impl AccSet {
                 name: "gpu_busy_pct",
                 unit: "%",
                 stats: self.gpu_busy.stats(),
+            },
+            Metric {
+                name: "gpu_freq_mhz",
+                unit: "MHz",
+                stats: self.gpu_freq.stats(),
             },
             Metric {
                 name: "gpu_power_w",
@@ -2324,12 +2790,8 @@ impl Sampler {
     fn device_metrics(&mut self, dt: f64) -> DeviceMetrics {
         let mut metrics = DeviceMetrics {
             cpu_freq: self.sensors.cpu_freq_mhz().map(|(avg, _max)| avg),
-            cpu_temp: self.sensors.cpu_temp.as_ref().and_then(TempSensor::read_c),
-            soc_power: self
-                .sensors
-                .soc_power
-                .as_mut()
-                .and_then(|sensor| sensor.watts(dt)),
+            cpu_temp: self.sensors.cpu_temp.as_ref().and_then(TempSource::read_c),
+            soc_power: self.sensors.soc_watts(dt),
             ..DeviceMetrics::default()
         };
         if let Some(gpu) = self.sensors.gpu.as_ref() {
@@ -2351,12 +2813,7 @@ impl Sampler {
                     }
                 }
             }
-            metrics.gpu_freq = gpu
-                .freq_hz
-                .as_ref()
-                .and_then(|path| read_f64(path))
-                .map(|hz| hz / 1_000_000.0)
-                .or_else(|| gpu.freq_mhz.as_ref().and_then(|path| read_f64(path)));
+            metrics.gpu_freq = gpu.freq_mhz();
             metrics.gpu_power = gpu
                 .power_uw
                 .as_ref()
@@ -2385,6 +2842,7 @@ impl Sampler {
         now: Instant,
         marker: Option<&Arc<Mutex<MarkerFeed>>>,
         mangohud: &mut Option<MangohudFeed>,
+        gamescope: &mut Option<GamescopeFeed>,
         dt: f64,
         gap: bool,
     ) -> Sample {
@@ -2396,14 +2854,26 @@ impl Sampler {
         };
         let mut fps = None;
         let mut frametime = None;
-        if let Some(feed) = mangohud.as_mut() {
-            if let Some((value, frame)) = feed.poll() {
+        if let Some(feed) = gamescope.as_mut() {
+            if let Some(value) = feed.poll() {
                 fps = Some(value);
-                frametime = Some(frame);
-                self.last_fps_source = Some("mangohud");
+                frametime = Some(if value > 0.0 { 1000.0 / value } else { 0.0 });
+                self.last_fps_source = Some("gamescope");
             }
             if let Some(warning) = feed.take_warning() {
                 self.sensors.warn(&warning);
+            }
+        }
+        if fps.is_none() {
+            if let Some(feed) = mangohud.as_mut() {
+                if let Some((value, frame)) = feed.poll() {
+                    fps = Some(value);
+                    frametime = Some(frame);
+                    self.last_fps_source = Some("mangohud");
+                }
+                if let Some(warning) = feed.take_warning() {
+                    self.sensors.warn(&warning);
+                }
             }
         }
         if fps.is_none() {
@@ -2460,6 +2930,7 @@ impl Sampler {
         now: Instant,
         marker: Option<&Arc<Mutex<MarkerFeed>>>,
         mangohud: &mut Option<MangohudFeed>,
+        gamescope: &mut Option<GamescopeFeed>,
     ) {
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         if dt <= 0.0 {
@@ -2468,7 +2939,11 @@ impl Sampler {
         }
         let gap = dt > self.opts.interval.as_secs_f64() * 5.0;
         let warmup = self.samples == 0;
-        let sample = self.sample(now, marker, mangohud, dt, gap || warmup);
+        let sample = self.sample(now, marker, mangohud, gamescope, dt, gap || warmup);
+        if let Some(feed) = gamescope.as_ref() {
+            self.gamescope_focus = feed.focus();
+            self.gamescope_focus_pct = feed.focus_pct();
+        }
         self.write_csv(&sample);
         self.all.record(&sample, dt);
         if sample.t_s >= self.opts.ignore_start.as_secs_f64() {
@@ -2573,7 +3048,21 @@ impl Sampler {
             ));
         }
         if self.last_fps_source.is_none() && self.opts.fps != FpsMode::Off {
-            warnings.push("fps unavailable: no MangoHud log and no marker".to_string());
+            warnings
+                .push("fps unavailable: no gamescope stats, MangoHud log or marker".to_string());
+        }
+        if let Some(pct) = self.gamescope_focus_pct {
+            if expected_appid().is_some() && pct < 50.0 {
+                warnings.push(format!(
+                    "gamescope focused the expected app for only {pct:.0}% of samples (window not presented?)"
+                ));
+            }
+        }
+        if self.last_fps_source == Some("gamescope") && expected_appid().is_none() {
+            warnings.push(
+                "gamescope fps is the compositor rate when no SteamAppId is set for attribution"
+                    .to_string(),
+            );
         }
         warnings.dedup();
         let end = end.unwrap_or_default();
@@ -2614,8 +3103,10 @@ impl Sampler {
                     .battery
                     .as_ref()
                     .map(|battery| battery.name.clone()),
-                cpu_power: self.sensors.soc_power.as_ref().map(|_| "rapl".to_string()),
+                cpu_power: self.sensors.power_source(),
             },
+            gamescope_focus: self.gamescope_focus,
+            gamescope_focus_pct: self.gamescope_focus_pct,
             metrics: set.metrics(),
             derived: set.derived(),
             warnings,
@@ -2958,5 +3449,90 @@ mod tests {
         ] {
             assert!(CSV_HEADER.split(',').any(|name| name == column));
         }
+    }
+
+    #[test]
+    fn parses_gamescope_fps_mode_and_stats_lines() {
+        assert_eq!(FpsMode::parse("gamescope"), Some(FpsMode::Gamescope));
+        assert_eq!(FpsMode::parse("stats-pipe"), Some(FpsMode::Gamescope));
+        assert_eq!(FpsMode::Gamescope.as_str(), "gamescope");
+        assert_eq!(FpsMode::parse("mangohud"), Some(FpsMode::Mangohud));
+
+        let mut feed = GamescopeFeed {
+            path: PathBuf::new(),
+            file: None,
+            buffer: String::new(),
+            latest: None,
+            focus: None,
+            expected: Some(1169040),
+            focus_seen: 0,
+            focus_matched: 0,
+            warning: None,
+        };
+        feed.observe("fps=119.9935");
+        feed.observe("focus=1169040");
+        assert_eq!(feed.latest().map(|(fps, _)| fps), Some(119.9935));
+        assert_eq!(feed.focus(), Some(1169040));
+        assert_eq!(feed.focus_pct(), Some(100.0));
+
+        // The Steam UI's fps must not be attributed to the game.
+        feed.observe("fps=180.0");
+        feed.observe("focus=0");
+        assert_eq!(feed.latest(), None);
+        assert_eq!(feed.focus_pct(), Some(50.0));
+
+        // Without an expected app id every value is used.
+        feed.expected = None;
+        assert_eq!(feed.latest().map(|(fps, _)| fps), Some(180.0));
+
+        // Garbage lines are ignored.
+        feed.observe("fps=not-a-number");
+        feed.observe("temperature=44.6");
+        assert_eq!(feed.latest().map(|(fps, _)| fps), Some(180.0));
+    }
+
+    #[test]
+    fn picks_the_hottest_temperature_and_sums_power_rails() {
+        assert_eq!(hottest(std::iter::empty()), None);
+        assert_eq!(hottest([44.6, 50.9, 47.0].into_iter()), Some(50.9));
+
+        let dir = std::env::temp_dir().join(format!("nativizer-rails-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rail_a = dir.join("a");
+        let rail_b = dir.join("b");
+        fs::write(&rail_a, "280458\n").unwrap();
+        fs::write(&rail_b, "5885052\n").unwrap();
+        let rails = Rails {
+            entries: vec![
+                ("max34417_9_12".to_string(), rail_a),
+                ("max34417_9_10".to_string(), rail_b),
+            ],
+        };
+        let watts = rails.watts().unwrap();
+        assert!((watts - 6.165_51).abs() < 1e-6, "{watts}");
+        assert_eq!(rails.label(), "rails:max34417_9_12+max34417_9_10 x2");
+        let _ = fs::remove_dir_all(&dir);
+
+        // No readable rail: no value rather than 0 W.
+        let empty = Rails { entries: vec![] };
+        assert_eq!(empty.watts(), None);
+    }
+
+    #[test]
+    fn mangohud_dirs_include_steamos_flat_lib_dir() {
+        let dirs = mangohud_candidate_dirs("aarch64");
+        assert!(dirs.contains(&PathBuf::from("/usr/lib")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/lib")));
+        assert!(dirs.contains(&PathBuf::from("/usr/lib/aarch64-linux-gnu/mangohud")));
+        // The flat dir comes after the dedicated mangohud directories.
+        let flat = dirs
+            .iter()
+            .position(|d| d == Path::new("/usr/lib"))
+            .unwrap();
+        let dedicated = dirs
+            .iter()
+            .position(|d| d == Path::new("/usr/lib/mangohud"))
+            .unwrap();
+        assert!(flat > dedicated);
     }
 }

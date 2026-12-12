@@ -51,6 +51,7 @@ pub(crate) const ENV_JAVA: &str = "NATIVIZER_JAVA";
 pub(crate) const ENV_NO_FALLBACK: &str = "NATIVIZER_NO_FALLBACK";
 pub(crate) const ENV_STEAMWORKS_LIB: &str = "NATIVIZER_STEAMWORKS_LIB";
 pub(crate) const ENV_LIBGDX_LIBS: &str = "NATIVIZER_LIBGDX_LIBS";
+pub(crate) const ENV_LWJGL_LIBS: &str = "NATIVIZER_LWJGL_LIBS";
 pub(crate) const ENV_EXTRACT_DIR: &str = "NATIVIZER_EXTRACT_DIR";
 pub(crate) const ENV_LWJGL_VERSION: &str = "NATIVIZER_LWJGL_VERSION";
 
@@ -403,13 +404,78 @@ fn stage_native_bundle(source: &Path, dest: &Path) -> Result<Vec<String>, &'stat
     Ok(staged)
 }
 
+/// LWJGL's own natives for a game whose depot jars only carry the x86 copies.
+/// `NATIVIZER_LWJGL_LIBS` overrides the payload directory.
+fn find_lwjgl_bundle(version: &str) -> Option<PathBuf> {
+    let relative = PathBuf::from("native-overrides/lwjgl")
+        .join(version)
+        .join("linux-arm64");
+    let mut candidates = Vec::new();
+    if let Some(dir) = env::var_os(ENV_LWJGL_LIBS) {
+        candidates.push(PathBuf::from(dir));
+    }
+    candidates.push(crate::xdg_path("XDG_DATA_HOME", ".local/share").join(&relative));
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../../").join(&relative));
+        }
+    }
+    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative));
+    candidates.into_iter().find(|dir| dir.is_dir())
+}
+
+/// LWJGL finds natives by bare name (`liblwjgl.so`, `libglfw.so`, ...) on
+/// `org.lwjgl.librarypath`, so the staged directory needs no aliases.
+fn prepare_lwjgl_plan(
+    fingerprint: &Fingerprint,
+    report: &mut Report,
+) -> Result<Option<NativePlan>, &'static str> {
+    let Some(version) = fingerprint.lwjgl_version.as_deref() else {
+        return Ok(None);
+    };
+    report.set("framework", "lwjgl");
+    report.set("lwjgl_version", version);
+    report.set(
+        "lwjgl_arm64_bundled",
+        fingerprint.lwjgl_arm64_bundled.to_string(),
+    );
+    if fingerprint.lwjgl_arm64_bundled {
+        report.set("lwjgl_natives", "bundled-arm64");
+        return Ok(None);
+    }
+    let Some(source) = find_lwjgl_bundle(version) else {
+        return Err("lwjgl-natives-missing");
+    };
+    let dest = crate::xdg_path("XDG_DATA_HOME", ".local/share")
+        .join("native-overrides/lwjgl")
+        .join(version)
+        .join("aarch64");
+    let mut staged = stage_native_bundle(&source, &dest)?;
+    if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
+        let mut steam = stage_native_bundle(Path::new(&dir), &dest)?;
+        staged.append(&mut steam);
+        staged.sort();
+        staged.dedup();
+    }
+    if !staged.iter().any(|name| name.starts_with("liblwjgl")) {
+        return Err("lwjgl-natives-missing");
+    }
+    report.set("lwjgl_natives", source.display().to_string());
+    report.set("lwjgl_override", dest.display().to_string());
+    report.set("lwjgl_staged", staged.join(","));
+    Ok(Some(NativePlan { dir: dest }))
+}
+
 fn prepare_native_plan(
     fingerprint: &Fingerprint,
     host_arch: &str,
     report: &mut Report,
 ) -> Result<Option<NativePlan>, &'static str> {
-    if host_arch != "aarch64" || !fingerprint.libgdx {
+    if host_arch != "aarch64" {
         return Ok(None);
+    }
+    if !fingerprint.libgdx {
+        return prepare_lwjgl_plan(fingerprint, report);
     }
     report.set("framework", "libgdx");
     report.set("libgdx", "true");
@@ -913,6 +979,7 @@ fn supervise(
     mut sampler: Option<&mut measure::Sampler>,
     fps_feed: Option<&Arc<Mutex<measure::MarkerFeed>>>,
     mangohud: &mut Option<measure::MangohudFeed>,
+    gamescope: &mut Option<measure::GamescopeFeed>,
 ) -> io::Result<Outcome> {
     let start = Instant::now();
     let mut stopped = None;
@@ -930,7 +997,7 @@ fn supervise(
                 if let Some(sampler) = sampler.as_deref_mut() {
                     let now = Instant::now();
                     if sampler.due(now) {
-                        sampler.tick(now, fps_feed, mangohud);
+                        sampler.tick(now, fps_feed, mangohud, gamescope);
                     }
                 }
                 thread::sleep(Duration::from_millis(50));
@@ -1067,25 +1134,53 @@ fn spawn_supervised(
     } else {
         None
     };
-    match (&mh_plan, measure_opts.fps_marker.as_deref()) {
-        (Some(plan), _) => {
-            report.set(
-                "fps_source",
-                if plan.injected {
-                    "mangohud"
-                } else {
-                    "mangohud-existing"
-                },
-            );
-            report.set("mangohud_lib", plan.preload.clone());
-            report.set("mangohud_dir", plan.run_dir.display().to_string());
-        }
-        (None, Some(prefix)) => {
-            report.set("fps_source", "marker");
-            report.set("fps_marker", prefix);
-        }
-        (None, None) => {
-            report.set("fps_source", "none");
+    let gamescope_feed = if measure_opts.enabled
+        && matches!(
+            measure_opts.fps,
+            measure::FpsMode::Auto | measure::FpsMode::Gamescope
+        )
+        && measure::GamescopeFeed::available()
+    {
+        let expected = measure::expected_appid();
+        report.set(
+            "gamescope_stats",
+            measure::GamescopeFeed::path()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default(),
+        );
+        report.set(
+            "gamescope_expected",
+            expected
+                .map(|appid| appid.to_string())
+                .unwrap_or_else(|| "<unset>".to_string()),
+        );
+        Some(measure::GamescopeFeed::new(expected))
+    } else {
+        None
+    };
+    if gamescope_feed.is_some() {
+        report.set("fps_source", "gamescope");
+    } else {
+        match (&mh_plan, measure_opts.fps_marker.as_deref()) {
+            (Some(plan), _) => {
+                report.set(
+                    "fps_source",
+                    if plan.injected {
+                        "mangohud"
+                    } else {
+                        "mangohud-existing"
+                    },
+                );
+                report.set("mangohud_lib", plan.preload.clone());
+                report.set("mangohud_dir", plan.run_dir.display().to_string());
+            }
+            (None, Some(prefix)) => {
+                report.set("fps_source", "marker");
+                report.set("fps_marker", prefix);
+            }
+            (None, None) => {
+                report.set("fps_source", "none");
+            }
         }
     }
     report.set("measure", measure_opts.enabled.to_string());
@@ -1172,6 +1267,7 @@ fn spawn_supervised(
         None
     };
     let mut mangohud_feed = mh_plan.map(|plan| measure::MangohudFeed::new(plan.run_dir));
+    let mut gamescope_feed = gamescope_feed;
     let mut sampler = if measure_opts.enabled {
         let sampler = measure::Sampler::new(measure_opts, child.id(), &report_dir, mode, argv);
         for (key, value) in sampler.facts() {
@@ -1205,6 +1301,7 @@ fn spawn_supervised(
         sampler.as_mut(),
         fps_feed.as_ref(),
         &mut mangohud_feed,
+        &mut gamescope_feed,
     )?;
     report.set(
         "child_exit",
@@ -1220,6 +1317,14 @@ fn spawn_supervised(
         "child_seconds",
         format!("{:.2}", outcome.elapsed.as_secs_f64()),
     );
+    if let Some(feed) = gamescope_feed.as_ref() {
+        if let Some(focus) = feed.focus() {
+            report.set("gamescope_focus", focus.to_string());
+        }
+        if let Some(pct) = feed.focus_pct() {
+            report.set("gamescope_focus_pct", format!("{pct:.0}"));
+        }
+    }
     report.sync();
 
     let fallback_reason = if allow_fallback {
@@ -1800,6 +1905,30 @@ mod tests {
             Some("libsteamworks4j64.so")
         );
         assert_eq!(native_alias("libopenal.so"), None);
+    }
+
+    #[test]
+    fn stages_lwjgl_arm64_natives_for_a_depot_with_x64_only_jars() {
+        // A fake payload: only the arm64 ELF header matters to the stager.
+        let source = env::temp_dir().join(format!("nativizer-lwjgl-src-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&source);
+        fs::create_dir_all(&source).unwrap();
+        let mut elf = vec![0u8; 20];
+        elf[0..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[18..20].copy_from_slice(&0xb7u16.to_le_bytes());
+        fs::write(source.join("liblwjgl.so"), &elf).unwrap();
+        fs::write(source.join("libglfw.so"), &elf).unwrap();
+        // A non-ELF file is ignored by the stager.
+        fs::write(source.join("README.md"), b"not a library").unwrap();
+
+        let dest = env::temp_dir().join(format!("nativizer-lwjgl-dst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dest);
+        let staged = stage_native_bundle(&source, &dest).unwrap();
+        assert_eq!(staged, vec!["libglfw.so", "liblwjgl.so"]);
+        assert_eq!(crate::elf_arch(&dest.join("liblwjgl.so")), Some("aarch64"));
+        let _ = fs::remove_dir_all(&source);
+        let _ = fs::remove_dir_all(&dest);
     }
 
     #[test]

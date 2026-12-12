@@ -24,8 +24,13 @@ Run builds and tests directly in the container — **do not prefix commands with
 ```bash
 ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
 (cd swapper && cargo fmt --check && cargo clippy --all-targets && cargo test)
-tools/odin/odin.sh check                 # ODIN_LOCAL=1 runs it right here
+tools/target/target.sh check                 # TARGET_LOCAL=1 runs it right here
 ```
+
+`tools/target` drives any target over ssh: `TARGET_HOST` (default `frame`,
+i.e. `ssh steamos@frame`), `TARGET_USER`, `TARGET_TIMEOUT`, `TARGET_LOCAL=1`
+for the container, legacy `ODIN_*` aliases. The first connection to the Frame
+takes ~15 s (wifi); the default `ControlMaster` keeps later calls instant.
 
 Container-local installs: prefer editing `.devcontainer/Dockerfile` and
 rebuilding. A throw-away `sudo apt-get install` inside the running container is
@@ -37,7 +42,7 @@ baked into the Dockerfile (and mirrored in `doc/plans/build-and-test.md`).
 `ubuntu-dev2` — and every other distrobox (`fedora-dev`, `nix-devshell`) — is
 **retired** for this project. Do not run `distrobox enter ubuntu-dev2 -- ...`,
 do not add distrobox steps to scripts or docs, and do not reintroduce
-`ODIN_BOX`-style helpers. Older notes that mention it are historical; the
+no device-specific (`ODIN_BOX`-era) helpers. Older notes that mention it are historical; the
 commands themselves work unchanged inside the devcontainer (just drop the
 prefix).
 

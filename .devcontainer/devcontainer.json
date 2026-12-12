@@ -32,6 +32,8 @@
 		// Share /dev/shm: X11 MIT-SHM (used by GLFW) needs it.
 		"--ipc=host",
 		"--security-opt=seccomp=unconfined",
+		// let container use host sock auth ssh
+		"--security-opt=label=disable",
 		// Podman (rootless) only: map container uid/gid 1000 to the host user
 		// so workspace files keep sane ownership. Remove this line if you use
 		// real Docker instead of podman.
@@ -61,6 +63,9 @@
 		//   NECESSE_DIR=/mnt/host-steam/steamapps/common/Necesse \
 		//     ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
 		// Adjust the path for a non-flatpak Steam install.
+		"source=${localEnv:SSH_AUTH_SOCK},target=/ssh-agent,type=bind",
+    	"source=${localEnv:HOME}/.ssh/known_hosts,target=/home/vscode/.ssh/known_hosts,type=bind,readonly",
+		"source=${localEnv:HOME}/.ssh/config,target=/home/vscode/.ssh/config,type=bind,readonly"
 	],
 	"containerEnv": {
 		// GUI/audio passthrough (only usable with the mounts above).

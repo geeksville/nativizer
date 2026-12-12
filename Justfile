@@ -9,7 +9,9 @@
 #   just test             everything that needs no device and no Steam client
 #   just run-n-intel      the real depot through nativizer, observation mode
 #   just run-n-swapped    the real depot through nativizer, forced host-JVM swap
-#   just run-n-arm        cross-build the ARM64 launcher and run it (qemu/device)
+#   just target-check     probe any remote target (default: ssh steamos@frame)
+#   just target-launcher  cross-build the ARM64 launcher and run it on the target
+#   just target-game      run the real depot through nativizer on the target
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -48,7 +50,7 @@ test: build-sim build-launcher
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
-    shellcheck --severity=warning tools/odin/odin.sh tools/odin/remote/*.sh bin/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
     swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \
@@ -159,12 +161,39 @@ run-n-intel timeout="30" *args: build-launcher
 run-n-swapped timeout="30" java="" *args: build-launcher
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; if (($#)); then set -- -- "$@"; fi; if [[ -n "{{java}}" ]]; then export NATIVIZER_JAVA="{{java}}"; fi; NATIVIZER_FORCE_SWAP=1 bin/run-necesse.sh --timeout "{{timeout}}" --nativizer {{launcher}} "$@"
 
-# Cross-build the ARM64 launcher and run it on the target. With ODIN_LOCAL=1 it
-# runs under qemu-aarch64-static in this container instead of over ssh.
+# --- Remote target recipes -------------------------------------------------
+# `tools/target/target.sh` drives any target: TARGET_HOST (default `frame`),
+# TARGET_USER, TARGET_TIMEOUT, TARGET_LOCAL=1 for this container under qemu.
+# `ODIN_*` variables still work as legacy aliases.
+
+[doc('Probe the remote target (facts: OS, Steam, depot, sensors)')]
+target-check appid="1169040":
+    tools/target/target.sh check {{appid}}
+
+[doc('Provision the pinned ARM64 Temurin JRE on the target')]
+target-java:
+    tools/target/target.sh provision-java
+
+[doc('Build + deploy + run necesse-sim on the target (just target-sim -- --headless --no-steam --no-audio)')]
+target-sim *args: build-sim
+    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; tools/target/target.sh deploy-run -- "$@"
+
+[doc('Run the ARM64 launcher on the target (default: version)')]
+target-launcher *args: build-launcher-arm
+    tools/target/target.sh launcher-run -- {{args}}
+
+[doc('Run the real depot through nativizer on the target (just target-game 1169040 120)')]
+target-game appid="1169040" timeout="120" *args: build-launcher-arm
+    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
+    TARGET_TIMEOUT={{timeout}} tools/target/target.sh game-run --appid {{appid}} -- "$@"
+
+# Cross-build the ARM64 launcher and run it on the target. With TARGET_LOCAL=1
+# (or the legacy ODIN_LOCAL=1) it runs under qemu-aarch64-static in this
+# container instead of over ssh.
 #
-#   ODIN_LOCAL=1 just run-n-arm       # qemu smoke test here
-#   just run-n-arm                    # ssh odin: `nativizer version`
+#   TARGET_LOCAL=1 just run-n-arm     # qemu smoke test here
+#   just run-n-arm                    # ssh frame: `nativizer version`
 #   just run-n-arm env                # on the device
-[doc('Run the ARM64 launcher: qemu locally (ODIN_LOCAL=1) or ssh odin')]
+[doc('Run the ARM64 launcher: qemu locally (TARGET_LOCAL=1) or on TARGET_HOST')]
 run-n-arm *args: build-launcher-arm
-    tools/odin/odin.sh launcher-run -- {{args}}
+    tools/target/target.sh launcher-run -- {{args}}

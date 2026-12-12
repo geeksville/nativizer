@@ -16,6 +16,11 @@ set -uo pipefail
 
 BIN="${1:?usage: run-launcher.sh <binary> <timeout> [args...]}"
 shift
+# target.sh passes paths like ~/nativizer/... literally over ssh.
+# shellcheck disable=SC2088
+case "$BIN" in
+    "~/"*) BIN="$HOME/${BIN#\~/}" ;;
+esac
 TIMEOUT="${1:?usage: run-launcher.sh <binary> <timeout> [args...]}"
 shift || true
 LAUNCHER_ARGS=("$@")

@@ -10,8 +10,8 @@
 # usage: run-sim.sh <dist-dir> <timeout-seconds> [sim args...]
 #
 # Environment:
-#   SIM_JAVA            java binary (default: `java`)
-#   SIM_RUNTIME         system|depot     (depot = <SIM_DEPOT>/jre/bin/java)
+#   SIM_JAVA            java binary (default: the provisioned runtime, then `java`)
+#   SIM_RUNTIME         runtimes|system|depot (depot = <SIM_DEPOT>/jre/bin/java)
 #   SIM_DEPOT           Necesse install dir (auto-detected if unset)
 #   SIM_MODE            standalone|depot (depot adds <SIM_DEPOT>/lib/*.jar to -cp)
 #   SIM_EXTRA_CP        extra classpath entries
@@ -20,6 +20,11 @@
 #   SIM_KEEP_LD_PRELOAD 1 = do not unset LD_PRELOAD
 #   SIM_STATE_DIR       sim state dir (default: ~/.local/state/nativizer/necesse-sim)
 #   SIM_JAVA_OPTS       extra JVM options (word-split)
+#   SIM_STEAM=1         export SteamAppId/SteamGameId/SteamClientLaunch
+#   SIM_DISPLAY         DISPLAY to export (e.g. :1 on the Steam Frame)
+#   SIM_XDG_RUNTIME_DIR XDG_RUNTIME_DIR to export (gamescope, audio, Steam)
+#   SIM_NATIVIZER       run the sim through this nativizer binary
+#   SIM_NATIVIZER_ARGS  its flags (word-split), e.g. "--measure --observe"
 set -uo pipefail
 
 DIST="${1:?usage: run-sim.sh <dist-dir> <timeout> [sim args...]}"
@@ -28,6 +33,11 @@ TIMEOUT="${1:?usage: run-sim.sh <dist-dir> <timeout> [sim args...]}"
 shift || true
 SIM_ARGS=("$@")
 
+# target.sh passes paths like ~/nativizer/... literally over ssh.
+# shellcheck disable=SC2088
+case "$DIST" in
+    "~/"*) DIST="$HOME/${DIST#\~/}" ;;
+esac
 DIST="$(cd "$DIST" 2>/dev/null && pwd)" || {
     echo "run-sim: dist dir not found -- deploy first" >&2
     exit 2
@@ -69,10 +79,42 @@ find_depot() {
 }
 
 DEPOT="$(find_depot || true)"
-JAVA="${SIM_JAVA:-java}"
-if [[ "${SIM_RUNTIME:-system}" == "depot" ]]; then
-    [[ -n "$DEPOT" ]] || { echo "run-sim: SIM_RUNTIME=depot but no Necesse install found" >&2; exit 2; }
-    JAVA="$DEPOT/jre/bin/java"
+provisioned_java() {
+    local candidate
+    for candidate in "$HOME"/.local/share/nativizer/runtimes/*/bin/java; do
+        [[ -x "$candidate" ]] && printf '%s\n' "$candidate"
+    done | sort | tail -n1
+}
+JAVA="${SIM_JAVA:-}"
+if [[ -z "$JAVA" ]]; then
+    case "${SIM_RUNTIME:-runtimes}" in
+        depot)
+            [[ -n "$DEPOT" ]] || { echo "run-sim: SIM_RUNTIME=depot but no Necesse install found" >&2; exit 2; }
+            JAVA="$DEPOT/jre/bin/java"
+            ;;
+        system | runtimes)
+            JAVA="$(provisioned_java)"
+            if [[ -z "$JAVA" ]]; then
+                if [[ "${SIM_RUNTIME:-runtimes}" == "system" ]]; then
+                    JAVA="java"
+                else
+                    JAVA="$(command -v java || echo java)"
+                fi
+            fi
+            ;;
+        *)
+            echo "run-sim: SIM_RUNTIME must be runtimes|system|depot" >&2
+            exit 2
+            ;;
+    esac
+fi
+[[ -n "${SIM_DISPLAY:-}" ]] && export DISPLAY="$SIM_DISPLAY"
+[[ -n "${SIM_XDG_RUNTIME_DIR:-}" ]] && export XDG_RUNTIME_DIR="$SIM_XDG_RUNTIME_DIR"
+if [[ "${SIM_STEAM:-0}" == "1" ]]; then
+    export SteamAppId="${SteamAppId:-1169040}"
+    export SteamGameId="${SteamGameId:-1169040}"
+    export SteamClientLaunch=1
+    export SteamOverlayGameId="${SteamOverlayGameId:-$SteamAppId}"
 fi
 if ! command -v "$JAVA" >/dev/null 2>&1 && [[ ! -x "$JAVA" ]]; then
     echo "run-sim: java not found: $JAVA" >&2
@@ -121,9 +163,22 @@ echo "run dir:     $RUN_DIR"
 echo "timeout:     ${TIMEOUT}s"
 echo "args:        ${SIM_ARGS[*]}"
 
+# Optional: supervise the sim with nativizer (measurement, fallback tests).
+RUNNER=()
+if [[ -n "${SIM_NATIVIZER:-}" ]]; then
+    NAV_BIN="$SIM_NATIVIZER"
+    # shellcheck disable=SC2088
+    case "$NAV_BIN" in
+        "~/"*) NAV_BIN="$HOME/${NAV_BIN#\~/}" ;;
+    esac
+    read -r -a nav_args <<< "${SIM_NATIVIZER_ARGS:-}"
+    RUNNER=("$NAV_BIN" "${nav_args[@]}")
+    echo "nativizer:   ${RUNNER[*]}"
+fi
+
 # shellcheck disable=SC2086
 timeout --signal=TERM --kill-after=5 "$TIMEOUT" \
-    "$JAVA" ${SIM_JAVA_OPTS:-} -cp "$CP" nativizer.sim.NecesseSim "${SIM_ARGS[@]}" \
+    "${RUNNER[@]}" "$JAVA" ${SIM_JAVA_OPTS:-} -cp "$CP" nativizer.sim.NecesseSim "${SIM_ARGS[@]}" \
     2>&1 | tee "$RUN_DIR/console.log"
 RC=${PIPESTATUS[0]}
 echo "$RC" > "$RUN_DIR/exit-code"

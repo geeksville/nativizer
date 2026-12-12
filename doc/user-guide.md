@@ -183,22 +183,26 @@ keeps the per-second series:
 == end of measurement
 ```
 
-What it captures (cheaply — `/proc`, `/sys` and an optional MangoHud CSV, no
-root): game CPU cores and CPU-ms/frame, RSS/PSS and the game's approximate share
-of physical RAM, system CPU/PSI, CPU/GPU temperatures, CPU/GPU power and clocks,
-battery watts and drain, framerate. Missing sensors become `note:` lines, never
-launch failures.
+What it captures (cheaply — `/proc`, `/sys`, the gamescope stats pipe and an
+optional MangoHud CSV, no root): game CPU cores and CPU-ms/frame, RSS/PSS and
+the game's approximate share of physical RAM, system CPU/PSI, CPU/GPU
+temperatures, CPU/GPU power and clocks, battery watts and drain, framerate.
+Missing sensors become `note:` lines, never launch failures.
 
 ### FPS
 
+* **gamescope** (SteamOS handhelds): if `$XDG_RUNTIME_DIR/gamescope-stats/stats.pipe`
+  exists, nativizer reads its `fps=`/`focus=` lines. `fps` is only trusted
+  while `focus` matches `SteamAppId`/`SteamGameId`; the report records the
+  focus coverage. `--fps=gamescope` forces it, `auto` prefers it.
 * If a **host-architecture MangoHud** is installed, nativizer preloads it for
-  the game (`no_display`, logging only) and reads its 1 Hz CSV. On the
-  devcontainer the image ships `mangohud`; on a handheld, Armada's package.
+  the game (`no_display`, logging only) and reads its 1 Hz CSV. On Debian
+  layouts it lives in `.../mangohud/`, on SteamOS/Arch flat in `/usr/lib`.
   Use `NATIVIZER_MANGOHUD_LIB=<path>` if it lives somewhere unusual.
 * If the game can print its own frame rate (`SIM_FPS 59.8`), pass
   `--fps-marker=SIM_FPS`.
-* Otherwise `fps` is `null` with a note. `--fps=off` disables the MangoHud
-  preload (useful for a clean A/B baseline); `--fps=mangohud` requires it.
+* Otherwise `fps` is `null` with a note. `--fps=off` disables every source
+  (useful for a clean A/B baseline); `--fps=mangohud` requires MangoHud.
 
 ### Flags and files
 
@@ -210,6 +214,7 @@ launch failures.
 | `--report DIR` | report directory (default `~/.local/state/nativizer/measure`) |
 | `--observe` | force observation mode on aarch64 (the FEX baseline) |
 | `--interval SECS` | sample period (default 1) |
+| `--fps auto\|gamescope\|mangohud\|marker\|off` | frame-rate source (default `auto`: gamescope → MangoHud → marker) |
 | `--verbose` | one measurement line per sample on stderr |
 
 Files (under the report dir): `last.csv` (per-second series, overwritten each
@@ -242,7 +247,9 @@ These are for testing and debugging. Leave them unset in normal use.
 | `NATIVIZER_FORCE_SWAP=1` | On x86_64 (and as an override on ARM64): attempt a swap even when one would normally not happen. |
 | `NATIVIZER_JAVA=<path>` | Use exactly this `bin/java` as the runtime. The architecture must match the host. |
 | `NATIVIZER_NO_FALLBACK=1` | Do not re-exec the original command when the swap fails; exit instead so the failure is visible. |
-| `NATIVIZER_STEAMWORKS_LIB=<dir>` | Copy the `.so` files from this directory into LWJGL's shared extraction directory before launch (Steamworks JNI shadowing experiment). Best effort: a jar-aware loader may re-extract its own copy. |
+| `NATIVIZER_STEAMWORKS_LIB=<dir>` | Copy the `.so` files from this directory into LWJGL's shared extraction directory before launch (Steamworks JNI shadowing experiment). Best effort: a jar-aware loader may re-extract its own copy. On ARM64 the same directory is also staged into the LibGDX/LWJGL override dirs. |
+| `NATIVIZER_LIBGDX_LIBS=<dir>` | ARM64 LibGDX payload for the staged override (default: the repo's `native-overrides/libgdx/<version>/linux-arm64`). |
+| `NATIVIZER_LWJGL_LIBS=<dir>` | ARM64 LWJGL payload (`liblwjgl.so`, `libglfw.so`, `libopenal.so`, …) staged on `org.lwjgl.librarypath` when the depot jars carry only x64 natives. `bin/fetch-lwjgl-arm64.sh` fetches a payload from Maven. |
 | `NATIVIZER_EXTRACT_DIR=<dir>` | Override the LWJGL extraction directory instead of `/tmp/lwjgl_<user>/<version>/<arch>`. |
 | `NATIVIZER_LWJGL_VERSION=<v>` | Version component of the extraction directory (default `3.4.1+2`). |
 
@@ -256,9 +263,18 @@ On an ARM64 host nativizer looks for a runtime in this order:
 3. the system `java` (or `JAVA_HOME`) as a fallback.
 
 For the verified ARM64 target the directory should hold a Temurin
-`17.0.21.1+2` aarch64 JRE. If the runtime is missing or reports the wrong
-architecture, nativizer falls back to Steam's original command rather than
-risking the game.
+`17.0.21.1+2` aarch64 JRE; on a handheld with no system JVM,
+`tools/target/target.sh provision-java` installs that pinned build
+(SHA-256 checked) into this exact directory. If the runtime is missing or
+reports the wrong architecture, nativizer falls back to Steam's original
+command rather than risking the game.
+
+A game whose depot only carries x86 LWJGL natives additionally needs the ARM64
+payload staged: `bin/fetch-lwjgl-arm64.sh` downloads it and
+`bin/install-native-overrides.sh` publishes it into
+`~/.local/share/nativizer/native-overrides/` (or point
+`NATIVIZER_LWJGL_LIBS` at it). Without a payload the swap falls back with
+`lwjgl-natives-missing` instead of starting a game that cannot render.
 
 
 ## Testing the wrapper without Steam

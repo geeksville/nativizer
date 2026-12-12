@@ -23,7 +23,7 @@ Java + LWJGL + Steamworks app that mirrors Necesse's runtime stack, builds with
 a pinned Gradle wrapper, and was validated on Intel against the actual game
 libraries (including a real `SteamAPI.init()`). The devcontainer carries the
 toolchain and `bin/install-steam.sh` installs Steam on demand (the client needs
-an interactive login, so it is not baked into the image). `tools/odin` deploys
+an interactive login, so it is not baked into the image). `tools/target` deploys
 and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
 is the launcher: fingerprinter, runtime swap, watchdog/fallback and measurement.
 The launcher is **profile/inspection driven**, not Necesse-specific: it reads the
@@ -33,6 +33,17 @@ those facts. Verified profiles today are Necesse, the **Songs of Syx demo** and
 inspect-only on ARM until a profile pins them. `bin/run-necesse.sh` /
 `bin/run-steam-game.sh` run real depots inside the container, so the Intel
 baseline is reproducible.
+
+The first ARM64 device is now wired in: a **Steam Frame** (SteamOS, Snapdragon
+SM8650, Adreno 750). `just target-check` / `target-java` / `target-sim` /
+`target-launcher` / `target-game` drive it over SSH. On the Frame the launcher
+runs natively, fingerprints the installed depot (`decision=swap`), the reproducer
+passes headless and on-screen (zink/Turnip, OpenAL), and the measurement report
+has real ARM data: gamescope's own FPS, the hottest of 19 CPU thermal sensors,
+GPU clock from devfreq, and SoC power summed from the PMIC rails. The real depot
+now gets as far as `SteamPlatform.initialize` and stops at the x86 Steamworks
+natives — building the ARM64 `libsteamworks4j.so` is the next task
+(`doc/plans/steamframe.md`).
 
 ## Targets
 
@@ -56,7 +67,7 @@ bin/                       helper scripts: install-steam.sh, run-necesse.sh,
                            run-steam-game.sh (generic app-id harness)
 probes/inspect-necesse.sh  read-only recon script (APPID= selects any game)
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
-tools/odin/                deploy/run/collect harness for the ARM64 target
+tools/target/                deploy/run/collect harness for the ARM64 target
 swapper/                   the launcher itself (Rust; profiles, swap, watchdog, measurement)
 swapper/native-overrides/  ARM64 LibGDX payloads staged for Space Haven
 steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
@@ -146,16 +157,16 @@ Without the wrapper:
 ```bash
 ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
 (cd swapper && cargo test)
-tools/odin/odin.sh check
+tools/target/target.sh check
 ```
 
 Without a devcontainer, nothing works by design — the Bazzite host never gets
-packages, and the old `ubuntu-dev2` distrobox is retired. `ODIN_LOCAL=1` runs
+packages, and the old `ubuntu-dev2` distrobox is retired. `TARGET_LOCAL=1` runs
 the target harness in this same container, so the deploy/run/collect loop can
 be exercised without the Odin 3:
 
 ```bash
-ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- --headless --no-steam
+TARGET_LOCAL=1 tools/target/target.sh deploy-run -- --headless --no-steam
 ```
 
 Steam is not baked into the image (it needs an interactive login and ~700 MB of

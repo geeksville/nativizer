@@ -253,14 +253,39 @@ There is no portable, read-only "frames per second" file in `/proc` or
 * **`mangoapp` cannot be used as a source.** It receives gamescope's frame
   timings over a SysV message queue (`ftok("mangoapp", 65)` + `msgrcv`) that
   gamescope fills. It is a single-consumer queue: a second reader would steal
-  messages from the HUD. Gamescope exposes no passive IPv4/socket/file copy.
+  messages from the HUD. (Newer gamescope does expose a passive text pipe — see
+  §4.0.)
 * **DRM vblank counts are the panel refresh rate, not the game's.** They do not
   show dropped/duplicated frames.
 * **In-process hooks (MangoHud or an engine-specific counter) are the only
   honest cheap source.** MangoHud already implements the hook for GL/Vulkan on
   x86_64 and ARM64 and can write a 1 Hz CSV without displaying anything.
 
-### 4.1 Primary: MangoHud CSV logger (opt-in injection)
+### 4.0 Preferred on SteamOS: the gamescope stats pipe
+
+SteamOS's gamescope (`--backend openvr/wayland --mangoapp`) publishes its own
+stats on a FIFO: `$XDG_RUNTIME_DIR/gamescope-stats` is a symlink to
+`gamescope.<random>/`, and `stats.pipe` delivers lines like
+
+```text
+fps=179.964005
+focus=1169040
+```
+
+about once per second. `nativizer --fps=gamescope` (and `auto` on SteamOS) opens
+it `O_NONBLOCK`, keeps a partial-line buffer, and:
+
+* treats `fps` as stale after ~3 s without a line;
+* only uses `fps` while `focus` equals `SteamAppId`/`SteamGameId` (when either
+  is set). For non-Steam windows `focus=0` and the value is the compositor's
+  present rate, not the app's — the report then carries a warning instead of a
+  misleading number;
+* records `focus_appid`/`focus_pct` in the report and prints a `focus` line.
+
+Multiple readers are fine (it is a broadcast, not the single-consumer
+mangoapp queue), and nothing is injected into the game.
+
+### 4.1 Secondary: MangoHud CSV logger (opt-in injection)
 
 MangoHud's overlay library computes frametimes in the game process and its
 `Logger` writes one CSV row per `log_interval` with, depending on version:
@@ -514,7 +539,7 @@ nativizer report --json     # print last-report.json verbatim
 
 Exit 0 if a report exists, 1 otherwise. It reads the default state dir; use the
 same `--report DIR` to point it elsewhere. Useful on a handheld over SSH and in
-`tools/odin` collection (see §10).
+`tools/target` collection (see §10).
 
 ## 8. Mode integration
 
@@ -651,8 +676,8 @@ both already the pattern used for `prctl` in `launch.rs`. No new crate.
 * `probes/necesse-sim`: print `SIM_FPS <measured>` once per second in the
   render loop (not headless) so the marker path and `just measure-sim` are
   real. No CLI change required.
-* `tools/odin`: `launcher-run` copies `<state>/measure/last.csv` and
-  `last-report.json|txt` into `artifacts/odin/<ts>-launcher-run/` when present;
+* `tools/target`: `launcher-run` copies `<state>/measure/last.csv` and
+  `last-report.json|txt` into `artifacts/target/<ts>-launcher-run/` when present;
   add `MEASURE=1` to the remote run environment (default off until a game runs
   on the device).
 * Docs: `doc/user-guide.md` "Measurements" section (what is measured, files,

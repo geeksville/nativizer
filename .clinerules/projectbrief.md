@@ -5,7 +5,7 @@
 - **Repo / working dir:** `/var/home/kevinh/development/games/nativizer` (git branch `main`)
 - **Deliverable name:** `nativizer` (canonical). The older working name `armada-native-swap` is retired, including in XDG paths (`~/.config/nativizer/`, `~/.local/share/nativizer/`, `~/.local/state/nativizer/`).
 - **Scope source of truth:** `doc/plans/idea.md` — "Revised Project Proposal: `nativizer`", committed as `ede9bcd initial plan` by Kevin Hester (2026-12-12).
-- **State:** Phases 0–1, 1.5 and 1.6 in place: recon tooling, the pinned Target Spec, `probes/necesse-sim`, `tools/odin`, the Rust `swapper/` launcher (fingerprinter + `%command%` runtime swap/watchdog/fallback + measurement/reporting), `doc/user-guide.md`, `doc/plans/measure.md`, and a validated `.devcontainer/`. CI not yet set up.
+- **State:** Phases 0–1 (incl. 1.5–1.8) in place: recon tooling, the pinned Target Spec, `probes/necesse-sim`, the generic `tools/target` harness, the Rust `swapper/` launcher (fingerprinter + `%command%` runtime swap/watchdog/fallback + measurement/reporting + profile/LWJGL/LibGDX staging), `doc/user-guide.md`, `doc/plans/measure.md`, `doc/plans/steamframe.md`, and a validated `.devcontainer/`. First real ARM64 device (Steam Frame) validated end-to-end up to the ARM64 Steamworks JNI. CI not yet set up.
 
 ## One-liner
 
@@ -13,6 +13,10 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 
 ## Target Platform
 
+- **Steam Frame** (current real device): SteamOS/holo on **Snapdragon SM8650**
+  (8 CPUs, 15.3 GB RAM, Adreno 750 via zink/Turnip, Mesa 27.0.0-devel),
+  gamescope in Game Mode, ARM64 Steam with `sdkarm64`, **no system JVM**.
+  Reached over `ssh steamos@frame` (see `doc/plans/steamframe.md`).
 - **Armada OS** (SteamOS-like, Gamescope-based Game Mode) on ARM64 handhelds:
   - AYN Odin 3 — Snapdragon 8 Elite / Adreno 830
   - Retroid Pocket 6 — Snapdragon 8 Gen 2 / Adreno 740
@@ -48,7 +52,8 @@ nativizer/                        # repo root
 ├── Justfile                      # just test / run-n-intel / run-n-swapped / run-n-arm
 ├── .devcontainer/                # dev image: JDK 17, Rust, aarch64 cross toolchain, qemu, just
 ├── bin/                          # helper scripts (install-steam.sh, run-necesse.sh,
-│                                 #  run-steam-game.sh: generic app-id harness)
+│                                 #  run-steam-game.sh: generic app-id harness,
+│                                 #  fetch-lwjgl-arm64.sh, install-native-overrides.sh)
 ├── probes/
 │   ├── inspect-necesse.sh        # Phase 0 recon script vs. real Steam install
 │   ├── SteamInitProbe.java       # minimal SteamAPI.init() probe against the game's jars
@@ -57,9 +62,9 @@ nativizer/                        # repo root
 │       ├── build.gradle          # pinned LWJGL 3.4.1 / FAIR jar auto-detection
 │       ├── src/main/java/nativizer/sim/  # NecesseSim + subsystems
 │       └── libs/                 # local FAIR jar drop dir (git-ignored)
-├── tools/odin/                   # deploy/run/collect harness for the ARM64 target
-│   ├── odin.sh
-│   └── remote/{facts.sh,run-sim.sh}
+├── tools/target/                   # generic deploy/run/collect harness (any ssh target)
+│   ├── target.sh
+│   └── remote/{facts.sh,run-sim.sh,run-launcher.sh,run-game.sh,provision-java.sh}
 ├── swapper/                      # Rust launcher: fingerprinter + runtime swap/watchdog + measurement
 │   ├── Cargo.toml
 │   ├── .cargo/config.toml        # aarch64 linker
@@ -73,7 +78,7 @@ nativizer/                        # repo root
 ## Success Criteria
 
 - `necesse-sim` passes all four subsystems natively on ARM64 (OpenGL rendering + direct scanout, GLFW gamepad + OpenAL audio, official ARM64 Steamworks init + SteamID/stats/UGC) and is measurably faster than the same probe under FEX-Emu.
-- `tools/odin/odin.sh deploy-run` proves those runs on the device from the Intel workstation, with logs/results collected automatically under `artifacts/odin/`.
+- `tools/target/target.sh deploy-run` proves those runs on the device from the Intel workstation, with logs/results collected automatically under `artifacts/target/`.
 - Real, unmodified `Necesse.jar` launches natively, loads worlds, accepts controller input, plays audio, and shares save data with the FEX fallback path.
 - Deliberate failures (`--crash-early`, `--bad-jni`, `--steam-init-fail`) result in an automatic, logged fallback to FEX-Emu within the watchdog window (~10 s).
 - Steam file tree byte-identical after native launches (verifiable via Steam "verify integrity").

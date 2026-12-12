@@ -10,6 +10,10 @@ doc/owned/
 # Local harness artifacts (logs, collected device output)
 artifacts/
 
+# Fetched ARM64 native payloads (bin/fetch-lwjgl-arm64.sh); the LibGDX payload
+# under native-overrides/libgdx/ is committed, these are not.
+swapper/native-overrides/lwjgl/
+
 # Locally supplied vendor/game jars (never commit these)
 probes/necesse-sim/libs/*.jar
 

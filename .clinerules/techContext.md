@@ -15,22 +15,24 @@
 | JNI shim build | C/C++ toolchain targeting `aarch64` linux | `libsteamworks4j.so` compiled against the pinned `steamworks4j` headers/version and linked to Valve's SDK 1.64 ARM64 `libsteam_api.so`. |
 | Probe build | Java + **Gradle wrapper 9.7.1**, packaged under `probes/necesse-sim/` | Uses the game's `steamworks4j-1.10.2-FAIR.jar` (auto-detected) and LWJGL 3.4.1 for both arches. |
 | Generic game harness | `bin/run-steam-game.sh` + Just recipes | App-id driven install/status/run/measure; discovers Packr launchers, `jre/bin/java`, or `--command`; sets Steam env and wraps with nativizer. |
-| Target harness | Bash: `tools/odin/odin.sh` + streamed remote scripts | Deploys/runs/collects over ssh; `ODIN_LOCAL=1` runs the same flow in the devcontainer. |
+| Target harness | Bash: `tools/target/target.sh` + streamed remote scripts (`facts.sh`, `run-sim.sh`, `run-launcher.sh`, `run-game.sh`, `provision-java.sh`) | Deploys/runs/collects over ssh (`TARGET_HOST`, default `frame`; ControlMaster by default); `TARGET_LOCAL=1` runs the same flow in the devcontainer. `provision-java` installs the pinned ARM64 Temurin JRE; `game-run` runs a real depot through `nativizer %command%` semantics. |
+| ARM64 JVM on the target | `target.sh provision-java` → Temurin 17.0.21.1+2 aarch64 | Pinned release + SHA-256 in `provision-java.sh`; lands in `~/.local/share/nativizer/runtimes/`; the Steam Frame has no system JVM. |
+| ARM native payloads | `native-overrides/libgdx/<v>/linux-arm64` (committed) and `native-overrides/lwjgl/<v>/linux-arm64` (`bin/fetch-lwjgl-arm64.sh`, git-ignored) | Staged into `~/.local/share/nativizer/native-overrides/.../<arch>` and injected via `-Djava.library.path`/`-Dorg.lwjgl.librarypath`; `NATIVIZER_LIBGDX_LIBS`/`NATIVIZER_LWJGL_LIBS` override. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
 ## Development Environment (observed 2026-12-12)
 
-- **The devcontainer is the dev environment.** `.devcontainer/` (image built from `mcr.microsoft.com/devcontainers/base:noble`) is where every build, test and `tools/odin` run happens. A shell inside it reports `REMOTE_CONTAINERS=true` and the repo is mounted at `/workspaces/nativizer`.
+- **The devcontainer is the dev environment.** `.devcontainer/` (image built from `mcr.microsoft.com/devcontainers/base:noble`) is where every build, test and `tools/target` run happens. A shell inside it reports `REMOTE_CONTAINERS=true` and the repo is mounted at `/workspaces/nativizer`.
 - **Container toolchain:** Temurin **17** (`javac`/`javap`), Gradle **9.7.1** through the committed wrapper, Rust **1.96.0** with `clippy`/`rustfmt`/`rust-analyzer` and the `aarch64-unknown-linux-gnu` target, **`just` 1.59.0** for the repo `Justfile`, `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static` plus the `/usr/aarch64-linux-gnu` sysroot, `gdb-multiarch`, `rsync`/`openssh-client`/`jq`/`shellcheck`, **`mangohud`** (0.6.9.1, amd64, for real FPS validation of the measurement phase), and X11/GL/ALSA/Pulse/Wayland client libs so `necesse-sim` can open a window and play a tone.
 - **Host:** Bazzite 45 (rpm-ostree, x86_64), kernel `7.3.6-ogc4.1.fc45.x86_64`. It only runs the container runtime (podman) and VS Code; **no packages are ever installed on it**. It is neither the ARM64 target nor Armada OS, so on-device validation remains mandatory for graphics/Steamworks/input.
-- **Distrobox is retired.** `ubuntu-dev2` (and `fedora-dev`, `nix-devshell`) is no longer used; tools run directly inside the devcontainer. Notes and docs that still mention distrobox are historical, and `tools/odin/odin.sh` no longer has an `ODIN_BOX`.
+- **Distrobox is retired.** `ubuntu-dev2` (and `fedora-dev`, `nix-devshell`) is no longer used; tools run directly inside the devcontainer. Notes and docs that still mention distrobox are historical, and `tools/target/target.sh` no longer has an `ODIN_BOX`.
 - **Not in the image:** Steam client / game depots / `libsteam_api.so`, FEX-Emu, Gamescope, Adreno drivers. **Steam is installed on demand** with `bin/install-steam.sh` (i386 arch + `steam-installer`, interactive login, ~700 MB in the container home); `bin/` is on `PATH` (`on-shell-start.sh`, `remoteEnv`). `bin/run-necesse.sh` then installs appid 1169040 through the running client and launches the unmodified depot (~540 MB, container-local library) as the Intel ground truth. Do not add Steam to `.devcontainer/Dockerfile`. The `steamworks4j-1.10.2-FAIR.jar` is copyrighted and git-ignored; copy it into `probes/necesse-sim/libs/` or bind-mount a Steam library and build with `-PnecesseDir=`.
 - **`/tmp` is a tmpfs** in the container: LWJGL's `/tmp/lwjgl_<user>/...` extraction is re-created on every launch (fine) and disappears on rebuild/restart.
 - **Other:** git repo on `main`, terse lowercase commit subjects.
 
 ### Implications
 
-- Everything runs in the container: `./probes/necesse-sim/gradlew -p probes/necesse-sim installDist`, `(cd swapper && cargo test)`, `tools/odin/odin.sh check`, and `ODIN_LOCAL=1 tools/odin/odin.sh deploy-run -- ...` (local mode runs in this same container instead of a distrobox).
+- Everything runs in the container: `./probes/necesse-sim/gradlew -p probes/necesse-sim installDist`, `(cd swapper && cargo test)`, `tools/target/target.sh check`, and `TARGET_LOCAL=1 tools/target/target.sh deploy-run -- ...` (local mode runs in this same container instead of a distrobox).
 - ARM64 builds use the container's `aarch64-unknown-linux-gnu` target and `aarch64-linux-gnu-gcc` (pinned in `swapper/.cargo/config.toml`); `qemu-aarch64-static` runs ARM64 smoke tests. FEX-vs-native benchmarks, Gamescope scanout and Steamworks init still require the device.
 - JNI shim cross-compilation happens in the container against the pinned headers/SDK, not with ad-hoc host flags.
 
@@ -58,6 +60,6 @@
 ## Tool Usage Patterns
 
 - Git: single `main` branch, terse lowercase commit subjects (existing: `initial plan`).
-- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the Necesse run recipes; `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx/run-spacehaven/measure-spacehaven` are the generic app-id recipes. Recipes stay thin — logic lives in `bin/`, `tools/odin/` and `swapper/`.
-- No CI yet; Rust formatting/clippy are used manually in `swapper/` (44 unit tests).
+- Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the Necesse run recipes; `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx/run-spacehaven/measure-spacehaven` are the generic app-id recipes. Recipes stay thin — logic lives in `bin/`, `tools/target/` and `swapper/`.
+- No CI yet; Rust formatting/clippy are used manually in `swapper/` (48 unit tests).
 - Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`.
