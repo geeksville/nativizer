@@ -5,9 +5,9 @@
 | Layer | Choice (per proposal) | Notes |
 | --- | --- | --- |
 | Launcher binary | **Rust or Go**, single static ARM64 binary | Sub-15 ms startup goal. Rust preferred by host tooling availability (see below); final choice open. |
-| Runtime (game) | **OpenJDK 17 `aarch64`** | Must match the bundled JRE major version found in Phase 0. |
-| Windowing / input / audio / GL binding | **LWJGL 3.3.x `linux-arm64`** natives (`glfw`, `opengl`, `openal`, `stb`, …) | Exact patch + module list pinned from Phase 0. |
-| Steam API | **`steamworks4j` + ARM64 `libsteamworks4j.so`** | v0.1 linked against an open-source local stub; v0.2 bridges to Valve's x86_64 `libsteam_api.so` via an out-of-process proxy. |
+| Runtime (game) | **Temurin/OpenJDK 17.0.21.1+2 `aarch64` (glibc)** | Exact build pinned from Phase 0; the depot JRE is `Temurin-17.0.21.1+2`, `java.desktop` etc. included. |
+| Windowing / input / audio / GL binding | **LWJGL 3.4.1 `linux-arm64`** natives (`glfw`, `opengl`, `openal`, `stb`, core) | Pinned from Phase 0; depot GLFW is X11-only. |
+| Steam API | **`steamworks4j` 1.10.2-FAIR + ARM64 `libsteamworks4j.so`** | v0.1 stub **must** make `SteamAPI.init()` true (no offline mode); v0.2 bridges to Valve's x86_64 `libsteam_api.so` via an out-of-process proxy. |
 | Graphics driver | Mesa **Freedreno** Gallium OpenGL *or* **Zink over Turnip** | Chosen empirically via `necesse-probe` on Adreno 740/830. |
 | Compositor | **Gamescope** inside Armada Game Mode (`gamescope-session-plus@steam.service`) | No nested gamescope; preserve zero-copy `msm` DPU direct scanout; MangoHud `no_display`. |
 | Input | Steam Input / **InputPlumber** virtual controllers, read through GLFW | |
@@ -21,16 +21,16 @@
 - **Host:** Bazzite 45 (`ID=bazzite`, Kinoite/Fedora-based), `x86_64`, kernel `7.3.6-ogc4.1.fc45.x86_64`. **Not** the ARM64 target and **not** Armada OS — on-device testing is mandatory for graphics/Steamworks/input validation.
 - **Rust:** `rustc`/`cargo` **1.96.0**, rustup with **only `x86_64-unknown-linux-gnu`** installed; `cargo-clippy`, `rustfmt`, `rust-analyzer`, `cargo-miri` present.
 - **C/C++:** `gcc` 16.2.1 (host only). **No clang, no `aarch64-linux-gnu-gcc`, no zig, no `cargo-zigbuild`.**
-- **Java ecosystem:** **no `java`, `javac`, or `gradle`** — must be installed (or run in a container) before the probe can be built.
+- **Java ecosystem:** no host JDK/Gradle, but **OpenJDK 17.0.21.1 (`javac`/`javap`) is installed in `ubuntu-dev2`**. Gradle still absent — use a committed wrapper. Distrobox `/tmp` is private; compile into `$HOME`.
 - **Go:** not installed.
 - **Containers/emulation:** `podman` 6.2.1, `docker` 29.10.1, `distrobox` 1.8.2.5, `qemu-aarch64` 11.1.3 (user-mode; can run ARM64 test binaries, not GPU/Steam paths).
-- **`ubuntu-dev2` distrobox (Ubuntu 24.04, running):** the sanctioned place for **all deb/apt installs** and Linux dev toolchains — JDK 17, clang, `aarch64-linux-gnu-gcc`, etc. Invoke as `distrobox enter ubuntu-dev2 -- bash -lc '...'`; cwd and home are shared; passwordless sudo inside. Verified 2026-12-12: gcc 13.3.0, rustc/cargo 1.96, python 3.12.3; JDK 17 available via apt; no Java/Gradle/clang/cross-gcc/Go installed yet. Other distroboxes (`fedora-dev`, `nix-devshell`) are exited and unsanctioned. **Host rpm/deb installs are forbidden — see `environment-rules.md`.**
+- **`ubuntu-dev2` distrobox (Ubuntu 24.04, running):** the sanctioned place for **all deb/apt installs** and Linux dev toolchains — JDK 17, clang, `aarch64-linux-gnu-gcc`, etc. Invoke as `distrobox enter ubuntu-dev2 -- bash -lc '...'`; cwd and home are shared; passwordless sudo inside. Verified 2026-12-12: gcc 13.3.0, rustc/cargo 1.96, python 3.12.3, **OpenJDK 17.0.21.1 (javac/javap)**. Still missing: Gradle, clang, `aarch64-linux-gnu-gcc`, Go. Other distroboxes (`fedora-dev`, `nix-devshell`) are exited and unsanctioned. **Host rpm/deb installs are forbidden — see `environment-rules.md`.**
 - **Other:** Python 3.15.2, git repo on `main` with a single commit.
 
 ### Implications
 
 - ARM64 builds require either `rustup target add aarch64-unknown-linux-gnu` + an `aarch64-linux-gnu-gcc` linker (container/distrobox is the low-friction route; podman/docker/distrobox already available), or building on-device.
-- The probe's Gradle/JDK 17 setup is currently missing on the host; install JDK 17 **inside the `ubuntu-dev2` distrobox** (`environment-rules.md`) and pin Gradle with a committed wrapper — the distrobox apt Gradle is 4.4.1, too old.
+- JDK 17 is available inside `ubuntu-dev2`; the remaining probe build gap is Gradle — pin it with a committed wrapper (distrobox apt Gradle is 4.4.1, too old). Compile into a home-shared directory, not the container-private `/tmp`.
 - JNI shim cross-compilation should happen in a controlled aarch64 container, not via ad-hoc host flags.
 - `qemu-aarch64` can smoke-test CLI/fingerprinter logic, but FEX-vs-native benchmarks, Gamescope scanout, and Steamworks init can only be validated on Odin 3 / Retroid Pocket 6.
 
@@ -44,14 +44,14 @@
 - **Steamworks symbol/ABI matching:** ARM64 shim must expose the JNI symbols the pinned `steamworks4j` expects.
 - **Save-path duality:** Proton `compatdata/1169040/pfx/drive_c/users/steamuser/AppData/Roaming/Necesse/` vs. native `~/.config/Necesse/` must never fork into two divergent save trees.
 
-## Dependencies (to be pinned in Phase 0)
+## Dependencies (pinned in Phase 0 — see `doc/plans/target-spec-necesse.md`)
 
-1. Bundled JRE version → target OpenJDK 17 aarch64 build.
-2. Exact LWJGL 3.3.x patch version + native module set.
-3. Exact `steamworks4j` version + JNI symbol table.
-4. Valve `libsteam_api.so` version on the depot (for the v0.2 proxy).
-5. Mesa/Freedreno/Turnip versions shipped by Armada OS; Gamescope version.
-6. Steam client/Steam Input behavior on Armada (overlay hooks, virtual controller naming).
+1. **JRE:** Eclipse Temurin `17.0.21.1+2`, JRE image, glibc, HotSpot (depot `jre/release`). Target: same build for `aarch64`.
+2. **LWJGL:** `3.4.1` (runtime reports `3.4.1+2`), modules `lwjgl`, `glfw`, `opengl`, `openal`, `stb`; natives `linux/x64` in depot → need `linux/arm64`.
+3. **steamworks4j:** `1.10.2-FAIR` (custom build; API has `loadLibraries(SteamLibraryLoader)`, `initEx()`); **369** `Java_*` JNI symbols recorded in `doc/plans/recon/`.
+4. **Valve `libsteam_api.so`:** bundled in the FAIR jar, BuildID `5743903877f908af0e70396bf3e75f03852454e0`, interfaces through `SteamClient023`, `SteamUGC021`, `SteamUserStats013` (full list checked in).
+5. **Game/Steam identity:** AppID `1169040`, Linux depot `1169045`, build `27112537`, game version `1.4.0`.
+6. **Still to capture on-device:** Mesa/Freedreno/Turnip and Gamescope versions on Armada OS; Steam overlay hooks and virtual-controller naming under FEX.
 
 ## Tool Usage Patterns
 

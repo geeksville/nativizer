@@ -25,7 +25,7 @@ Replacing *only* the runtime removes FEX from the gameplay loop entirely, **with
 | Double JIT penalty on bytecode games | Native ARM64 OpenJDK runs the unmodified jar's bytecode directly |
 | Software TSO / memory-barrier overhead | Native runtime → no FEX translation, hardware memory model |
 | Emulated GL/AL calls | Native ARM64 LWJGL natives + Mesa (Freedreno or Zink/Turnip) |
-| Steamworks only ships x86 `libsteam_api.so` | v0.1 ARM64 `libsteamworks4j.so` stub (offline/LAN); v0.2 out-of-process x86 proxy bridged over a Unix socket |
+| Steamworks only ships x86 `libsteam_api.so` | v0.1 ARM64 `libsteamworks4j.so` + `libsteam_api.so` stub that boots Steamworks locally (the game has **no offline mode**, so init must succeed); v0.2 out-of-process x86 proxy bridged over a Unix socket |
 | Save data split between Proton and native Linux paths | Pre-launch save bridge reconciles `compatdata/1169040/pfx/...` with `~/.config/Necesse/` and backs up before switching |
 | Risky experiments against a slow, opaque real game | `necesse-probe` reproducer: 1–2 s edit-compile-run cycle, fault-injection flags for fallback testing |
 

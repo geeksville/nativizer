@@ -2,23 +2,25 @@
 
 ## Current Focus (as of 2026-12-12)
 
-**Repo bootstrap.** The repository contains only `doc/plans/idea.md` (the "Revised Project Proposal", commit `ede9bcd initial plan`). Memory bank initialized this session (`.clinerules/*.md`, still untracked in git). No source code, build system, tests, or CI exist yet.
+**Phase 0 recon is complete and captured.** `probes/inspect-necesse.sh` exists and was validated against the local Steam install; `doc/plans/target-spec-necesse.md` pins the real runtime contract (AppID 1169040, Linux depot 1169045, build 27112537, Temurin 17.0.21.1+2, LWJGL 3.4.1+2, `steamworks4j-1.10.2-FAIR`, 369 JNI symbols). Raw recon artifacts live in `doc/plans/recon/`.
 
-The proposal's own sequencing says the *next* real work is **Phase 0: Target Reconnaissance against a real Necesse install** — no code should be written for the swapper before that target spec is captured.
+The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those pins, starting with the ARM64 `libsteamworks4j.so` / `libsteam_api.so` stub because the game has **no offline start** (Steam init failure hangs on a dialog).
 
 ## Recent Changes
 
 - 2026-12-12: `ede9bcd initial plan` committed `doc/plans/idea.md` (178 lines) by Kevin Hester.
 - 2026-12-12: `04d80f1 add bank` committed the initial memory bank.
-- 2026-12-12: Added `.clinerules/environment-rules.md` — **host package installs are forbidden**; all deb/apt toolchain work (JDK, clang, aarch64 cross-gcc) goes through the `ubuntu-dev2` distrobox until a devcontainer exists. Cross-referenced from `techContext.md`, `activeContext.md`, `progress.md`. These edits are **uncommitted**.
+- 2026-12-12: Added `.clinerules/environment-rules.md` — **host package installs are forbidden**; all deb/apt toolchain work (JDK, clang, aarch64 cross-gcc) goes through the `ubuntu-dev2` distrobox until a devcontainer exists. Cross-referenced from `techContext.md`, `activeContext.md`, `progress.md`.
+- 2026-12-12: **Phase 0 complete.** Wrote/validated `probes/inspect-necesse.sh`; captured the live Steam launch command, env, dependency matrix, native loading and Steam-init failure behaviour; wrote `doc/plans/target-spec-necesse.md`; checked in raw hashes/symbols/ELF metadata under `doc/plans/recon/`. Changes uncommitted.
+- 2026-12-12: Installed OpenJDK 17 JDK (17.0.21.1) **inside `ubuntu-dev2`** for `javac`/`javap`; host untouched. Note: distrobox `/tmp` is private, compile into a home-shared dir.
 
 ## Next Steps (ordered)
 
-1. Commit the `.clinerules/` update (new `environment-rules.md` + references).
-2. Write `probes/inspect-necesse.sh` (Phase 0): detect depot type (Linux x86_64 vs Windows/Proton), locate main jar, read `META-INF/MANIFEST.MF`, capture launcher script + JVM flags (`-Xmx`, GC flags, main class, `--datadir`/`--nosteam` support), bundled JRE version, exact LWJGL patch/module list, exact `steamworks4j` version, JNI symbols (`nm -D`/`objdump -T`), and native loading pattern (jar extraction to `/tmp` vs. unpacked `lib/`).
-3. Record results as a **Target Spec** document (suggested: `doc/plans/target-spec-necesse.md`) — this pins every dependency for the probe.
-4. Scaffold `probes/necesse-probe/` (Gradle, `Probe.java`, `mock-depot/`) with versions from the Target Spec; run it under FEX-Emu first for a baseline, then natively.
-5. Only after the probe passes: draft the `swapper/` crate skeleton.
+1. Review and commit the Phase 0 artifacts (`probes/`, `doc/plans/target-spec-necesse.md`, `doc/plans/recon/`) plus these memory-bank updates.
+2. Scaffold `probes/necesse-probe/` (Gradle wrapper, `Probe.java`, `mock-depot/`) pinned to Temurin 17.0.21.1+2, LWJGL 3.4.1, steamworks4j 1.10.2-FAIR.
+3. Build the first aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source + an aarch64 `libsteam_api.so` stub that returns true from init; diff exported `Java_*` symbols against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`.
+4. Validate classpath shadowing / native-extraction hypotheses (`-cp <arm64 libs>:Necesse.jar StartSteamClient`, pre-populated `/tmp/lwjgl_<user>/...`).
+5. Run the probe under FEX first (baseline), then natively on-device; then draft the `swapper/` crate skeleton.
 
 ## Active Decisions & Open Questions
 
@@ -26,10 +28,13 @@ The proposal's own sequencing says the *next* real work is **Phase 0: Target Rec
 | --- | --- |
 | Implementation language: Rust vs. Go | **Leaning Rust** — proposal allows either; host already has Rust 1.96 with `cargo`/`clippy`/`rustfmt`, Go is not installed. Not formally decided. |
 | Product/binary naming | Proposal uses `armada-native-swap`; repo dir is `nativizer`. Need one canonical name before code lands (affects paths like `~/.config/armada-native-swap/`, log locations, manifest names). |
-| Probe build tooling | Proposal specifies Gradle (`build.gradle`). Host has **no JDK, no Gradle** and host installs are forbidden — install JDK 17 inside the `ubuntu-dev2` distrobox; commit a Gradle wrapper (apt Gradle 4.4.1 is too old). |
+| Probe build tooling | JDK 17 (17.0.21.1) is now installed **inside `ubuntu-dev2`** (`javac`/`javap`). Gradle still missing — must use a committed Gradle **wrapper** (apt Gradle 4.4.1 is too old). Compile outputs go to a home-shared dir because distrobox `/tmp` is private. |
+| Pinned target versions | **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`), **steamworks4j 1.10.2-FAIR**. Captured in `doc/plans/target-spec-necesse.md`; do not substitute "latest". |
+| Steamworks failure mode | **No offline start / no `--nosteam`.** `SteamAPI.init()` false → `NoticeJFrame`, `Could not load platform`, NPE on dispose, process hangs. v0.1 stub must return true and keep stats/UGC/input objects callable at startup. |
+| GLFW/window backend | Depot `libglfw.so` is X11-only (live maps show libX11/libGLX, no libwayland). Plan XWayland for v0.1; Wayland-native build only if Game Mode scanout requires it. |
 | ARM64 cross-compilation strategy | Host is x86_64; only `x86_64-unknown-linux-gnu` rust target installed, no `aarch64-linux-gnu-gcc`, no zig. Options: rustup target + cross linker (container/distrobox), or `cross`, or build on-device. Needs a decision before `swapper/` code. |
 | Rust linking model (glibc vs. musl static) | Proposal wants a "single static ARM64 binary"; musl avoids glibc version coupling on Armada OS. Unvalidated. |
-| Steamworks scope for v0.1 | Start with the stub/offline path (single-player + LAN) and defer the x86 IPC proxy to v0.2, exactly as proposed. |
+| Steamworks scope for v0.1 | Stub-first still planned, but it cannot be "offline": init must return true and startup paths (apps/user/stats/UGC/input/networking) must not NPE. Proxy stays v0.2 unless the stub proves too large. |
 | Manifest schema | Must align with `/etc/armada/game-tweaks.json`; schema not yet drafted. |
 | Where the probe test matrix runs | On-device Game Mode is required for scanout/Steamworks truth; CI can only cover fingerprinter/fallback with `mock-depot/`. |
 
@@ -49,3 +54,9 @@ The proposal's own sequencing says the *next* real work is **Phase 0: Target Rec
 - FEX's software TSO is the main *performance* motivator (10%–35%+ CPU-bound), which argues for benchmarking CPU-heavy late-game saves, not just menus.
 - Gamescope direct scanout is fragile to environment pollution — stripping x86 `LD_PRELOAD` entries and avoiding nested gamescope are hard requirements, not optimizations.
 - Save-path continuity between Proton and native Linux is a data-loss risk that deserves the backup-before-reconcile rule.
+- Real target is **newer than the proposal assumed**: LWJGL **3.4.1+2**, Temurin **17.0.21.1+2**, custom **steamworks4j 1.10.2-FAIR** with a non-upstream `SteamAPI.loadLibraries(SteamLibraryLoader)` API and 369 JNI symbols.
+- `Natives path: INTERNAL` simply means `org.lwjgl.librarypath` is unset; LWJGL extracts everything (including `libsteamworks4j.so` + `libsteam_api.so`) to `/tmp/lwjgl_<user>/3.4.1+2/x64/`. The failure fallback would write to `<install>/natives`, which must be avoided (Steam depot immutability).
+- **There is no Steam-less/offline mode.** A failed `SteamAPI.init()` shows a dialog, NPEs during dispose, and the process hangs — so the wrapper's watchdog must detect failure without waiting for exit.
+- `-datadir <path>` is a *game* argument: single dash, after `-jar Necesse.jar`. `--datadir` is silently mis-parsed and a pre-`-jar` `-datadir` breaks the JVM launch.
+- The depot's GLFW is X11-only; Wayland scanning is a later experiment. The depot also carries an old `hs_err_pid6777.log` (Mesa/gallium SIGSEGV after 14 min), a reminder to soak-test graphics.
+- Distrobox gotcha: `ubuntu-dev2` has a **private `/tmp`**; share build outputs via `$HOME` (e.g. `~/.cache/...`), not `/tmp`.
