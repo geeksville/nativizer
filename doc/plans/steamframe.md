@@ -103,9 +103,26 @@ exactly where `resolve_runtime` looks first.
 
 ## 5. Known blockers after this phase
 
-* `libsteamworks4j.so` for aarch64 must be rebuilt from 1.10.2 source against
-  Valve's SDK 1.64 ARM64 `libsteam_api.so` (369 exports to diff). Until then
-  the real game cannot pass `SteamAPI.init()` natively and must fall back.
+* **Steamworks needs two different libraries, and only one comes from Valve.**
+  `libsteam_api.so` is Valve's SDK shim and **has** been available for
+  `linuxarm64` since SDK 1.63 (confirmed on the Frame: Factorio's ARM64 build
+  ships an AArch64 `libsteam_api.so`; the recon mirror has the 1.64/1.65
+  payload). `libsteamworks4j.so` is the third-party JNI wrapper from
+  `code-disaster/steamworks4j` — Valve never ships it. Upstream **merged an
+  ARM64 build script** (`build-natives/build-linux-arm64.{sh,lua}`, commit
+  `0161e4a`, Nov 2026) but publishes **no ARM64 binary**: the repo resources
+  and the Maven 1.10.0 artifact (2025-12-10) still contain an x86-64
+  `libsteamworks4j.so`, and the changelog only mentions the macOS fat dylib.
+  So we build it ourselves against the SDK's `linuxarm64` lib.
+  Caveat: the depot's `steamworks4j-1.10.2-FAIR` is a **private superset** of
+  upstream — 369 `Java_*` exports vs upstream 1.10.0's 351, with 18 FAIR-only
+  functions (SteamNetworkingMessages, SteamController action-set layers,
+  `SteamUserStats.getAchievementAndUnlockTime`, gamepad text input,
+  `SteamApps`/callback hooks) — and Necesse really references them
+  (`SteamNetworkingMessages` for multiplayer, action-set layers for Steam Input,
+  the gamepad-text-input trio for the on-screen keyboard). A pure upstream build
+  would miss them, so the JNI must be built from upstream + those 18 functions
+  ported, then diffed against the FAIR export list.
 * LWJGL 3.4.1 ARM64 natives must be staged ahead of the depot's x64 natives
   (same mechanism as the LibGDX override: a staged dir + `java.library.path`).
 * Launch-option wiring (`nativizer %command%`) needs a Steam restart; a
@@ -155,4 +172,55 @@ Measurement lessons:
 Remaining blocker for a native Necesse run: the **ARM64 `libsteamworks4j.so` +
 Valve's SDK 1.64 ARM64 `libsteam_api.so`** (the game's own loader asks LWJGL for
 `steam_api`). Everything else on the ARM side is now proven.
+
+## 7. Confirming Valve's current path is FEX (2026-12-12)
+
+Question: does Valve already run Java natively on ARM, i.e. is there anything to
+swap? Answer: **no** — the unmodified game runs the depot's x86-64 HotSpot under
+FEX-Emu, and the JIT still targets AMD64.
+
+Evidence from a real, unmodified Steam launch on the Frame (`steam -applaunch
+1169040`, no launch options set for the app):
+
+1. **Steam's own command** (`~/.steam/steam/logs/console_log.txt`):
+   ```text
+   .../Steam/linuxarm64/steam-launch-wrapper ... steamrtarm64/reaper SteamLaunch AppId=1169040 -- \
+     .../FEX-Emu/fex-compat-tool waitforexitandrun -- \
+     .../SteamLinuxRuntime_soldier/_v2-entry-point --verb=waitforexitandrun -- \
+     .../SteamLinuxRuntime/scout-on-soldier-entry-point-v2 -- \
+     .../Necesse/./jre/bin/java -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC ... -jar Necesse.jar
+   ```
+   The FEX compat tool wraps the depot's **x86** `jre/bin/java`.
+2. **Live process tree**: `reaper → fex-compat-tool (python3) → srt-bwrap /
+   pressure-vessel (Steam Runtime "soldier") → FEXServer/FEXCompatTool →
+   FEX-Emu/usr/bin/FEX`. For the guest process, `/proc/<pid>/exe` is the
+   **AArch64 `FEX` binary**, while its `cmdline` is the depot's
+   `jre/bin/java ... -jar Necesse.jar`.
+3. **Guest mappings** in that process: `Necesse/jre/lib/server/libjvm.so`,
+   `jre/lib/server/classes.jsa`, and
+   `/tmp/lwjgl_steamos/3.4.1+2/x64/libsteamworks4j.so` + `liblwjgl.so` — i.e.
+   the x86 JVM and the x86 natives.
+4. **JIT is really running**: the task list contains `C1 CompilerThre` and
+   `C2 CompilerThre` (HotSpot's JIT compiler threads), with >100 anonymous
+   executable mappings (HotSpot code cache + FEX's translation caches).
+5. **Environment**: `STEAM_COMPAT_MACHINE_ARCHITECTURE=aarch64-linux-gnu`,
+   `FEX_PORTABLE=1`, FEX **FEX-2612.1**, and the host `/proc/cpuinfo` shows
+   `CPU part 0xd80` / ARM features (`asimd sve2 …`).
+6. **The game's own log** (`~/.config/Necesse/latest-log.txt`) prints
+   `CPU: Cortex-A520` and **`OS arch: amd64`** with Java 17.0.21.1 and LWJGL
+   3.4.1+2 — the JVM believes it is on AMD64 while the hardware is ARM.
+7. The depot's older crash logs agree:
+   `Java VM: … linux-amd64`, `uname: Linux 6.11.0 #FEX-2612.1 … x86_64`, and
+   `CPU: … family 6 model 166 … avx2` (FEX's CPUID spoofing).
+
+So Valve runs *unmodified x86 HotSpot* → C1/C2 emit AMD64 machine code → FEX
+translates that to ARM64. This is exactly the double-JIT/TSO cost the project
+targets; nothing upstream already does the swap.
+
+Side observation for measurement: a game started with `steam -applaunch` from
+ssh had gamescope report `focus=0` (the window did not take focus), so the
+`focus`-gated gamescope FPS source stays silent until the game is launched
+from Game Mode / focused. The game itself ran fine (authenticated start, two
+Workshop mods, zink/Turnip Adreno 750, one controller) and exited cleanly when
+SIGTERM'd.
 

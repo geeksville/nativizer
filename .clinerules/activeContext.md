@@ -72,6 +72,22 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-12: **Verified Valve's own path is FEX, not a native JVM.** Launched the
+  unmodified depot via `steam -applaunch 1169040` from ssh: Steam's
+  `console_log.txt` shows `FEX-Emu/fex-compat-tool … Necesse/./jre/bin/java …
+  -jar Necesse.jar`; the live guest process is `/proc/<pid>/exe =
+  FEX-Emu/usr/bin/FEX` with the depot's `jre/lib/server/libjvm.so` (x86-64),
+  `/tmp/lwjgl_steamos/3.4.1+2/x64/{libsteamworks4j,liblwjgl}.so` and
+  `C1/C2 CompilerThre` threads; the env carries
+  `STEAM_COMPAT_MACHINE_ARCHITECTURE=aarch64-linux-gnu`; the game's log says
+  `CPU: Cortex-A520` + `OS arch: amd64`; old hs_err logs say
+  `linux-amd64` + `uname … #FEX-2612.1 … x86_64` + an emulated `family 6` CPU
+  with AVX2. So the JIT targets AMD64 and FEX translates it — nothing upstream
+  already does our swap. Also wrote `doc/plans/steamworks4j.md` (the ARM64 JNI
+  build plan: upstream arm64 script + 18 FAIR functions + export diff). Caveat
+  found: `steam -applaunch` from ssh can leave gamescope `focus=0`, so the
+  focus-gated FPS source needs a Game Mode / focused launch.
+
 - 2026-12-12: **First real ARM64 target: Steam Frame (SteamOS, SM8650/Adreno 750).**
   `tools/odin` became **`tools/target`** (`target.sh`, `TARGET_*`, legacy `ODIN_*`
   aliases, artifacts under `artifacts/target/`) with new `provision-java`
@@ -174,12 +190,20 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
    `just measure-syx 20 5` for the second LWJGL target, and
    `just measure-spacehaven 20 5` for LibGDX (`doc/plans/build-and-test.md` §4).
 2. **The one remaining blocker for native Necesse on the Frame:** build the
-   aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and link it
-   against Valve's official SDK 1.64 ARM64 `libsteam_api.so`; diff exported
-   `Java_*` symbols against the recon list. Then ship the pair via
-   `NATIVIZER_STEAMWORKS_LIB` (it is staged into both the LWJGL and LibGDX
-   override dirs) and re-run `just target-game 1169040`. The game already
-   reaches `SteamPlatform.initialize` on ARM with the LWJGL natives staged.
+   aarch64 `libsteamworks4j.so`. Valve ships only `libsteam_api.so` (ARM64
+   available since SDK 1.63; the Frame has Factorio's AArch64 copy); the JNI
+   wrapper is upstream `code-disaster/steamworks4j`, which merged an ARM64
+   build script (`build-natives/build-linux-arm64.sh`, commit `0161e4a`) but
+   publishes no ARM64 binary (Maven 1.10.0 is x86-64 only). The depot's
+   `1.10.2-FAIR` is a private superset: 369 exports vs upstream's 351, 18
+   FAIR-only (SteamNetworkingMessages, Steam Input action-set layers,
+   `getAchievementAndUnlockTime`, gamepad text input) — and Necesse references
+   them. So: build upstream master's ARM64 target against SDK 1.64
+   `linuxarm64`, port the 18, diff against
+   `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`, then
+   ship the pair via `NATIVIZER_STEAMWORKS_LIB` and re-run `just target-game
+   1169040`. The game already reaches `SteamPlatform.initialize` with the LWJGL
+   natives staged.
 3. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
    bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
 4. Wire the SSH-launched game into Steam itself (launch-option `nativizer
@@ -243,7 +267,18 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   is a symlink to `gamescope.<rand>/`; `stats.pipe` yields `fps=` and
   `focus=<appid>` about once a second. It is a FIFO, so open with `O_NONBLOCK`.
   For non-Steam windows `focus=0` and `fps` is the compositor rate — gate on
-  `focus == SteamAppId` when you can.
+  `focus == SteamAppId` when you can. A game started with `steam -applaunch`
+  from ssh also showed `focus=0` (window never took focus), so measure the A/B
+  from a Game Mode launch.
+- **Valve's unmodified Necesse path is FEX, confirmed live:** the guest process
+  is `/proc/<pid>/exe = FEX-Emu/usr/bin/FEX` with the depot's x86
+  `libjvm.so` + `liblwjgl.so`/`libsteamworks4j.so` from the `x64` extraction
+  dir, `C1/C2 CompilerThre` running, `STEAM_COMPAT_MACHINE_ARCHITECTURE=
+  aarch64-linux-gnu`, and the game log reporting `CPU: Cortex-A520` with
+  `OS arch: amd64`. The JIT emits AMD64; FEX translates it. (Depot `hs_err`
+  logs corroborate with `linux-amd64`, `#FEX-2612.1`, emulated `family 6`+AVX2.)
+  The launch chain is `reaper → fex-compat-tool → srt-bwrap/pressure-vessel
+  (soldier) → FEXServer → FEX`.
 - **SteamOS/Arch MangoHud lives flat in `/usr/lib`** (`libMangoHud_shim.so`),
   not `.../mangohud/`; discovery now includes both.
 - **ARM sensors need aggregation**: 19 `cpu*_thermal`/`cpuss*` hwmon entries
@@ -251,6 +286,14 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `kgsl`/`gpu_busy_percent` (devfreq `3d00000.gpu` gives 310–903 MHz), battery
   `max1720x` (`current_now`+`voltage_now`, often `Full`/charging), and
   `max34417` PMIC rails in µW (sum ≈ 6–7 W idle SoC).
+- **Steamworks is two libraries, and only one is Valve's:** `libsteam_api.so`
+  (SDK shim, `linuxarm64` since 1.63 — the Frame has Factorio's AArch64 copy)
+  vs `libsteamworks4j.so` (third-party JNI from `code-disaster/steamworks4j`).
+  Upstream merged an ARM64 build script (`0161e4a`, Nov 2026) but ships no
+  ARM64 binary (Maven 1.10.0 and the repo resources are x86-64). The depot's
+  `1.10.2-FAIR` is a private superset (369 vs 351 exports; 18 extras incl.
+  SteamNetworkingMessages and Steam Input action-set layers, both referenced by
+  `Necesse.jar`), so the build needs those 18 ported + the export diff.
 - **LWJGL natives are the first real-depot blocker, not Steamworks**:
   `Failed to locate library: liblwjgl.so` until the arm64 natives are staged on
   `org.lwjgl.librarypath`; then the game reaches `SteamPlatform.initialize` and

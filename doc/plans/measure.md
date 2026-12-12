@@ -281,6 +281,10 @@ it `O_NONBLOCK`, keeps a partial-line buffer, and:
   present rate, not the app's — the report then carries a warning instead of a
   misleading number;
 * records `focus_appid`/`focus_pct` in the report and prints a `focus` line.
+  Caveat (seen on the Steam Frame): a game started with `steam -applaunch` from
+  an ssh session can leave `focus=0` (the window never takes compositor focus),
+  so the FPS value stays suppressed. A/B measurements should use a launch from
+  Game Mode (or a focused window) so `focus=<appid>` is real.
 
 Multiple readers are fine (it is a broadcast, not the single-consumer
 mangoapp queue), and nothing is injected into the game.

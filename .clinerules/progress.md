@@ -16,7 +16,7 @@
 | `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
 | `tools/target` target harness | ✅ Drives the Steam Frame over ssh (facts, provision-java, sim, launcher, game-run) and `TARGET_LOCAL=1` in the container |
 | First ARM64 device (Steam Frame) | ✅ `nativizer` runs natively, fingerprints the real depot, sim passes headless + windowed (zink/Turnip), ARM measurement works |
-| ARM64 Steamworks JNI | ❌ The one remaining blocker (`libsteam_api.so` x86 in the FAIR jar) |
+| ARM64 Steamworks JNI | ❌ The one remaining blocker: build `libsteamworks4j.so` for aarch64 (Valve's ARM64 `libsteam_api.so` exists; the JNI wrapper is upstream and unpublished for ARM64) |
 | `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher + Phase 1.6 measurement done; save bridge/manifest still pending |
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
@@ -56,6 +56,14 @@
   once the ARM64 LWJGL natives are staged (`NATIVIZER_LWJGL_LIBS`,
   `bin/fetch-lwjgl-arm64.sh`) and now fails only on the x86
   `libsteam_api.so`/`libsteamworks4j.so`.
+- **Valve's baseline confirmed as FEX:** an unmodified `steam -applaunch
+  1169040` runs `FEX-Emu/fex-compat-tool … Necesse/jre/bin/java -jar
+  Necesse.jar`; the guest is `FEX-Emu/usr/bin/FEX` mapping the depot's x86
+  `libjvm.so` with `C1/C2 CompilerThre` active; the game log says
+  `CPU: Cortex-A520` + `OS arch: amd64`; `hs_err` logs say `linux-amd64` under
+  `#FEX-2612.1`. So HotSpot jits to AMD64 and FEX translates — nothing
+  upstream already performs the swap. Plan for the ARM64 JNI:
+  `doc/plans/steamworks4j.md`.
 - `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; the Steam Frame is now the real validation device.
 - The repo **`Justfile`** (with `just` 1.59 in the image) is the everyday entry point: `just test` (PII guard + fmt/clippy/24 unit tests + sim build + headless sim run + shellcheck) passes; `just run-n-intel` and `just run-n-swapped` both reached `verdict=PASS` against the real depot (observation vs. host-JVM swap); `just run-n-arm` cross-builds and runs the aarch64 binary under qemu (`TARGET_LOCAL=1`) or on the device via the new `tools/target/target.sh launcher-run`.
 
@@ -206,7 +214,7 @@
 ## Immediate Next Actions
 
 1. Review/commit this batch: profile generalization (`swapper/src/main.rs`, `launch.rs`, tests), `bin/run-steam-game.sh`, `Justfile`, recon script, docs, `doc/owned` removal and memory bank.
-2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
+2. Build the aarch64 `libsteamworks4j.so` per `doc/plans/steamworks4j.md`: upstream ARM64 build script + port the 18 FAIR-only functions + diff against the 369-export list, linked against SDK 1.64 `linuxarm64`. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
 3. On ARM, run Space Haven with the staged LibGDX override; confirm the bundled Steamworks4j absence is graceful or supply an ARM64 pair via `NATIVIZER_STEAMWORKS_LIB`.
 3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` for Necesse (qemu first, then the device).
 4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6; run `just run-n-arm -- --observe --measure ...` for the FEX baseline and the Syx demo once a Java 21 ARM runtime is installed.

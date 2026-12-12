@@ -357,5 +357,57 @@ comm -23 <(nm -D --undefined-only /tmp/sw2/libsteamworks4j.so | sed 's/.* U //' 
 The exact ARM64 hashes/BuildIDs and interface differences are recorded in
 `doc/plans/recon/steamworks-sdk-linuxarm64.txt`.
 
+## 6. Update 2026-12-12 (Steam Frame session): who ships what
+
+Everything above about the **SDK** still holds: Valve's `linuxarm64`
+`libsteam_api.so` exists (1.63+) and is what the game imports. On the Frame a
+real ARM64 build is installed — `steamapps/common/Factorio/bin/arm64/libsteam_api.so`
+is `AArch64` — so the Valve half is available on-device and in the SDK.
+
+The **JNI** half is not Valve's:
+
+* `libsteamworks4j.so` is built by `code-disaster/steamworks4j` (MIT), not
+  Valve. Valve has never shipped a JNI wrapper.
+* Upstream merged an ARM64 build script on 2026-11-01
+  (`build-natives/build-linux-arm64.sh` + `.lua`, commit `0161e4a`; draft PR
+  `#151` was closed in its favour). It links
+  `sdk/redistributable_bin/linuxarm64/libsteam_api.so` and would emit
+  `libsteamworks4j-arm64.so`.
+* **No ARM64 binary is published**: `java-wrapper/src/main/resources/` has only
+  the x86-64 `.so`, `sw4j-1.10.0.jar` on Maven Central (2025-12-10) still
+  contains an x86-64 `libsteamworks4j.so`, and `CHANGES.md` only lists the
+  macOS fat dylib for 1.10.0. The GitHub releases page is empty.
+
+FAIR is a private superset, measured against the locally cached jar:
+
+```text
+libsteamworks4j.so (FAIR 1.10.2): 369 Java_* exports
+libsteamworks4j.so (upstream 1.10.0): 351 Java_* exports
+FAIR-only: 18   upstream-only: 0
+```
+
+The 18 FAIR-only entry points are:
+
+```text
+SteamAppsNative_createCallback
+SteamControllerNative_activateActionSetLayer / deactivateActionSetLayer /
+  deactivateAllActionSetLayers / getActiveActionSetLayers
+SteamNetworkingMessagesNative_acceptSessionWithUser / closeChannelWithUser /
+  closeSessionWithUser / createCallback / receiveMessagesOnChannel /
+  releaseMessage / sendMessageToUser
+SteamNetworkingUtilsNative_createCallback / enableDebugOutputHook
+SteamUserStatsNative_getAchievementAndUnlockTime
+SteamUtilsNative_showGamepadTextInput / getEnteredGamepadTextLength /
+  getEnteredGamepadTextInput
+```
+
+`Necesse.jar` references `SteamNetworkingMessages` (multiplayer), the action-set
+layer calls (Steam Input) and `getAchievementAndUnlockTime`, so an unmodified
+upstream build is not sufficient. Plan: build upstream's ARM64 target against
+SDK 1.64 `linuxarm64`, port those 18 functions from the Steamworks headers,
+and diff the exports against
+`doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt` before
+shipping the pair through `NATIVIZER_STEAMWORKS_LIB`.
+
 
 
