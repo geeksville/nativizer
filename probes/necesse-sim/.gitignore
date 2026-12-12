@@ -1,0 +1,5 @@
+# The VS Code Java extension compiles into bin/ instead of build/.
+# Deliberately NOT a blanket *.jar rule: it would also match
+# gradle/wrapper/gradle-wrapper.jar. Vendored jars are covered by the
+# repo-root .gitignore (probes/necesse-sim/libs/*.jar).
+bin/

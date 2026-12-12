@@ -1,0 +1,7 @@
+# Gradle wrapper: the shell script must stay LF, the .bat must stay CRLF
+# (the wrapper is generated with CRLF and Windows cmd is happier that way).
+gradlew     text eol=lf
+*.bat       text eol=crlf
+
+# Wrapper and vendored jars are binary: never diff, merge or normalize them.
+*.jar       binary

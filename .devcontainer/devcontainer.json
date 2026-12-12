@@ -93,7 +93,9 @@
 				// Cargo.toml / .cargo/config.toml, shell scripts, docs
 				"tamasfe.even-better-toml",
 				"timonwong.shellcheck",
-				"bierner.markdown-mermaid"
+				"bierner.markdown-mermaid",
+				// cline ai - our preferred AI assistant for development
+				"saoudrizwan.claude-dev"
 			],
 			"settings": {
 				"terminal.integrated.defaultProfile.linux": "zsh",
