@@ -118,11 +118,12 @@ nativizer/
 │       ├── src/main/java/nativizer/sim/  # NecesseSim + env/classpath/render/audio/gamepad/steam
 │       └── mock-depot/             # (planned) mimics Necesse's x86_64 layout for wrapper tests
 ├── tools/odin/                     # SSH deploy/run/collect harness for the ARM64 target
-├── swapper/                        # Phase 3 Rust `nativizer` CLI & watchdog
+├── swapper/                        # the Rust `nativizer` binary (fingerprinter now; Phase 1.5 makes it the launcher)
 ├── steam-proxy/                    # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                      # Per-AppID / per-SoC compatibility profiles
 ├── doc/plans/target-spec-necesse.md  # verified Phase 0 contract (pins every version)
-└── doc/plans/recon/                  # raw hashes, JNI symbols, ELF metadata
+├── doc/plans/recon/                  # raw hashes, JNI symbols, ELF metadata
+└── doc/user-guide.md                 # (Phase 1.5) install, launch from Steam, revert, diagnostics
 
 ```
 
@@ -208,9 +209,52 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 
 
+### Phase 1.5: First Real `nativizer` — Runtime Swap Proven on an Intel Host (Days 5–10)
+
+Phase 1 proves each subsystem in isolation inside the sim; this phase turns the `swapper/` fingerprinter into a **real, if provisional, `nativizer` launcher** and proves the complete swap mechanism end-to-end on the Intel workstation, before ARM64 hardware exists. The ARM64 payload is wired in wherever it can be built; the question this phase answers is "does runtime swapping work at all?", not "how much faster is ARM64?".
+
+**Invocation contract.** `nativizer` is a *wrapper*: the user changes the game's Steam launch options to `nativizer %command%` (Armada may chain it from `armada-game-launch` later). Everything after `nativizer` is exactly the command Steam would otherwise have run — the depot's JRE, its nine JVM flags, `-jar Necesse.jar`, the user's game arguments. `nativizer` either substitutes the runtime component that is swapped, keeping cwd, flags, entry point and arguments identical, or `exec`s the original command verbatim.
+
+**Behaviour by host architecture (launcher v0.1):**
+
+| Host CPU | Default | `NATIVIZER_FORCE_SWAP=1` (developer flag) |
+| --- | --- | --- |
+| **x86_64** | Fingerprint the install, record the app facts (appid, buildid, depot, JRE, LWJGL, steamworks4j) and why no swap applies (the host architecture already matches the depot), then `exec` the original command untouched. Observation only — no runtime substitution. | Attempt a swap using **host-native equivalents** of the same architecture: the depot's bundled JRE (17.0.21.1+2, x86_64) is replaced by a matching host JVM (JDK 17, `java.desktop` present — the devcontainer ships Temurin 17), and, where it loads, the depot's Steamworks pair (`libsteamworks4j.so` + `libsteam_api.so`) is shadowed by a locally built/debug alternative. This is same-arch substitution, so it validates the **mechanism** — fingerprint → resolve → shadow → sanitise env → spawn → supervise → fall back — not the ARM64 performance claim. |
+| **aarch64** | Swap in the ARM64 runtime bundle (Temurin 17 aarch64, LWJGL 3.4.1 `linux-arm64`, rebuilt ARM64 JNI + SDK 1.64 ARM64 `libsteam_api.so`); fall back to the original command on any version mismatch or early failure. | Same swap, with extra diagnostics and no automatic fallback on the first failure, so crashes are visible. |
+
+The Intel force path is what makes "prove it before the Odin 3 arrives" work: on x86_64 you can watch `nativizer` take over a Steam launch, discard the Steam-provided JVM in favour of another one, and still see the game come up — or see the fallback fire with a reason in the log. Shadowing in a different `libsteamworks4j.so`/`libsteam_api.so` exercises the same loading path the ARM64 pair will rely on.
+
+**Scope of the swap.** One substitution is being proven here: the **JVM**. The host/ARM64 JRE replaces the depot's bundled JRE, and the LWJGL and steamworks4j jars ride along because the resolver already selects them per architecture — a Java runtime without matching natives is not a working swap. Replacing the Steamworks native pair is exercised opportunistically (a different `libsteamworks4j.so`/`libsteam_api.so` proves the shadowing path); making ARM64 Steamworks itself work stays in Phase 2.
+
+**Swap mechanics this phase must make real (not merely plan):**
+
+* Build the child command from the fingerprint: `java` = the resolved runtime's `bin/java`, the game's own nine G1/heap flags, `-jar Necesse.jar` (or the sim's equivalent), cwd = install dir, and the user's game arguments passed through unchanged (`-datadir <path>` included).
+* Put the replacement runtime jars **ahead of the depot jars** on the classpath so the swapped LWJGL/steamworks4j wins; the depot jars themselves are never modified.
+* Natives: prove one of the §3 mechanisms deterministically — a pre-populated `${java.io.tmpdir}/lwjgl_<user>/3.4.1+2/<arch>/` or a shadowing loader that does not get overwritten. `-Dorg.lwjgl.librarypath` alone is known to lose to `GameSteamLibraryLoader`.
+* Sanitise the environment: drop x86 `LD_PRELOAD`/`LD_LIBRARY_PATH` overlay entries, keep `SteamAppId`/`SteamGameId`/`SteamClientLaunch`/`SteamOverlayGameId`, and point shader caches at wrapper-owned directories.
+* Supervise rather than relinquish: log under `~/.local/state/nativizer/`, and on an early non-zero exit or a known failure marker (`UnsatisfiedLinkError`, `Could not load platform`, steamfailed dialog/hang), `exec` the original `%command%`.
+
+**Developer-only environment flags** (documented, never set in normal use): `NATIVIZER_FORCE_SWAP=1` forces a swap attempt whenever a host-native equivalent exists; optional pins such as `NATIVIZER_JAVA=<path>` and `NATIVIZER_STEAMWORKS_LIB=<dir>` select a specific JVM or Steamworks `.so` pair; `NATIVIZER_NO_FALLBACK=1` keeps a failed child in the foreground so its failure is visible instead of silently re-`exec`ing the original command.
+
+**Test targets, in order:**
+
+1. **`necesse-sim`** — the tight loop. A few hundred lines, 1–2 s launches, but the same JVM flags, `GameSteamLibraryLoader` path and Steamworks call sequence, so a broken swap reproduces in seconds.
+2. **The real, unmodified `Necesse` depot** — acceptance. Insert `nativizer` into the existing `bin/run-necesse.sh` Intel baseline. The depot stays byte-identical (Steam "verify integrity" is a no-op), and with no swap applied the game must behave exactly as before.
+
+**User documentation is a deliverable of this phase, not an afterthought:** a short `doc/user-guide.md` plus a README quick start covering how to add `nativizer %command%` to a game's launch options, what happens on first run, where logs live (`~/.local/state/nativizer/`), how to read a fallback reason, how to force or forbid a swap for one game, and how to revert (delete the launch option — nothing else on disk changed).
+
+**Exit criteria:**
+
+* On x86_64, `nativizer %command%` around the sim and around the real depot either (a) without the force flag fingerprints, logs why no swap applies, and runs the game exactly as Steam launched it, or (b) with `NATIVIZER_FORCE_SWAP=1` runs the game on the host JVM (and, where available, the alternative Steamworks library) using the game's own flags, cwd and arguments.
+* An induced failure (bad JVM path, `--crash-early`, `--steam-init-fail`) produces a logged, fast fallback to the original command.
+* `steamapps/common/Necesse` is unchanged after every run.
+* The same launcher cross-builds for `aarch64` and, once the device arrives, attempts the ARM64 swap with no code changes beyond the runtime profile. **ARM64 measures the performance win; this phase proves the mechanism.**
+
+**Not in this phase:** ARM64 performance numbers, Armada manifest integration, the Steam proxy, and a generalized save bridge (pass `-datadir` through; leave reconciliation to Phase 3).
+
 ### Phase 2: Manual Native Launch of Real *Necesse* (Week 2)
 
-* Apply the exact ARM64 runtime bundle and environment variables proven on `necesse-sim` to the untouched Steam `Necesse.jar` via a minimal shell harness. Preserve the verified contract: cwd = install dir, the nine G1/heap flags, and the jar as the entry point.
+* Confirm on the device that the Phase 1.5 launcher applies the ARM64 runtime bundle and environment variables to the untouched Steam `Necesse.jar` as designed (no new shell harness — the launcher *is* the harness now). Preserve the verified contract: cwd = install dir, the nine G1/heap flags, and the jar as the entry point.
 * Verify menus, world loading, controller input, audio, and save continuity. Use `-datadir <path>` (after the jar) for a test tree; start with `-disablemods` to remove Workshop/byte-buddy variables, then re-enable mods.
 * Run initial FEX vs. native ARM64 benchmarks: cold launch, late-game 25+ settler CPU stress, 60 FPS wattage soak, `perf` flamegraphs, and `mangoapp` CSV frametimes with the HUD hidden. Also measure the fallback path (Steam-init failure) to confirm it is fast and leaves no dialog behind.
 
@@ -218,7 +262,7 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 ### Phase 3: Production `nativizer` Binary & Watchdog (Weeks 3–4)
 
-* Implement `nativizer` in Rust or Go: fingerprinter keyed on **buildid + LWJGL + steamworks4j**, runtime cache resolver with the pinned ARM64 bundle, canonical save bridge using `-datadir`, `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitizer, and a watchdog that detects **early failure markers and the Steam-init dialog/hang**, not only a non-zero exit. On failure it kills the native child and `exec`s the original FEX `%command%`.
+* Harden the Phase 1.5 launcher into the shipped binary: keep the fingerprinter keyed on **buildid + LWJGL + steamworks4j**, and add the runtime cache resolver with the pinned ARM64 bundle, the canonical save bridge using `-datadir`, the `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitizer, and a watchdog that detects **early failure markers and the Steam-init dialog/hang**, not only a non-zero exit. On failure it kills the native child and `exec`s the original FEX `%command%`.
 * Use `necesse-sim` (including `--crash-early`, `--bad-jni`, `--steam-init-fail`, `--slow-start`) as the automated test suite before wiring it into Steam launch options / `/usr/libexec/armada/armada-game-launch`. Assert that `steamapps/common/Necesse` remains byte-identical (Steam "verify integrity" is a no-op).
 
 
