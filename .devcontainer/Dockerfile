@@ -88,6 +88,7 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
         libx11-6 libxext6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxxf86vm1 \
         libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 libdecor-0-0 \
         libasound2t64 libpulse0 \
+        mangohud \
     && rm -rf /var/lib/apt/lists/*
 
 # --- Rust (launcher + aarch64 cross-compilation) ------------------------------

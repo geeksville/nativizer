@@ -28,6 +28,9 @@
 #   --timeout SECS    stop the game after SECS (0 = wait for it to exit)
 #   --datadir DIR     game `-datadir` (save/config root; must follow the jar)
 #   --nativizer BIN   launch through the nativizer wrapper (`nativizer %command%`)
+#   --measure         force measurement on  (default: on for nativizer runs)
+#   --no-measure      disable measurement (old pass-through behaviour)
+#   --ignore-start S  steady-state warm-up excluded from the summary (default 10)
 #   -h, --help        show this help
 #
 # Environment overrides:
@@ -82,6 +85,13 @@ while (($#)); do
       shift
       [[ -n "${1:-}" ]] || usage_die "--nativizer needs a path to the launcher"
       NATIVIZER="$1"
+      ;;
+    --measure) export NATIVIZER_MEASURE=1 ;;
+    --no-measure) export NATIVIZER_MEASURE=0 ;;
+    --ignore-start)
+      shift
+      [[ "${1:-}" =~ ^[0-9]+([.][0-9]+)?$ ]] || usage_die "--ignore-start needs seconds"
+      export NATIVIZER_IGNORE_START="$1"
       ;;
     -h|--help) awk 'NR==1{next} /^#/{sub(/^# ?/,""); print; next} {exit}' "$0"; exit 0 ;;
     --) shift; GAME_ARGS=("$@"); break ;;
@@ -470,6 +480,11 @@ say "console log: $LOG"
 
 for n in "${NOTES[@]+"${NOTES[@]}"}"; do say "note: $n"; done
 for r in "${REASONS[@]+"${REASONS[@]}"}"; do warn "$r"; done
+MEASURE_DIR="$HOME/.local/state/nativizer/measure"
+if [[ -n "$NATIVIZER" && -f "$MEASURE_DIR/last-report.txt" ]]; then
+  say "measurement report: $MEASURE_DIR/last-report.txt"
+  say "measurement csv:    $MEASURE_DIR/last.csv"
+fi
 printf 'NECESSE_RUN appid=%s buildid=%s steam=%s exit=%s ran=%ss verdict=%s\n' \
   "$APPID" "${BUILDID:-?}" "$STEAM_STATE" "$rc" "$RAN_FOR" "$VERDICT"
 [[ "$VERDICT" == PASS ]] || exit 1

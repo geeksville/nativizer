@@ -122,14 +122,22 @@ final class RenderTest {
                 ? Long.MAX_VALUE
                 : start + (long) (options.seconds * 1_000_000_000L);
         long frameIndex = 0;
+        long nextFpsMarker = 1_000_000_000L;
         while (!glfwWindowShouldClose(window) && System.nanoTime() < deadline) {
             glfwPollEvents();
             drawBars(frameIndex, fbWidth[0], fbHeight[0]);
             glfwSwapBuffers(window);
             frameIndex++;
+            long now = System.nanoTime();
+            long elapsedNs = now - start;
+            if (elapsedNs >= nextFpsMarker) {
+                double fps = frameIndex / (elapsedNs / 1_000_000_000.0);
+                log.out("SIM_FPS %.1f", fps);
+                nextFpsMarker += 1_000_000_000L;
+            }
             if (options.fps > 0) {
                 long target = start + frameIndex * 1_000_000_000L / options.fps;
-                long sleep = target - System.nanoTime();
+                long sleep = target - now;
                 if (sleep > 0) {
                     LockSupport.parkNanos(sleep);
                 }

@@ -15,7 +15,8 @@
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
 | `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
 | `tools/odin` target harness | ✅ Works in local mode (`ODIN_LOCAL=1`); device run pending the Odin 3 |
-| `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher done: `%command%` wrapper, JVM swap, env sanitising, marker/early-exit watchdog + `exec` fallback, Steamworks `.so` shadowing; save bridge/manifest still pending |
+| `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher + Phase 1.6 measurement done; save bridge/manifest still pending |
+| Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | `steam-proxy/` (fallback only) | ❌ Not started; likely unnecessary on Armada's ARM64 Steam |
 | Manifests (`manifests/`, Armada `native-swap.json`) | ❌ Not started |
 | `mock-depot/` (CI fixture) | ❌ Not started |
@@ -37,7 +38,8 @@
 - The **real game** runs in the devcontainer: `bin/run-necesse.sh` asks the running Steam client to install appid 1169040 if missing, then launches the unmodified depot with its own JRE (`17.0.21.1`), LWJGL 3.4.1+2 and FAIR Steamworks JNI. Validated: GL 4.6 on the Radeon 8060S (Mesa 25.2.8), authenticated client start, 2 Workshop mods loaded, 90 s soak → `verdict=PASS`.
 - A real `SteamAPI.init()` succeeds in the devcontainer (Steam installed on demand with `bin/install-steam.sh`, logged in): `AppBuildId=27112537`, 51 achievements, 2 subscribed UGC items. A full-stack `--steam` run passes with window/GL/audio/gamepad. This is the behavioural baseline the ARM64 build must reproduce.
 - `tools/odin` (`check`/`deploy`/`run`/`deploy-run`/`collect`/`logs`) works end-to-end in `ODIN_LOCAL=1` mode; a `--steam-init-fail` run is correctly cut off by the timeout and recorded as exit 124.
-- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 24 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
+- `swapper/nativizer` (Rust, std-only) fingerprints the installed depot as `match=true`, `decision=swap`; 35 unit tests, `cargo fmt`/`clippy` clean. Phase 1.5 added the launcher: `nativizer %command%` (observation on x86_64, swap on aarch64, forced host-JVM swap with `NATIVIZER_FORCE_SWAP=1`), runtime resolution, Steamworks `.so` shadowing, marker/early-exit supervision with `exec` fallback, and `PR_SET_PDEATHSIG`. Validated against the real depot on Intel (observation and forced swap both `verdict=PASS`, `steam=ok`).
+- **Measurement (Phase 1.6)** is in the launcher: per-second game CPU/RSS/PSS/RAM %, system CPU/PSI, CPU/GPU temps, RAPL/battery/GPU watts, energy/frame and FPS (MangoHud CSV, 0.6.x dlsym chain, or `SIM_FPS` markers), with `--ignore-start`, `--json`, `--report`, `--observe` and `--no-measure`; reports are under `~/.local/state/nativizer/measure/` and re-printable with `nativizer report`. The real depot measured `fps=120.9`, RSS 2.10 GB / PSS 2.05 GB, 1.22 cores, 76.8 °C CPU, 38.8 W GPU, `steam=ok` and a complete report on `--timeout`; the aarch64 build samples under qemu; `just test` includes a headless JSON/RAM smoke assertion. MangoHud is in the devcontainer image.
 - `aarch64-unknown-linux-gnu` cross-build works (325 KB stripped) and runs under `qemu-aarch64-static`; real ARM64 validation still needs the device.
 - The repo **`Justfile`** (with `just` 1.59 in the image) is the everyday entry point: `just test` (PII guard + fmt/clippy/24 unit tests + sim build + headless sim run + shellcheck) passes; `just run-n-intel` and `just run-n-swapped` both reached `verdict=PASS` against the real depot (observation vs. host-JVM swap); `just run-n-arm` cross-builds and runs the aarch64 binary under qemu (`ODIN_LOCAL=1`) or on the device via the new `tools/odin/odin.sh launcher-run`.
 
@@ -69,6 +71,14 @@
 - [x] `bin/run-necesse.sh --nativizer`, `doc/user-guide.md`, README/build-and-test updates.
 - [x] Intel validation: real depot observation `PASS`; forced host-JVM swap `PASS` with Steamworks ok; sim swap `PASS`; crash/marker fallbacks; 0.15 s hang kill; no orphaned child after timeout.
 - [ ] ARM64: rebuild the Steamworks pair, ship the ARM64 runtime through `SIM_PREEXTRACT`/runtime dir, validate on the Odin 3 (Phase 2).
+
+### Phase 1.6 — Measurement & reporting (implemented 2026-12-12)
+- [x] `swapper/src/measure.rs`: CLI/options, process-tree sampler (`/proc` stat/IO/smaps, `/proc/stat`, PSI, meminfo, cpufreq, hwmon/thermal, RAPL, battery, GPU), MangoHud CSV/marker FPS, text/JSON/CSV reports, checkpoints, `nativizer report`.
+- [x] `launch.rs`: shared observation/swap spawn+supervise path, SIGTERM/INT/HUP report-before-exit, MangoHud preload injection (0.6.x dlsym chain), fallback reports.
+- [x] `main.rs`: leading measurement flags + `report`; `--observe` on aarch64; `--no-measure`.
+- [x] `probes/necesse-sim` prints `SIM_FPS`; devcontainer `mangohud`; `just test` smoke + `measure-sim`/`measure-intel`/`measure-swapped`/`report`.
+- [x] Validated: 35 unit tests, sim marker/MangoHud, real depot FPS/RAM/CPU/temps/power with `steam=ok`, complete report on `--timeout`, aarch64 qemu measurement.
+- [ ] On-device sensor/battery/GPU-busy verification; true per-frame 1% lows (future).
 
 ### Phase 2 — Manual native run of real Necesse (Week 2)
 - [x] Intel baseline for the real game: `bin/run-necesse.sh` installs the depot on demand and launches it in the devcontainer (validated: GL 4.6, Steamworks auth, Workshop mods, 90 s soak).
@@ -138,9 +148,12 @@
 - 2026-12-12 — **Steam is installed on demand, not baked in.** `bin/install-steam.sh` enables i386, installs `steam-installer`, links `steam`, and `bin/` is on `PATH` (`on-shell-start.sh` + `remoteEnv`). Client state is container-local, so a rebuild re-installs and re-logs in.
 - 2026-12-12 — **Steamworks verified in the devcontainer.** With Steam installed on demand (`bin/install-steam.sh`) and logged in, `necesse-sim` passes `--steam-optional` and a full-stack `--steam` run: `initEx=OK`, `init=true`, AppBuildId 27112537, 51 achievements, 2 UGC, plus window/GL/audio/gamepad. This restores the pre-container Intel baseline inside the container.
 
+- 2026-12-12 — **Phase 1.6 implemented: measurement & reporting.** The launcher now samples the supervised game at 1 Hz and reports CPU/RAM (RSS, PSS, approximate % of physical), CPU/GPU temperatures, power/energy and FPS (host-arch MangoHud CSV, with the 0.6.x dlsym preload chain, or in-band `SIM_FPS` markers). Observation mode supervises+measures by default; `--no-measure` restores the old `exec`, `--observe` forces the FEX baseline on aarch64, `--ignore-start` defaults to 10 s, `--json` keeps stdout parseable and `nativizer report` re-prints the last report. A SIGTERM/INT/HUP handler writes the final report before exiting and a 15 s checkpoint survives hard kills. Validated on the real depot (fps 120.9 via MangoHud, RSS 2.10 GB / PSS 2.05 GB, 1.22 cores, 76.8 °C, 38.8 W GPU, `steam=ok`) and under qemu; `just test` gained a headless JSON/RAM smoke assertion and `measure-sim`/`measure-intel`/`measure-swapped`/`report` recipes. Plan: `doc/plans/measure.md`.
+
 ## Immediate Next Actions
 
-1. Review/commit this batch: the devcontainer/distrobox-deprecation changes, `.devcontainer/`, `probes/necesse-sim/`, `tools/odin/`, `swapper/`, `doc/plans/build-and-test.md`, README updates, memory-bank updates.
+1. Review/commit this batch: measurement (`swapper/src/measure.rs`, launch/main, sim `SIM_FPS`, Justfile, Dockerfile, odin collect), the docs (`doc/plans/measure.md`, user guide, README, build-and-test) and the memory bank.
 2. Build the aarch64 `libsteamworks4j.so` against the official SDK 1.64 ARM64 `libsteam_api.so`; diff JNI exports against the recon symbol list.
 3. Ship the rebuilt JNI + `libsteam_api.so` via `SIM_PREEXTRACT`/shadow jar and verify `SteamAPI.init()` (qemu first, then the device).
-4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6.
+4. Re-check depot selection and FEX/Gamescope/scanout on Odin 3 / Retroid Pocket 6; run `just run-n-arm -- --observe --measure ...` for the FEX baseline once the device is available.
+5. On-device: verify the battery/temperature/GPU-busy sensors and the A/B report delta; extend measurement with true per-frame timing if needed.

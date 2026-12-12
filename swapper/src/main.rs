@@ -8,6 +8,7 @@
 //! trivially cross-compilable for aarch64.
 
 mod launch;
+mod measure;
 
 use std::env;
 use std::fs::{self, File};
@@ -65,7 +66,14 @@ impl Depot {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
+    let (measure_opts, rest) = match measure::parse_leading(&args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("nativizer: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    match rest.first().map(String::as_str) {
         Some("version") | Some("--version") | Some("-V") => {
             println!("nativizer {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
@@ -74,8 +82,9 @@ fn main() -> ExitCode {
             print_env();
             ExitCode::SUCCESS
         }
-        Some("fingerprint") => finish(cmd_fingerprint(&args[1..]).map(|()| ExitCode::SUCCESS)),
-        Some("run") => finish(launch::cmd_run(&args[1..])),
+        Some("fingerprint") => finish(cmd_fingerprint(&rest[1..]).map(|()| ExitCode::SUCCESS)),
+        Some("run") => finish(launch::cmd_run(&rest[1..], &measure_opts)),
+        Some("report") => finish(measure::cmd_report(&rest[1..])),
         None | Some("help") | Some("-h") | Some("--help") => {
             usage();
             ExitCode::SUCCESS
@@ -86,7 +95,7 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
         // Wrapper mode: the arguments are Steam's `%command%`.
-        Some(_) => finish(launch::run_wrapper(&args)),
+        Some(_) => finish(launch::run_wrapper(&rest, &measure_opts)),
     }
 }
 
@@ -111,16 +120,29 @@ fn usage() {
     println!("commands:");
     println!("  fingerprint [--steam-root DIR | --game-dir DIR]");
     println!("                inspect a Necesse install and print pinned facts");
-    println!("  run [--steam-root DIR | --game-dir DIR] -- <command> [args...]");
+    println!("  run [measurement flags] -- <command> [args...]");
     println!("                launch a command through the runtime swapper");
+    println!("  report [--json] [--report DIR]");
+    println!("                print the last measurement report");
     println!("  env         print resolved XDG paths and build facts");
     println!("  version     print the version");
     println!("  help        this text");
     println!();
     println!("wrapper mode (Steam launch option `nativizer %command%`):");
-    println!("  nativizer <command> [args...]");
-    println!("    x86_64 host: fingerprint, print facts, exec the command untouched");
+    println!("  nativizer [measurement flags] <command> [args...]");
+    println!("    x86_64 host: fingerprint, measure, and run the command untouched");
     println!("    aarch64 host: swap in the ARM64 runtime, fall back on failure");
+    println!();
+    println!("measurement flags:");
+    println!("  --measure / --no-measure    force / disable measurement (default: on)");
+    println!("  --json                      JSON report on stdout (child stdout -> stderr)");
+    println!("  --observe                   force observation mode (FEX baseline A/B)");
+    println!("  --ignore-start SECS         warm-up to exclude (default 10)");
+    println!("  --interval SECS             sample period (default 1)");
+    println!("  --fps MODE                  auto|mangohud|marker|off (default auto)");
+    println!("  --fps-marker PREFIX         parse '<PREFIX> <fps>' lines from the child");
+    println!("  --report DIR                report directory (default <state>/measure)");
+    println!("  --verbose                   one measurement line per sample");
     println!();
     println!("environment:");
     println!("  NATIVIZER_FORCE_SWAP=1       x86_64 only: swap in a host JVM anyway");
@@ -130,14 +152,18 @@ fn usage() {
     println!("  NATIVIZER_NO_FALLBACK=1      do not re-exec the original command on failure");
     println!("  NATIVIZER_EXTRACT_DIR=<dir>  override the LWJGL extraction dir");
     println!("  NATIVIZER_LWJGL_VERSION=<v>  extraction dir version (default 3.4.1+2)");
+    println!("  NATIVIZER_MEASURE/JSON/OBSERVE/IGNORE_START/MEASURE_INTERVAL/FPS/");
+    println!("  NATIVIZER_FPS_MARKER/REPORT_DIR/MANGOHUD_LIB/NO_MANGOHUD/VERBOSE");
+    println!("                               measurement equivalents of the flags above");
     println!();
     println!("logs: ~/.local/state/nativizer/last-run.log, last-fallback.log");
+    println!("measurements: ~/.local/state/nativizer/measure/last.csv, last-report.*");
     println!();
     println!("fingerprint prints key=value lines; 'match=true' means the install");
     println!("matches the pinned (appid, buildid, lwjgl, steamworks4j) tuple.");
 }
 
-fn xdg_path(env_var: &str, fallback: &str) -> PathBuf {
+pub(crate) fn xdg_path(env_var: &str, fallback: &str) -> PathBuf {
     match env::var_os(env_var) {
         Some(value) if !value.is_empty() => PathBuf::from(value).join("nativizer"),
         _ => PathBuf::from(env::var_os("HOME").unwrap_or_default())

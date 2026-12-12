@@ -256,6 +256,21 @@ cmd_launcher_run() {
     set -e
     printf '%s\n' "$rc" > "$dir/exit-code"
     info "exit code: $rc"
+    local measure_dir="$HOME/.local/state/nativizer/measure"
+    if is_local && [[ -f "$measure_dir/last-report.json" ]]; then
+        mkdir -p "$dir/measure"
+        cp -a "$measure_dir"/last.csv "$measure_dir"/last-report.txt "$measure_dir"/last-report.json "$dir/measure/" 2>/dev/null || true
+        info "measurement: $dir/measure/last-report.json"
+    elif ! is_local; then
+        mkdir -p "$dir/measure"
+        local file
+        for file in last.csv last-report.json last-report.txt; do
+            # shellcheck disable=SC2086
+            ssh $ODIN_SSH_OPTS "$ODIN_DEST" "cat ~/.local/state/nativizer/measure/$file" \
+                > "$dir/measure/$file" 2>/dev/null || rm -f "$dir/measure/$file"
+        done
+        [[ -s "$dir/measure/last-report.json" ]] && info "measurement: $dir/measure/last-report.json"
+    fi
     info "artifacts: $dir"
     return "$rc"
 }

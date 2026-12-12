@@ -112,6 +112,75 @@ Common fallback reasons:
 | `early-exit:<code>` | The swapped game exited non-zero within the 10 s watchdog window. |
 | `spawn-error` | The replacement JVM could not be started. |
 
+## Measurements
+
+Every launch nativizer supervises is measured by default. When the game exits
+(or is stopped by `--timeout` / Steam), it prints a short report to stderr and
+keeps the per-second series:
+
+```text
+== nativizer measurement: swap · 10 samples · steady state 9.2 s (first 20.0 s ignored)
+   fps        29.5 avg   28.9 worst second   33.9 ms avg frame   [mangohud]
+   cpu game   0.78 cores (2.4% of 32)   26.3 CPU-ms/frame
+   ram        2.93 GB RSS (2.3% of 124.93 GB)   2.84 GB PSS
+   cpu        70.6 °C avg   73.0 °C max   3.07 GHz avg   [k10temp]
+   gpu        9% busy   24.7 W avg   63.0 °C   [amdgpu]
+   power      24.7 W avg (gpu)
+   energy     0.070 Wh   1.20 fps/W   0.836 J/frame
+   report     ~/.local/state/nativizer/measure/last.csv
+== end of measurement
+```
+
+What it captures (cheaply — `/proc`, `/sys` and an optional MangoHud CSV, no
+root): game CPU cores and CPU-ms/frame, RSS/PSS and the game's approximate share
+of physical RAM, system CPU/PSI, CPU/GPU temperatures, CPU/GPU power and clocks,
+battery watts and drain, framerate. Missing sensors become `note:` lines, never
+launch failures.
+
+### FPS
+
+* If a **host-architecture MangoHud** is installed, nativizer preloads it for
+  the game (`no_display`, logging only) and reads its 1 Hz CSV. On the
+  devcontainer the image ships `mangohud`; on a handheld, Armada's package.
+  Use `NATIVIZER_MANGOHUD_LIB=<path>` if it lives somewhere unusual.
+* If the game can print its own frame rate (`SIM_FPS 59.8`), pass
+  `--fps-marker=SIM_FPS`.
+* Otherwise `fps` is `null` with a note. `--fps=off` disables the MangoHud
+  preload (useful for a clean A/B baseline); `--fps=mangohud` requires it.
+
+### Flags and files
+
+| Flag | Meaning |
+| --- | --- |
+| `--measure` / `--no-measure` | force / disable measurement (default: on for supervised runs) |
+| `--ignore-start SECS` | warm-up excluded from the summary (default 10; use 30–60 for a real save load) |
+| `--json` | JSON report on stdout; the child's stdout is forwarded to stderr |
+| `--report DIR` | report directory (default `~/.local/state/nativizer/measure`) |
+| `--observe` | force observation mode on aarch64 (the FEX baseline) |
+| `--interval SECS` | sample period (default 1) |
+| `--verbose` | one measurement line per sample on stderr |
+
+Files (under the report dir): `last.csv` (per-second series, overwritten each
+run), `last-report.txt`, `last-report.json` (also checkpointed every 15 s, so a
+force-quit still leaves data) and `mangohud/<epoch>/` (raw MangoHud output).
+`last-run.log` gains `measure_*` facts. To read the last report later:
+
+```bash
+nativizer report              # text
+nativizer report --json       # JSON
+```
+
+On Intel, `--measure` observes the real depot; `NATIVIZER_FORCE_SWAP=1
+--measure` measures the same-arch JVM swap. On ARM64, `--observe` (x86 depot JRE
+under FEX) and the default swap use the same schema, so the delta is a `jq`/CSV
+subtraction.
+
+### Privacy
+
+Reports are runtime artifacts: `argv` may contain your `-datadir` path, and the
+game's own log has your Steam identity. Keep captured reports out of commits,
+issues and docs (`.clinerules/privacy-rules.md`).
+
 ## Developer environment variables
 
 These are for testing and debugging. Leave them unset in normal use.

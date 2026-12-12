@@ -25,9 +25,9 @@ libraries (including a real `SteamAPI.init()`). The devcontainer carries the
 toolchain and `bin/install-steam.sh` installs Steam on demand (the client needs
 an interactive login, so it is not baked into the image). `tools/odin` deploys
 and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
-has a working fingerprinter; the watchdog and fallback are next. `bin/run-necesse.sh`
-installs the actual game on demand and runs the unmodified depot inside the
-container, so the Intel baseline is reproducible too.
+is the launcher: fingerprinter, runtime swap, watchdog/fallback and measurement.
+`bin/run-necesse.sh` installs the actual game on demand and runs the unmodified
+depot inside the container, so the Intel baseline is reproducible too.
 
 ## First target
 
@@ -46,8 +46,8 @@ tools/odin/                deploy/run/collect harness for the ARM64 target
 swapper/                   the launcher itself (Rust; fingerprinter + Phase 1.5 runtime swap)
 steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
 manifests/                 per-game compatibility profiles
-doc/plans/                 design doc, target spec, recon notes, build & test guide
-doc/user-guide.md          install, Steam launch option, logs, developer flags
+doc/plans/                 design doc, target spec, recon notes, measurement plan, build & test guide
+doc/user-guide.md          install, Steam launch option, logs, measurements, developer flags
 ```
 
 ## Trying the launcher
@@ -69,6 +69,25 @@ NATIVIZER_FORCE_SWAP=1 nativizer %command%
 That replaces the depot's JRE with the system JVM and supervises the game. On
 ARM64 the same binary performs the real swap. Full instructions, log locations,
 fallback reasons and developer variables: `doc/user-guide.md`.
+
+## Measuring a run
+
+Every launch nativizer supervises is measured by default: per-second CPU, RAM
+(RSS/PSS and share of physical memory), temperatures, power/energy and FPS
+where MangoHud or a frame marker is available. On exit it prints a short report
+and writes `~/.local/state/nativizer/measure/last.csv` plus
+`last-report.txt`/`.json`:
+
+```bash
+just measure-sim 5 30     # windowed sim, marker FPS
+just measure-intel 90     # real depot, observation mode (needs Steam)
+just measure-swapped 90   # real depot, forced host-JVM swap
+nativizer report --json   # re-print the last report
+```
+
+`--json` emits the report on stdout, `--ignore-start SECS` skips the warm-up,
+and `--fps=off` gives an untouched baseline. Full details:
+`doc/plans/measure.md` and `doc/user-guide.md`.
 
 ## Building and testing
 

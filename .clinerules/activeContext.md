@@ -2,6 +2,19 @@
 
 ## Current Focus (as of 2026-12-12)
 
+**Phase 1.6 (measurement & reporting) is implemented and validated on Intel.**
+`swapper/src/measure.rs` samples the game process tree at 1 Hz (CPU cores,
+RSS/PSS and % of physical RAM, IO, system CPU/PSI, temperatures, RAPL/battery,
+GPU busy/clock/power, FPS via MangoHud CSV or `SIM_FPS` markers), writes
+`~/.local/state/nativizer/measure/last.csv`, prints a short summary on exit and
+emits the same as JSON with `--json`; `nativizer report` re-prints it. Observation
+mode now supervises+measures by default (`--no-measure` restores `exec`,
+`--observe` forces the FEX baseline on aarch64), and SIGTERM/INT/HUP produce a
+report before exiting. Validated: 35 unit tests, `just test`, sim marker and
+MangoHud FPS, the real depot (`fps=120.9`, RSS 2.10 GB/PSS 2.05 GB, 1.22 cores,
+temps/GPU watts, `steam=ok`, complete report on `--timeout`), and the ARM64
+cross-build under qemu. Plan/validation record: `doc/plans/measure.md`.
+
 **Phase 1 scaffolding is done and validated on Intel.** `probes/necesse-sim`
 (the renamed `necesse-probe`) is a real reproducer: Gradle wrapper 9.7.1,
 pinned LWJGL 3.4.1 (both x64 and arm64 natives), the game's
@@ -27,6 +40,25 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 
 ## Recent Changes
+
+- 2026-12-12: **Phase 1.6 implemented — measurement & reporting.** Added
+  `swapper/src/measure.rs` (std-only sampler: process-tree CPU, RSS/PSS and
+  approximate `%` of physical RAM via `/proc/meminfo`, IO, `/proc/stat`, PSI,
+  cpufreq, hwmon/thermal temps, RAPL/battery watts, amdgpu/msm/i915 sensors,
+  MangoHud CSV and `SIM_FPS` marker feeds, text/JSON/CSV reports,
+  `nativizer report`). `launch.rs` now shares one spawn/supervise path for
+  observation and swap, handles SIGTERM/INT/HUP (a `timeout` still writes the
+  final report), injects host-arch MangoHud (0.6.x needs
+  `libMangoHud_dlsym.so:libMangoHud.so`), and reports failed swap attempts
+  before the `exec` fallback. `main.rs` accepts leading measurement flags and
+  `report`. `necesse-sim` prints `SIM_FPS`; the devcontainer image installs
+  `mangohud`; `just test` has a headless JSON/RAM smoke assertion and new
+  `measure-sim`/`measure-intel`/`measure-swapped`/`report` recipes. Validated on
+  the real depot (`fps=120.9` via MangoHud, RSS 2.10 GB / PSS 2.05 GB, 1.22
+  cores, 76.8 °C CPU, 38.8 W GPU, `steam=ok`) and the aarch64 qemu path. Docs:
+  `doc/plans/measure.md`, `doc/user-guide.md`, `README.md`,
+  `doc/plans/build-and-test.md`, `swapper/README.md`.
+
 
 - 2026-12-12: **`just` + a repo `Justfile`.** `.devcontainer/Dockerfile` pins `just` **1.59.0** (`ARG JUST_VERSION`; upstream musl tarball verified against the release `SHA256SUMS`, because noble's apt `just` is 1.21) and the running container was given the same binary. The new root `Justfile` wraps the everyday loop: `just test` (PII guard, `cargo fmt --check`/`clippy`/`test`, sim `installDist` + headless `NecesseSim --no-steam --no-audio`, `shellcheck --severity=warning`), `just build-{sim,launcher,launcher-arm}`, `just run-n-intel [SECS] [game args]` (real depot, observation mode), `just run-n-swapped [SECS] [JAVA] [game args]` (forced host-JVM swap), `just run-n-arm [args]` (cross-build, then run on the device; qemu with `ODIN_LOCAL=1`). To back the last one, `tools/odin/odin.sh` gained `launcher-run [-- args]` + `remote/run-launcher.sh`, which pushes the aarch64 binary to `$ODIN_WORKDIR/nativizer/` and runs it under a timeout, collecting artifacts. Validated in the devcontainer: `just test` rc=0 (24 Rust tests), real depot observation `decision=inspect-only`/`verdict=PASS`, forced swap `verdict=PASS` on `/usr/lib/jvm/temurin-17-jdk-amd64/bin/java`, and `ODIN_LOCAL=1 just run-n-arm [env]` under qemu. Docs updated: `README.md`, `.devcontainer/README.md`, `doc/plans/build-and-test.md` (§2.1 recipes, §6.3 launcher), `tools/odin/README.md`.
 
@@ -58,7 +90,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Next Steps (ordered)
 
-1. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` after any change to the launch environment, the jars or the Steamworks wiring (see `doc/plans/build-and-test.md` §4).
+1. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
+   `just measure-intel 90`, which also writes the measurement report) after any
+   change to the launch environment, the jars or the Steamworks wiring (see
+   `doc/plans/build-and-test.md` §4).
 2. Build the aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and link it against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**; diff exported `Java_*` symbols against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`.
 3. Ship the pair through `SIM_PREEXTRACT` (or a shadow jar) and re-run the sim with `--steam` — first under qemu, then on the Odin 3 when it arrives.
 4. ~~Add the watchdog/fallback to `swapper/`~~ **done in Phase 1.5** — drive it from `tools/odin/odin.sh` with the sim's `--crash-early`, `--bad-jni` and `--steam-init-fail` flags, and add on-device runs.
@@ -78,6 +113,11 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 | Steamworks failure mode | **No offline start / no `--nosteam`.** `SteamAPI.init()` false → `NoticeJFrame`, `Could not load platform`, NPE on dispose, process hangs. On ARM64 Steam use the official SDK 1.64 lib and verify init; keep the stub/proxy only for x86-only Steam fallback. |
 | GLFW/window backend | Depot `libglfw.so` is X11-only (live maps show libX11/libGLX, no libwayland). Plan XWayland for v0.1; Wayland-native build only if Game Mode scanout requires it. |
 | ARM64 cross-compilation strategy | **Resolved.** `aarch64-unknown-linux-gnu` target + `aarch64-linux-gnu-gcc` from the devcontainer image; linker pinned in `swapper/.cargo/config.toml`; smoke test via `qemu-aarch64-static -L /usr/aarch64-linux-gnu`; real validation on-device. `cross`/zig not needed. |
+| Measurement scope | **Implemented (Phase 1.6).** Default-on for supervised launches; observation supervises+measures unless `--no-measure`; `--ignore-start` default 10 s; `--json` keeps stdout machine-readable (child stdout → stderr). |
+| FPS source | **MangoHud CSV first, markers second, `null` otherwise.** Host-arch ELF check; 0.6.x needs the dlsym shim preloaded; `mangoapp`'s gamescope queue is not a passive source. |
+| Game RAM | **RSS summed over the process tree + PSS of the largest member**, and `game_ram_pct = RSS / MemTotal` (`/proc/meminfo`); no root. |
+| Power basis | Battery while discharging → RAPL package + GPU → GPU-only, recorded in the report; RAPL `energy_uj` is root-only on the dev host. |
+| Observation mode now spawns | Needed for measurement/signals; exit code mirrored, `--no-measure` restores pure `exec`. |
 | Rust linking model (glibc vs. musl static) | Proposal wants a "single static ARM64 binary"; musl avoids glibc version coupling on Armada OS. Unvalidated. |
 | Steamworks scope for v0.1 | **Official ARM64 SDK first** on Armada/Steam Frame-style clients; rebuild the FAIR JNI and ship it with SDK 1.64 `libsteam_api.so`. Stub/proxy is fallback for x86-only Steam and fault injection, not the primary v0.1 goal. Startup still must not NPE (no offline mode). |
 | Manifest schema | Must align with `/etc/armada/game-tweaks.json`; schema not yet drafted. |
@@ -96,6 +136,23 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - Single `main` branch; commit messages are short lowercase summaries (e.g. `initial plan`).
 
 ## Learnings / Insights
+
+- MangoHud 0.6.9 (Ubuntu noble) silently fails to hook GL with only
+  `libMangoHud.so`; preloading `libMangoHud_dlsym.so` **before** it makes the
+  logger work. Newer builds expose `libMangoHud_shim.so` instead. Discovery
+  now returns the whole chain and checks the ELF machine first.
+- `mangoapp`'s FPS feed is a single-consumer SysV queue from gamescope, not
+  readable by a third party; MangoHud's in-process CSV (or a marker) is the
+  cheap source. This is why the report can legitimately have `fps: null`.
+- RAPL `energy_uj` is `0400 root` on this host, so package watts are usually
+  unavailable without root; battery (discharging) and amdgpu power are the
+  practical bases. Never escalate privileges for telemetry.
+- A terminated wrapper needs a SIGTERM handler or `timeout`/Steam quit loses
+  the final report; the sampler also checkpoints `last-report.json` every 15 s
+  for hard kills. Verify with `pgrep -x` that the game child is gone.
+- `/proc/<pid>/stat` RSS summed over the tree + `/proc/meminfo` gives a good
+  approximate game RAM share with no extra files; PSS (`smaps_rollup`) is only
+  read every 10th tick because it is the expensive one.
 
 - The old “ARM64 `libsteam_api.so` gap” is **resolved for ARM64 Steam clients**; the remaining Steamworks risk is rebuilding the FAIR `libsteamworks4j.so` and confirming init/interfaces on-device. Isolate that first in the probe.
 - FEX's software TSO is the main *performance* motivator (10%–35%+ CPU-bound), which argues for benchmarking CPU-heavy late-game saves, not just menus.

@@ -15,6 +15,7 @@ A shell inside it shows `REMOTE_CONTAINERS=true` and the repo mounted at
 | aarch64 cross toolchain | `aarch64-linux-gnu-gcc` / `g++` / binutils (`nm -D` for JNI export diffs) |
 | qemu | `qemu-aarch64-static` plus the `/usr/aarch64-linux-gnu` sysroot |
 | harness | `ssh`, `rsync`, `jq`, `shellcheck`, `ripgrep`, `file`, `gdb-multiarch` |
+| `mangohud` | 0.6.9.1 (amd64) for real FPS validation; nativizer preloads `libMangoHud_dlsym.so:libMangoHud.so` |
 | GUI/audio | X11/GL/ALSA/Pulse/Wayland **client** libs, so `necesse-sim` can open a window and play a tone |
 
 Run builds and tests directly in the container — **do not prefix commands with

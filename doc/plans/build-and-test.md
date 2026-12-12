@@ -58,6 +58,9 @@ shows the recipes). It wraps the commands used below:
 | `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |
 | `just run-n-swapped [SECS] [JAVA] [game args]` | the same with `NATIVIZER_FORCE_SWAP=1` and an optional `NATIVIZER_JAVA` |
 | `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `ODIN_LOCAL=1`) |
+| `just measure-sim [SECS] [FPS]` | measure the sim with its `SIM_FPS` markers (needs a display) |
+| `just measure-intel [SECS]` / `just measure-swapped [SECS]` | measured real depot runs (Steam needed) |
+| `just report [-- --json]` | re-print the last measurement report |
 
 The recipes assume the devcontainer; `run-n-intel`/`run-n-swapped` need a
 running, logged-in Steam client with the depot installed.
@@ -236,6 +239,29 @@ Facts land on stderr as `nativizer: key=value` and in
 `~/.local/state/nativizer/last-run.log`; fallbacks append to
 `last-fallback.log`. The real Intel depot can be exercised through the wrapper
 with `bin/run-necesse.sh --nativizer swapper/target/release/nativizer`.
+
+### Measurement runs
+
+Measurement is on by default for supervised launches, and `just test` includes a
+headless smoke assertion on the JSON report. Manual runs:
+
+```bash
+just measure-sim 5 30        # windowed sim, marker FPS, JSON on stdout
+just measure-intel 90        # real depot, observation, 30 s warm-up
+just measure-swapped 90      # real depot, forced host-JVM swap
+swapper/target/release/nativizer report --json
+```
+
+The devcontainer image installs Ubuntu's `mangohud` (0.6.9.1, amd64) so the FPS
+path is real on Intel; nativizer preloads `libMangoHud_dlsym.so` and
+`libMangoHud.so` (0.6.x needs the dlsym shim first) and reads the CSV under
+`~/.local/state/nativizer/measure/`. On the device use Armada's MangoHud
+package, or `--fps-marker=...` for the sim. Reports are runtime artifacts; do
+not commit them (`argv` may contain your `-datadir` path and the game log has
+your Steam identity).
+
+`bin/run-necesse.sh` also accepts `--measure`, `--no-measure` and
+`--ignore-start SECS`; it prints the report paths after the verdict.
 
 ### Cross-compile for ARM64
 

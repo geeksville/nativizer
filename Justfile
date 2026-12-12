@@ -24,7 +24,7 @@ default:
 # Build the Java reproducer into probes/necesse-sim/build/install/necesse-sim.
 [doc('Build the Java reproducer (necesse-sim installDist)')]
 build-sim:
-    cd {{sim}} && ./gradlew --console=plain installDist
+    cd {{sim}} && ./gradlew --console=plain -q installDist
 
 # Build the Intel (x86_64) launcher.
 [doc('Build the Intel (x86_64) launcher')]
@@ -38,14 +38,48 @@ build-launcher-arm:
 
 # shellcheck is limited to warnings because the existing scripts carry a few
 # info-level notes.
-[doc('PII guard, fmt/clippy/tests, sim build + headless run, shellcheck')]
-test: build-sim
+[doc('PII guard, fmt/clippy/tests, sim build + headless run, measurement smoke, shellcheck')]
+test: build-sim build-launcher
     tools/check-no-pii.sh
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
     shellcheck --severity=warning tools/odin/odin.sh tools/odin/remote/*.sh bin/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
+    report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
+    swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \
+      run -- java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim \
+      --headless --no-steam --no-audio --seconds 2 \
+      | jq -e '.schema == "nativizer.measure/1" and .metrics.game_rss_mb.count > 0 and .metrics.game_ram_pct.count > 0'
+
+# Measure the sim with its SIM_FPS markers (needs a display). Prints the JSON
+# report; the per-second CSV is next to it.
+[doc('Measure the sim with marker FPS (needs a display)')]
+measure-sim seconds="5" fps="30": build-sim build-launcher
+    report="$(mktemp -d)"; swapper/target/release/nativizer --measure --json --ignore-start=1 \
+      --fps=marker --fps-marker=SIM_FPS --report "$report" \
+      run -- java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim \
+      --seconds {{seconds}} --fps {{fps}} --no-steam --no-audio; \
+    echo "measurement report: $report/last-report.json" >&2
+
+# Real depot through nativizer on Intel with measurement on (needs Steam).
+# WARNS: the 30 s ignore-start skips menus/loading; raise it for a real soak.
+[doc('Real depot through nativizer, measured observation mode (needs Steam)')]
+measure-intel timeout="90": build-launcher
+    NATIVIZER_MEASURE=1 NATIVIZER_IGNORE_START=30 NATIVIZER_FPS=auto \
+      bin/run-necesse.sh --timeout "{{timeout}}" --nativizer {{launcher}}
+
+# Same, with the forced host-JVM swap, to compare the measured swap path.
+[doc('Real depot through nativizer, measured forced swap (needs Steam)')]
+measure-swapped timeout="90" java="": build-launcher
+    if [[ -n "{{java}}" ]]; then export NATIVIZER_JAVA="{{java}}"; fi; \
+    NATIVIZER_MEASURE=1 NATIVIZER_IGNORE_START=30 NATIVIZER_FPS=auto NATIVIZER_FORCE_SWAP=1 \
+      bin/run-necesse.sh --timeout "{{timeout}}" --nativizer {{launcher}}
+
+# Re-print the last text or JSON measurement report.
+[doc('Print the last measurement report (text; or use -- --json)')]
+report *args: build-launcher
+    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; {{launcher}} report "$@"
 
 # Launch the real depot through nativizer in observation mode (x86_64 default:
 # fingerprint, print facts, then exec Steam's original command untouched).

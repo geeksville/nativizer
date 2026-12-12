@@ -5,7 +5,7 @@
 - **Repo / working dir:** `/var/home/kevinh/development/games/nativizer` (git branch `main`)
 - **Deliverable name:** `nativizer` (canonical). The older working name `armada-native-swap` is retired, including in XDG paths (`~/.config/nativizer/`, `~/.local/share/nativizer/`, `~/.local/state/nativizer/`).
 - **Scope source of truth:** `doc/plans/idea.md` — "Revised Project Proposal: `nativizer`", committed as `ede9bcd initial plan` by Kevin Hester (2026-12-12).
-- **State:** Phases 0–1 plus Phase 1.5 in place: recon tooling, the pinned Target Spec, `probes/necesse-sim`, `tools/odin`, the Rust `swapper/` launcher (fingerprinter + `%command%` runtime swap/watchdog/fallback), `doc/user-guide.md`, and a validated `.devcontainer/`. CI not yet set up.
+- **State:** Phases 0–1, 1.5 and 1.6 in place: recon tooling, the pinned Target Spec, `probes/necesse-sim`, `tools/odin`, the Rust `swapper/` launcher (fingerprinter + `%command%` runtime swap/watchdog/fallback + measurement/reporting), `doc/user-guide.md`, `doc/plans/measure.md`, and a validated `.devcontainer/`. CI not yet set up.
 
 ## One-liner
 
@@ -58,10 +58,10 @@ nativizer/                        # repo root
 ├── tools/odin/                   # deploy/run/collect harness for the ARM64 target
 │   ├── odin.sh
 │   └── remote/{facts.sh,run-sim.sh}
-├── swapper/                      # Rust launcher: fingerprinter + Phase 1.5 swap/watchdog
+├── swapper/                      # Rust launcher: fingerprinter + runtime swap/watchdog + measurement
 │   ├── Cargo.toml
 │   ├── .cargo/config.toml        # aarch64 linker
-│   └── src/main.rs
+│   └── src/{main.rs,launch.rs,measure.rs}
 ├── steam-proxy/                  # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                    # per-AppID / per-SoC compatibility profiles
 ├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon, build & test

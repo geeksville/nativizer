@@ -34,11 +34,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // wrapper when the harness (or Steam) terminates it.
 const PR_SET_PDEATHSIG: i32 = 1;
 const SIGTERM: i32 = 15;
+const SIGINT: i32 = 2;
 
 unsafe extern "C" {
     fn prctl(option: i32, ...) -> i32;
 }
 
+use crate::measure;
 use crate::{
     classify_depot, find_default_steam_root, fingerprint_game_dir, fingerprint_steam_root, Depot,
     Fingerprint, APPID,
@@ -199,6 +201,7 @@ fn depot_arch(depot: Depot) -> Option<&'static str> {
 /// * x86_64 hosts observe by default; a swap needs `NATIVIZER_FORCE_SWAP=1`
 ///   (same-architecture mechanism proof with a different JVM).
 /// * aarch64 hosts swap by default and fall back on any pin mismatch.
+#[cfg(test)]
 fn choose_mode(
     host_arch: &str,
     force: bool,
@@ -206,6 +209,20 @@ fn choose_mode(
     scoped: bool,
     fingerprint: Option<&Fingerprint>,
 ) -> Mode {
+    choose_mode_opts(host_arch, force, java_present, scoped, fingerprint, false)
+}
+
+fn choose_mode_opts(
+    host_arch: &str,
+    force: bool,
+    java_present: bool,
+    scoped: bool,
+    fingerprint: Option<&Fingerprint>,
+    observe: bool,
+) -> Mode {
+    if observe {
+        return Mode::Inspect;
+    }
     let supported = matches!(host_arch, "x86_64" | "aarch64");
     let should_swap = force || host_arch == "aarch64";
     if !should_swap {
@@ -575,6 +592,7 @@ fn pump_stream<R: Read + Send + 'static>(
     to_stderr: bool,
     marker_seen: Arc<AtomicBool>,
     marker_name: Arc<Mutex<Option<String>>>,
+    fps_feed: Option<Arc<Mutex<measure::MarkerFeed>>>,
 ) {
     let mut reader = BufReader::new(reader);
     let mut buffer = Vec::new();
@@ -593,6 +611,11 @@ fn pump_stream<R: Read + Send + 'static>(
             }
             marker_seen.store(true, Ordering::SeqCst);
         }
+        if let Some(feed) = &fps_feed {
+            if let Ok(mut feed) = feed.lock() {
+                feed.observe(&line);
+            }
+        }
         if to_stderr {
             eprint!("{line}");
             let _ = io::stderr().flush();
@@ -607,33 +630,63 @@ struct Outcome {
     status: Option<i32>,
     marker: Option<String>,
     elapsed: Duration,
+    stopped: Option<i32>,
 }
 
 fn supervise(
     child: &mut Child,
     marker_seen: Arc<AtomicBool>,
     marker_name: Arc<Mutex<Option<String>>>,
+    mut sampler: Option<&mut measure::Sampler>,
+    fps_feed: Option<&Arc<Mutex<measure::MarkerFeed>>>,
+    mangohud: &mut Option<measure::MangohudFeed>,
 ) -> io::Result<Outcome> {
     let start = Instant::now();
+    let mut stopped = None;
     let status = loop {
+        if let Some(signal) = measure::stop_signal() {
+            stopped = Some(signal);
+            break None;
+        }
         if marker_seen.load(Ordering::SeqCst) {
             break None;
         }
         match child.try_wait()? {
             Some(status) => break Some(status),
-            None => thread::sleep(Duration::from_millis(50)),
+            None => {
+                if let Some(sampler) = sampler.as_deref_mut() {
+                    let now = Instant::now();
+                    if sampler.due(now) {
+                        sampler.tick(now, fps_feed, mangohud);
+                    }
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
         }
     };
-    let marker = marker_name.lock().ok().and_then(|slot| slot.clone());
-    let elapsed = start.elapsed();
-    if status.is_none() {
+    if stopped.is_some() {
+        measure::terminate_child(child.id(), SIGTERM);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if child.try_wait()?.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if child.try_wait()?.is_none() {
+            measure::terminate_child(child.id(), measure::SIGKILL);
+        }
+        let _ = child.wait();
+    } else if status.is_none() {
         let _ = child.kill();
         let _ = child.wait();
     }
+    let marker = marker_name.lock().ok().and_then(|slot| slot.clone());
     Ok(Outcome {
         status: status.and_then(|status| status.code()),
         marker,
-        elapsed,
+        elapsed: start.elapsed(),
+        stopped,
     })
 }
 
@@ -672,52 +725,123 @@ fn fallback_or_exit(
     exec_original(argv)
 }
 
-fn launch_swapped(
+#[allow(clippy::too_many_arguments)]
+fn spawn_supervised(
     argv: &[String],
-    java_index: usize,
-    java: &Path,
-    host_arch: &str,
+    java_index: Option<usize>,
+    java: Option<&Path>,
+    sanitise_env: bool,
+    mode: &str,
+    measure_opts: &measure::Options,
     report: &mut Report,
+    allow_fallback: bool,
     no_fallback: bool,
 ) -> io::Result<ExitCode> {
-    report.set("java", java.display().to_string());
-    report.set("depot_java", argv[java_index].clone());
+    let host_arch = env::consts::ARCH;
+    let report_dir = measure::report_dir(measure_opts);
+    if let Some(java) = java {
+        report.set("java", java.display().to_string());
+        let index = java_index.expect("a JVM override needs its argv index");
+        report.set("depot_java", argv[index].clone());
+    }
 
-    if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
-        let dir = PathBuf::from(dir);
-        match shadow_natives(&dir, host_arch) {
-            Ok((target, names)) => {
-                report.set("steamworks_lib", dir.display().to_string());
-                report.set("extraction_dir", target.display().to_string());
-                report.set(
-                    "steamworks_shadowed",
-                    if names.is_empty() {
-                        "<no .so files>".to_string()
-                    } else {
-                        names.join(",")
-                    },
-                );
-            }
-            Err(err) => {
-                eprintln!("nativizer: steamworks shadow failed: {err}");
-                return fallback_or_exit(argv, "steamworks-lib-error", no_fallback, report, 1);
+    if sanitise_env {
+        if let Some(dir) = env::var_os(ENV_STEAMWORKS_LIB) {
+            let dir = PathBuf::from(dir);
+            match shadow_natives(&dir, host_arch) {
+                Ok((target, names)) => {
+                    report.set("steamworks_lib", dir.display().to_string());
+                    report.set("extraction_dir", target.display().to_string());
+                    report.set(
+                        "steamworks_shadowed",
+                        if names.is_empty() {
+                            "<no .so files>".to_string()
+                        } else {
+                            names.join(",")
+                        },
+                    );
+                }
+                Err(err) => {
+                    eprintln!("nativizer: steamworks shadow failed: {err}");
+                    return fallback_or_exit(argv, "steamworks-lib-error", no_fallback, report, 1);
+                }
             }
         }
     }
+
+    let mh_plan = if measure_opts.enabled {
+        match measure::mangohud_plan(measure_opts, host_arch, &report_dir, sanitise_env) {
+            Ok(plan) => plan,
+            Err(err) => {
+                eprintln!("nativizer: mangohud: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    match (&mh_plan, measure_opts.fps_marker.as_deref()) {
+        (Some(plan), _) => {
+            report.set(
+                "fps_source",
+                if plan.injected {
+                    "mangohud"
+                } else {
+                    "mangohud-existing"
+                },
+            );
+            report.set("mangohud_lib", plan.preload.clone());
+            report.set("mangohud_dir", plan.run_dir.display().to_string());
+        }
+        (None, Some(prefix)) => {
+            report.set("fps_source", "marker");
+            report.set("fps_marker", prefix);
+        }
+        (None, None) => {
+            report.set("fps_source", "none");
+        }
+    }
+    report.set("measure", measure_opts.enabled.to_string());
+    report.set("measure_mode", mode);
     report.emit();
 
     let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
-    args[java_index] = java.as_os_str().to_owned();
+    if let (Some(index), Some(java)) = (java_index, java) {
+        args[index] = java.as_os_str().to_owned();
+    }
     let program = args.remove(0);
     let mut command = Command::new(program);
     command
         .args(args)
-        .env_remove("LD_PRELOAD")
-        .env_remove("LD_LIBRARY_PATH")
-        .env("NATIVIZER_SWAPPED", "1")
-        .env("NATIVIZER_RUNTIME", java.as_os_str())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if sanitise_env {
+        command
+            .env_remove("LD_PRELOAD")
+            .env_remove("LD_LIBRARY_PATH")
+            .env("NATIVIZER_SWAPPED", "1");
+        if let Some(java) = java {
+            command.env("NATIVIZER_RUNTIME", java.as_os_str());
+        }
+    }
+    if let Some(plan) = &mh_plan {
+        let mut preload = if sanitise_env {
+            String::new()
+        } else {
+            env::var("LD_PRELOAD").unwrap_or_default()
+        };
+        if plan.injected {
+            if !preload.is_empty() {
+                preload.push(':');
+            }
+            preload.push_str(&plan.preload);
+        }
+        if !preload.is_empty() {
+            command.env("LD_PRELOAD", preload);
+        }
+        command.env("MANGOHUD", "1");
+        command.env("MANGOHUD_CONFIG", &plan.config);
+    }
     unsafe {
         command.pre_exec(|| {
             // If nativizer is killed (watchdog, `timeout`, Steam quit), take
@@ -730,31 +854,69 @@ fn launch_swapped(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
-            eprintln!("nativizer: cannot start {}: {err}", java.display());
-            return fallback_or_exit(argv, "spawn-error", no_fallback, report, 1);
+            eprintln!("nativizer: cannot start {}: {err}", argv[0]);
+            return if allow_fallback {
+                fallback_or_exit(argv, "spawn-error", no_fallback, report, 1)
+            } else {
+                Ok(ExitCode::from(1))
+            };
         }
     };
 
     let marker_seen = Arc::new(AtomicBool::new(false));
     let marker_name = Arc::new(Mutex::new(None));
+    let fps_feed = if measure_opts.enabled {
+        measure_opts
+            .fps_marker
+            .clone()
+            .map(|prefix| Arc::new(Mutex::new(measure::MarkerFeed::new(Some(prefix)))))
+    } else {
+        None
+    };
+    let mut mangohud_feed = mh_plan.map(|plan| measure::MangohudFeed::new(plan.run_dir));
+    let mut sampler = if measure_opts.enabled {
+        let sampler = measure::Sampler::new(measure_opts, child.id(), &report_dir, mode, argv);
+        for (key, value) in sampler.facts() {
+            eprintln!("nativizer: {key}={value}");
+            report.set(&key, value);
+        }
+        report.sync();
+        Some(sampler)
+    } else {
+        None
+    };
+
+    let to_stderr = measure_opts.json;
     if let Some(stdout) = child.stdout.take() {
         let seen = Arc::clone(&marker_seen);
         let name = Arc::clone(&marker_name);
-        thread::spawn(move || pump_stream(stdout, false, seen, name));
+        let feed = fps_feed.clone();
+        thread::spawn(move || pump_stream(stdout, to_stderr, seen, name, feed));
     }
     if let Some(stderr) = child.stderr.take() {
         let seen = Arc::clone(&marker_seen);
         let name = Arc::clone(&marker_name);
-        thread::spawn(move || pump_stream(stderr, true, seen, name));
+        let feed = fps_feed.clone();
+        thread::spawn(move || pump_stream(stderr, true, seen, name, feed));
     }
 
-    let outcome = supervise(&mut child, Arc::clone(&marker_seen), marker_name)?;
+    let outcome = supervise(
+        &mut child,
+        Arc::clone(&marker_seen),
+        marker_name,
+        sampler.as_mut(),
+        fps_feed.as_ref(),
+        &mut mangohud_feed,
+    )?;
     report.set(
         "child_exit",
-        outcome
-            .status
-            .map(|code| code.to_string())
-            .unwrap_or_else(|| "<signal>".to_string()),
+        match outcome.status {
+            Some(code) => code.to_string(),
+            None => outcome
+                .stopped
+                .map(|signal| format!("signal:{signal}"))
+                .unwrap_or_else(|| "<signal>".to_string()),
+        },
     );
     report.set(
         "child_seconds",
@@ -762,34 +924,69 @@ fn launch_swapped(
     );
     report.sync();
 
-    if let Some(marker) = outcome.marker {
-        let reason = format!("failure-marker:{marker}");
-        return fallback_or_exit(argv, &reason, no_fallback, report, 1);
-    }
-    match outcome.status {
-        Some(0) => Ok(ExitCode::SUCCESS),
-        Some(code) if outcome.elapsed < WATCHDOG_WINDOW => {
-            let reason = format!("early-exit:{code}");
-            fallback_or_exit(argv, &reason, no_fallback, report, code as u8)
+    let fallback_reason = if allow_fallback {
+        if let Some(marker) = &outcome.marker {
+            Some(format!("failure-marker:{marker}"))
+        } else if outcome.stopped.is_some() {
+            None
+        } else if let Some(code) = outcome.status {
+            if code != 0 && outcome.elapsed < WATCHDOG_WINDOW {
+                Some(format!("early-exit:{code}"))
+            } else {
+                None
+            }
+        } else if outcome.elapsed < WATCHDOG_WINDOW {
+            Some("early-signal".to_string())
+        } else {
+            None
         }
-        _ if outcome.elapsed < WATCHDOG_WINDOW => {
-            // Signalled before the watchdog window: re-run the original.
-            fallback_or_exit(argv, "early-signal", no_fallback, report, 1)
+    } else {
+        None
+    };
+
+    if let Some(sampler) = sampler.as_ref() {
+        let end = measure::EndState {
+            exit: outcome.status,
+            signal: outcome.stopped,
+            fallback: fallback_reason.clone(),
+            marker: outcome.marker.clone(),
+        };
+        let summary = sampler.snapshot(true, Some(end));
+        measure::emit(&summary, measure_opts);
+        for (key, value) in measure::facts(&summary) {
+            eprintln!("nativizer: {key}={value}");
+            report.set(&key, value);
         }
-        status => Ok(exit_code(status)),
+        report.sync();
     }
+
+    if let Some(reason) = fallback_reason {
+        let code = outcome.status.unwrap_or(1).clamp(1, 255) as u8;
+        return fallback_or_exit(argv, &reason, no_fallback, report, code);
+    }
+    if let Some(signal) = outcome.stopped {
+        return Ok(ExitCode::from(if signal == SIGINT { 130 } else { 143 }));
+    }
+    Ok(exit_code(outcome.status))
 }
 
 /// Entry point for `nativizer run` and for wrapper mode (`nativizer %command%`).
-pub(crate) fn run_command(argv: &[String], hints: &Hints) -> io::Result<ExitCode> {
+pub(crate) fn run_command(
+    argv: &[String],
+    hints: &Hints,
+    measure_opts: &measure::Options,
+) -> io::Result<ExitCode> {
     let host_arch = env::consts::ARCH;
     let force = env_flag(ENV_FORCE_SWAP);
     let no_fallback = env_flag(ENV_NO_FALLBACK);
+    measure::install_stop_handlers();
 
     let mut report = Report::new();
     report.set("version", env!("CARGO_PKG_VERSION"));
     report.set("host_arch", host_arch);
     report.set("force_swap", force.to_string());
+    report.set("observe", measure_opts.observe.to_string());
+    report.set("measure", measure_opts.enabled.to_string());
     report.set("command", shell_join(argv));
     let log_path = report.log_path.display().to_string();
     report.set("log", log_path);
@@ -819,18 +1016,38 @@ pub(crate) fn run_command(argv: &[String], hints: &Hints) -> io::Result<ExitCode
             .unwrap_or_else(|| "<none>".to_string()),
     );
 
-    let mode = choose_mode(
+    let mode = choose_mode_opts(
         host_arch,
         force,
         java_index.is_some(),
         probe.scoped,
         probe.fingerprint.as_ref(),
+        measure_opts.observe,
     );
     match mode {
         Mode::Inspect | Mode::AlreadyNative => {
-            report.set("decision", mode.as_str());
-            report.emit();
-            exec_original(argv)
+            let label = if measure_opts.observe {
+                "observe"
+            } else {
+                mode.as_str()
+            };
+            report.set("decision", label);
+            if measure_opts.enabled {
+                spawn_supervised(
+                    argv,
+                    None,
+                    None,
+                    false,
+                    label,
+                    measure_opts,
+                    &mut report,
+                    false,
+                    no_fallback,
+                )
+            } else {
+                report.emit();
+                exec_original(argv)
+            }
         }
         Mode::Fallback(reason) => {
             report.set("decision", format!("fallback-{reason}"));
@@ -846,21 +1063,36 @@ pub(crate) fn run_command(argv: &[String], hints: &Hints) -> io::Result<ExitCode
             };
             report.set("decision", "swap");
             let index = java_index.expect("choose_mode guaranteed a JVM");
-            launch_swapped(argv, index, &java, host_arch, &mut report, no_fallback)
+            spawn_supervised(
+                argv,
+                Some(index),
+                Some(&java),
+                true,
+                "swap",
+                measure_opts,
+                &mut report,
+                true,
+                no_fallback,
+            )
         }
     }
 }
 
-pub(crate) fn cmd_run(args: &[String]) -> io::Result<ExitCode> {
+pub(crate) fn cmd_run(args: &[String], measure_opts: &measure::Options) -> io::Result<ExitCode> {
+    let mut opts = measure_opts.clone();
     let mut hints = Hints::default();
     let mut command: Option<Vec<String>> = None;
     let mut index = 0;
     while index < args.len() {
+        if args[index] == "--" {
+            command = Some(args[index + 1..].to_vec());
+            break;
+        }
+        if let Some(next) = measure::parse_one(&mut opts, args, index)? {
+            index = next;
+            continue;
+        }
         match args[index].as_str() {
-            "--" => {
-                command = Some(args[index + 1..].to_vec());
-                break;
-            }
             "--steam-root" => {
                 index += 1;
                 hints.steam_root =
@@ -891,12 +1123,15 @@ pub(crate) fn cmd_run(args: &[String]) -> io::Result<ExitCode> {
             ))
         }
     };
-    run_command(&command, &hints)
+    run_command(&command, &hints, &opts)
 }
 
 /// Wrapper mode: the arguments are Steam's `%command%`.
-pub(crate) fn run_wrapper(argv: &[String]) -> io::Result<ExitCode> {
-    run_command(argv, &Hints::default())
+pub(crate) fn run_wrapper(
+    argv: &[String],
+    measure_opts: &measure::Options,
+) -> io::Result<ExitCode> {
+    run_command(argv, &Hints::default(), measure_opts)
 }
 
 #[cfg(test)]
@@ -1114,9 +1349,10 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_command_at_the_cli_boundary() {
-        assert!(cmd_run(&args(&["--"])).is_err());
-        assert!(cmd_run(&args(&["--steam-root"])).is_err());
-        assert!(cmd_run(&args(&["java", "-jar", "x.jar"])).is_err());
+        let opts = measure::Options::default();
+        assert!(cmd_run(&args(&["--"]), &opts).is_err());
+        assert!(cmd_run(&args(&["--steam-root"]), &opts).is_err());
+        assert!(cmd_run(&args(&["java", "-jar", "x.jar"]), &opts).is_err());
     }
 
     #[test]
