@@ -1,0 +1,76 @@
+# System Patterns
+
+## Architecture Overview
+
+```text
+Steam / Armada Game Mode launch
+        │  (launch option: `armada-native-swap %command%`
+        │   or chained from /usr/libexec/armada/armada-game-launch)
+        ▼
+┌──────────────────────────────────────────────────────────┐
+│ armada-native-swap (static ARM64 binary)                 │
+│  1 Fingerprinter ──► install facts (jar, manifest, libs) │
+│  2 Manifest lookup ─► /etc/armada/native-swap.json       │
+│                       + ~/.config/.../overrides.json     │
+│  3 Runtime resolver ► ~/.local/share/.../runtimes/       │
+│  4 Env & save bridge ► LD_PRELOAD strip, Mesa vars,      │
+│                         canonical save tree              │
+│  5 Watchdog launch ──► spawn native ARM64 `java`         │
+│         │ success (alive > 10 s)                         │
+│         │ failure (non-zero exit < 10 s, ULE, SIGSEGV)   │
+│         ▼                                                │
+│ log → last-fallback.log → exec original %command% (FEX)  │
+└──────────────────────────────────────────────────────────┘
+        │ native path
+        ▼
+OpenJDK 17 aarch64 + LWJGL 3.3.x linux-arm64 natives
++ ARM64 libsteamworks4j.so ──► (v0.1) local stub
+                              └► (v0.2) Unix-socket bridge
+                                        │
+                                 steam-api-proxy-x86_64 (under FEX)
+                                        │
+                                 Valve libsteam_api.so (x86_64)
+```
+
+## Component Responsibilities
+
+| Component | Responsibility |
+| --- | --- |
+| Fingerprinter | Inspect `SteamAppId`, locate main `.jar`, read `META-INF/MANIFEST.MF`, parse bundled `lwjgl-*.jar` / `steamworks4j-*.jar` versions, classify depot (Linux x86_64 vs. Windows/Proton). Target budget: **<20 ms**. |
+| Compatibility registry | Layered JSON: system `/etc/armada/native-swap.json`, user `~/.config/armada-native-swap/overrides.json`; keys `(steam_appid, lwjgl_version, steamworks4j_version)` → profile + runtime pin. Mirrors Armada `game-tweaks.json` conventions. |
+| Runtime resolver | Map profile → pinned ARM64 toolchain in `~/.local/share/armada-native-swap/runtimes/` (OpenJDK 17 aarch64, LWJGL 3.3.x `linux-arm64` `.so`s, matching aarch64 `libsteamworks4j.so`). |
+| Env & save bridge | Strip x86 `LD_PRELOAD` (Steam x86 overlay hooks), reconcile Proton vs. Linux save paths with backup-first, apply per-SoC Mesa/GLFW variables. |
+| Watchdog launcher | Spawn native `java` with the game's original JVM flags + `-Dorg.lwjgl.librarypath=<arm64_natives>`; supervise for ~10 s; on failure log diagnostics and `exec` the original FEX `%command%`. |
+| `necesse-probe` | Reproducer app exercising JVM/native loading, GL+Gamescope scanout, gamepad+OpenAL, steamworks4j JNI; `--crash-early` / `--bad-jni` flags for deterministic fault injection; packaged with `mock-depot/` for wrapper tests. |
+| `steam-proxy/` (v0.2) | `steam-api-proxy-x86_64` (FEX side, loads real Valve lib) + ARM64 `libsteam_api.so` shim speaking over a Unix domain socket. |
+
+## Key Design Patterns
+
+1. **Adapter / strategy per engine.** Java/LWJGL is the first adapter; LÖVE2D, .NET/FNA, Godot, Unity Mono slot into the same fingerprinter → resolver → launcher interfaces. Core (fingerprint, runtime cache, save bridge, watchdog) stays engine-agnostic.
+2. **Fail-safe supervisor (watchdog + exec fallback).** Native child runs under a timeout/non-zero-exit rule; fallback replaces the process image via `exec` so Gamescope/Steam see the expected single game process.
+3. **Layered configuration merge.** System registry overlaid by user overrides, like Armada's own tweak files; deterministic precedence, no network fetch at launch.
+4. **Immutable inputs.** Game depot files are read-only inputs; all derived state lives in the wrapper's own XDG directories.
+5. **Fault injection for testability.** Probe CLI flags let the wrapper's failure paths be exercised on demand instead of waiting for organic crashes.
+6. **Mock fixtures over copyrighted assets.** `mock-depot/` mimics Necesse's layout using an x86_64 JRE, enabling CI tests of fingerprint/fallback without game files.
+7. **Out-of-process bridge for vendor binaries (v0.2).** Emulated x86 vendor lib stays in its own process; only a thin, stable ABI crosses the socket, avoiding mixed-arch address-space hacks.
+8. **Environment sanitization layer.** Central policy for `LD_PRELOAD`, Mesa/GLFW variables, so scanout-critical settings are applied consistently and no x86 artifact leaks into the native process.
+
+## Critical Implementation Paths
+
+- **Native success path:** fingerprint match → profile found → runtime present → env sanitized → spawn ARM64 java → survives watchdog window → wrapper waits and mirrors exit code.
+- **Fallback path (version/manifest miss):** fail fast *before* spawning; log reason; `exec` original command untouched.
+- **Fallback path (early crash):** non-zero exit or signal within ~10 s → capture diagnostic (`UnsatisfiedLinkError`, `SIGSEGV`, stderr tail) to `last-fallback.log` → `exec` original command.
+- **Steamworks degradation:** `SteamAPI.init()` false → decide per probe findings whether the game tolerates offline start (fallback to stub/`--nosteam`-style behavior) or must abort to FEX.
+- **Save reconciliation:** compare mtimes of Proton (`compatdata/1169040/pfx/drive_c/users/steamuser/AppData/Roaming/Necesse/`) and native (`~/.config/Necesse/`) trees; backup the newer tree; bind/point both launch paths at one canonical save tree.
+
+## Filesystem & Runtime Locations
+
+- System config: `/etc/armada/native-swap.json`; Armada integration: `/etc/armada/game-tweaks.json`, `/usr/libexec/armada/armada-game-launch`.
+- User config: `~/.config/armada-native-swap/overrides.json`.
+- Runtime cache: `~/.local/share/armada-native-swap/runtimes/<pinned>/`.
+- State/logs: `~/.local/state/armada-native-swap/last-fallback.log`.
+
+## Verification Hooks
+
+- `drm_info` for direct-scanout verification; `mangoapp` CSV frametimes with HUD hidden; `perf` flamegraphs for FEX-vs-native comparisons.
+- A/B toggles: `MESA_LOADER_DRIVER_OVERRIDE=zink` (vs. Freedreno), `TU_DEBUG=noubwc`, `MESA_GLTHREAD=true`, `MESA_SHADER_CACHE_MAX_SIZE=4G`, Wayland vs. XWayland GLFW backend.
