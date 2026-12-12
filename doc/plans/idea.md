@@ -28,20 +28,25 @@ Building a tiny **"Hello World" Java + LWJGL GUI + Steamworks reproducer (`neces
 > * Fingerprinting must key on **Steam buildid + LWJGL 3.4.1 + steamworks4j
 >   1.10.2-FAIR**, not just jar filenames.
 >
-> **Feasibility verdict: plausible, but the Steamworks stub — not the Java
-> swap — is the gating risk.** The premise is sound: Necesse's game logic is
-> platform-independent bytecode, and the x86_64 JRE, LWJGL natives and
-> Steamworks JNI are runtime components that can be replaced by ARM64 builds
-> without touching `Necesse.jar`. Direction check: this replaces **x86_64
-> libraries with ARM64 libraries**, not ARM libraries with Intel; no machine
-> code translation or bytecode patching is involved. The performance upside
-> (no second JIT, no FEX software TSO, native GL/AL) remains credible but is
-> still unmeasured on Adreno hardware.
+> **Update (2026-12-12, later the same day): Steamworks ARM64 is now official.**
+> Steamworks SDK 1.63 (2025-11-19) added `linuxarm64` and `androidarm64`
+> libraries. SDK 1.64 (2026-03-11) has **exact interface-version parity** with
+> Necesse's bundled x86 `libsteam_api.so`, and Armada OS already ships an
+> **ARM64 Steam client** (`~/.steam/sdkarm64 -> .../Steam/linuxarm64`). Details
+> and sources: `doc/plans/steamworks-arm64-recon.md`. The official SDK 1.64
+> ARM64 `libsteam_api.so` replaces the stub as the primary v0.1 path; the
+> stub/proxy is demoted to fallback and fault injection.
 >
-> What changes is the v0.1 bar: it must satisfy enough of the Steamworks API
-> that Necesse's startup path does not NPE, and the watchdog must detect the
-> "Steam init failed + dialog + hang" state quickly instead of waiting for a
-> non-zero exit.
+> **Feasibility verdict: more plausible than the original note.** The core
+> swap is sound, and the “no ARM64 Steamworks” blocker is gone for ARM64 Steam
+> clients. The remaining gates are the FAIR JNI rebuild (369 symbols),
+> deterministic classpath shadowing, ARM graphics/scanout, and a measurable
+> late-game performance win. Direction check: this replaces **x86_64 libraries
+> with ARM64 libraries**, not ARM libraries with Intel; no machine code
+> translation or bytecode patching is involved.
+>
+> The watchdog is still needed: Necesse has no offline mode, so an init or JNI
+> failure still produces the steamfailed dialog/hang.
 
 ---
 
@@ -59,7 +64,7 @@ Because *Necesse*'s game logic resides in platform-independent bytecode (`Necess
 
 Two verified caveats sharpen the claim:
 
-* **Steamworks is mandatory.** The game calls `SteamAPI.loadLibraries(...)`, `SteamAPI.restartAppIfNecessary(1169040)` and `SteamAPI.init()` before it creates its window. Valve does not ship an ARM64 `libsteam_api.so`, and the bundled `steamworks4j` JNI is x86_64-only. The native stack therefore needs an ARM64 Steamworks implementation (stub in v0.1, proxy in v0.2) that returns true from init.
+* **Steamworks is mandatory.** The game calls `SteamAPI.loadLibraries(...)`, `SteamAPI.restartAppIfNecessary(1169040)` and `SteamAPI.init()` before it creates its window. Valve now ships ARM64 Steamworks libraries (SDK 1.63+), and Armada ships an ARM64 Steam client, so the remaining work is rebuilding the custom `steamworks4j` JNI for `aarch64` and loading Valve's ARM64 `libsteam_api.so` through the game's loader. The installed game still bundles only x86_64 natives, so the swap is real; it is no longer blocked by a missing Valve library.
 * **The performance claim is still a hypothesis.** Removing the nested JIT and FEX's software TSO should help CPU-bound simulation, but the exact gain on Adreno 740/830 must be measured with the probe and a late-game world, not inferred from menu framerates.
 
 ---
@@ -83,7 +88,7 @@ Two verified caveats sharpen the claim:
 * No bytecode patching or static binary recompilation.
 * No support for kernel-level anti-cheat games.
 * No root privileges required at game launch.
-* v0.1 does **not** promise full Steam feature parity (achievements, Workshop, lobbies). The stub only has to boot and survive the startup path; the v0.2 proxy restores real Steam behaviour.
+* v0.1 uses **real ARM64 Steamworks** on ARM64 Steam clients, but Steam feature coverage (achievements, Workshop, lobbies) still has to be validated per game; do not assume parity without testing. The stub/proxy exists only for fallback environments whose Steam client is still x86-only.
 * No claim that every bytecode game can drop FEX: each adapter must prove native runtime/library coverage for that engine.
 
 ---
@@ -96,7 +101,7 @@ Two verified caveats sharpen the claim:
 
 1. **Fingerprinter:** Uses `SteamAppId` + `steamapps/appmanifest_<appid>.acf` to identify the app, **Steam buildid** (27112537 for the verified target) and installed depot (**1169045 Linux**, not the Windows depot), then reads `Necesse.jar`'s `META-INF/MANIFEST.MF` (`Main-Class: StartSteamClient`) and the bundled `lwjgl-3.4.1*.jar` / `steamworks4j-1.10.2-FAIR.jar` versions.
 2. **Compatibility Manifest Lookup:** Matches `(steam_appid, steam_buildid, lwjgl_version, steamworks4j_version)` against a layered JSON registry (`/etc/armada/native-swap.json` + `~/.config/armada-native-swap/overrides.json`), paralleling Armada's `game-tweaks.json`. A game update changes the buildid and forces a fallback rather than a silent mismatch.
-3. **Runtime Resolver:** Resolves version-pinned ARM64 toolchains under `~/.local/share/armada-native-swap/runtimes/`: **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1 `linux-arm64`** native jars, and a **steamworks4j 1.10.2-FAIR aarch64 JNI** library plus an aarch64 `libsteam_api.so` stub/proxy.
+3. **Runtime Resolver:** Resolves version-pinned ARM64 toolchains under `~/.local/share/armada-native-swap/runtimes/`: **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1 `linux-arm64`** native jars, and a **steamworks4j 1.10.2-FAIR aarch64 JNI** library linked against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**. The stub/proxy is only for environments whose Steam client is still x86-only.
 4. **Environment & Save Bridge:** Strips x86 `LD_PRELOAD` entries (Steam overlay/runtime hooks) and `LD_LIBRARY_PATH`; points shader caches at wrapper-owned directories instead of `steamapps/shadercache`; uses the game's **`-datadir <path>`** argument to point both native and fallback launches at one canonical save tree (with backup-before-reconcile).
 5. **Watchdog Launcher:** Spawns native ARM64 `java` with the game's original JVM flags, cwd = install dir, and a **classpath in which ARM64 jars shadow the depot's x86 natives**. A `-Dorg.lwjgl.librarypath=<arm64_natives>` flag alone is **not sufficient**: `GameSteamLibraryLoader` overwrites that property with its own extraction dir. The watchdog supervises for early failure markers (`UnsatisfiedLinkError`, `Could not load platform`, Steam-failed dialog/hang) as well as non-zero exit, logs to `~/.local/state/armada-native-swap/last-fallback.log`, kills the native child, and `exec`s the original FEX `%command%`.
 
@@ -114,7 +119,7 @@ armada-native-swap/
 │       ├── src/main/java/Probe.java
 │       └── mock-depot/             # Mimics Necesse's x86_64 directory layout for wrapper tests
 ├── swapper/                        # Phase 3 Rust/Go `armada-native-swap` CLI & watchdog
-├── steam-proxy/                    # Phase 4 x86_64 FEX-side IPC daemon + ARM64 libsteam_api.so shim
+├── steam-proxy/                    # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                      # Per-AppID / per-SoC compatibility profiles
 ├── doc/plans/target-spec-necesse.md  # verified Phase 0 contract (pins every version)
 └── doc/plans/recon/                  # raw hashes, JNI symbols, ELF metadata
@@ -134,12 +139,12 @@ Rather than guessing how *Necesse* initializes its window, audio, and Steamworks
 | **JVM & Native Extraction** | Mimics *Necesse*'s entry path (`-cp <arm64 runtime jars>:Necesse.jar StartSteamClient`, cwd = install dir), runs `GameSteamLibraryLoader` / `SteamAPI.loadLibraries`, and checks whether `/tmp/lwjgl_<user>/3.4.1+2/arm64/` natives win over the depot's `lib/lwjgl-*-natives-linux.jar`. | Proves classpath shadowing or a pre-populated extraction dir works; verifies that a `-Dorg.lwjgl.librarypath=<natives>` flag alone is overwritten by the game loader. |
 | **OpenGL + Gamescope Scanout** | Opens a fullscreen GLFW window using the **shipped X11 GLFW** (XWayland in Game Mode), renders a 60/120 FPS moving color-bar/frame-counter quad, and logs `GL_RENDERER` / `GL_VERSION` | A/B Freedreno vs. Zink/Turnip (`MESA_LOADER_DRIVER_OVERRIDE=zink`), `TU_DEBUG=noubwc`, `MESA_GLTHREAD`, and verify direct DRM scanout via `drm_info`. Wayland-native GLFW is **not** available with the depot jars; it would need a custom GLFW build. |
 | **Gamepad & Audio** | Polls GLFW gamepad axes/buttons (displaying live state on-screen, including Steam Input virtual pads; `SDL_GAMECONTROLLER_*` filters as set by Steam) and plays a short OpenAL test tone | Verifies ARM64 OpenAL and Steam Input / InputPlumber virtual controllers work after stripping x86 `LD_PRELOAD`. |
-| **Steamworks4j JNI + DLL/SO** | Calls `SteamAPI.loadLibraries(new GameSteamLibraryLoader())`, `restartAppIfNecessary(1169040)`, `initEx()` / `init()`, then reads instance `SteamUser.getSteamID()`, `SteamApps.getAppBuildId()`, `SteamUserStats`, and enumerates SteamUGC items | Isolates the hardest part: building the ARM64 `libsteamworks4j.so` (369 JNI symbols to match) and a stub `libsteam_api.so`. Asserts `init=true`; on failure expects `Could not load platform`, the steamfailed dialog, and a hang. |
+| **Steamworks4j JNI + DLL/SO** | Calls `SteamAPI.loadLibraries(new GameSteamLibraryLoader())`, `restartAppIfNecessary(1169040)`, `initEx()` / `init()`, then reads instance `SteamUser.getSteamID()`, `SteamApps.getAppBuildId()`, `SteamUserStats`, and enumerates SteamUGC items | Isolates the hardest part: building the ARM64 `libsteamworks4j.so` (369 JNI symbols) and linking it to Valve's **official SDK 1.64 ARM64 `libsteam_api.so`**. Asserts `init=true`; on failure expects `Could not load platform`, the steamfailed dialog, and a hang. |
 | **Watchdog Fault Injection** | Supports CLI flags `--crash-early`, `--bad-jni`, `--steam-init-fail` (dialog + hang), `--slow-start` | Exercises fallback for both non-zero exit and the real Steam-init hang, within the watchdog window. |
 
 ### Why This Speeds Up Development
 
-* **Fast feedback loop:** Rebuilding `necesse-probe.jar` or a C/C++ `libsteam_api.so` shim and re-launching inside Armada Game Mode takes ~1–2 seconds instead of waiting for *Necesse*'s full asset loader.
+* **Fast feedback loop:** Rebuilding `necesse-probe.jar` or the ARM64 `libsteamworks4j.so` and re-launching inside Armada Game Mode takes ~1–2 seconds instead of waiting for *Necesse*'s full asset loader.
 * **Zero ambiguity on failures:** If `necesse-probe` renders at 120 FPS on direct scanout with working gamepad input and Steamworks init, any remaining issue on real *Necesse* is immediately narrowed down to game-specific CLI flags, save paths, or extra native libraries.
 * **Failure-mode fidelity:** the probe can reproduce the real Steam-init failure (dialog + hang), not just a non-zero exit, so the watchdog is tested against the behaviour the game actually exhibits.
 * **Built-in CI / regression harness:** Packaging `necesse-probe` with an x86_64 JRE inside `mock-depot/` lets you test the entire `armada-native-swap` fingerprinter and fallback path without needing copyrighted game files.
@@ -148,12 +153,12 @@ Rather than guessing how *Necesse* initializes its window, audio, and Steamworks
 
 ## 5. Deep Dive: The Four Engineering Challenges
 
-### 5.1 Steamworks4j & Missing ARM64 `libsteam_api.so`
+### 5.1 Steamworks4j & ARM64 Steamworks
 
-*Necesse* talks to Steam via a **custom `steamworks4j-1.10.2-FAIR.jar`**, which bundles an x86_64 `libsteamworks4j.so` (369 JNI `Java_*` symbols) and an x86_64 `libsteam_api.so`. Valve does not ship an ARM64 `libsteam_api.so`, and there is **no offline/init-failure path** in the game.
+*Necesse* talks to Steam via a **custom `steamworks4j-1.10.2-FAIR.jar`**, which bundles an x86_64 `libsteamworks4j.so` (369 JNI `Java_*` symbols) and an x86_64 `libsteam_api.so`. The installed jar is x86-only, but the blocker behind it is gone: **Steamworks SDK 1.63+ ships `linuxarm64` libraries**, and **SDK 1.64's ARM64 `libsteam_api.so` has exact interface-version parity** with the game's bundled x86 library. Armada OS also ships an ARM64 Steam client. There is still **no offline/init-failure path** in the game.
 
-* **v0.1 (Stub / boot mode — validated first in `necesse-probe`):** Build `libsteamworks4j.so` for `aarch64` from the 1.10.2 source (Fair patches reproduced; diff exports against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`), and link it to an aarch64 `libsteam_api.so` stub that returns true from `SteamAPI_Init` and supplies minimal `SteamClient` / `SteamUser` / `SteamApps` / `SteamUserStats` / `SteamUGC` / `SteamInput` / networking objects. Must keep `SteamStatsProvider.stats` non-null and survive Workshop enumeration at startup. Expected result: native single-player can boot; achievements, Workshop and lobbies are best-effort or absent. A returning-false stub is **not** acceptable—it produces the steamfailed dialog and a hung process.
-* **v0.2 (Out-of-Process IPC Proxy — validated first in `necesse-probe`):** Run a tiny x86_64 helper daemon (`steam-api-proxy-x86_64`) under FEX that loads Valve's real x86_64 `libsteam_api.so`, bridged over a Unix domain socket to our native ARM64 `libsteam_api.so` shim. Gameplay stays native ARM64 while SteamID, achievements, lobbies and Workshop become real. Because init must succeed even in v0.1, the stub's API coverage will likely land between the original "minimal" and "proxy" plans; the probe decides.
+* **v0.1 (official ARM64 Steamworks — validate in `necesse-probe`):** Rebuild `libsteamworks4j.so` for `aarch64` from the 1.10.2 source (Fair patches reproduced; diff exports against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`). Link it against Valve's **SDK 1.64 ARM64 `libsteam_api.so`** and ship the pair as a shadow jar (or pre-populated LWJGL extraction dir) ahead of the depot jar. All 14 `libsteam_api` symbols the JNI needs are exported by the official library. Expected result: real Steamworks init, SteamID, stats, Workshop and input on Armada's ARM64 Steam client.
+* **Fallback (stub / out-of-process proxy):** Keep the stub and `steam-api-proxy-x86_64` for environments whose Steam client is still x86-only, and for fault injection (`--steam-init-fail`). They are no longer the v0.2 goal for Armada/Steam Frame. A returning-false stub is still **not** acceptable in normal operation—it produces the steamfailed dialog and a hung process.
 
 ### 5.2 Save-Data & Mod Directory Continuity
 
@@ -179,15 +184,16 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 * **Dependency matrix:** **Temurin 17.0.21.1+2**; **LWJGL 3.4.1+2** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`); **steamworks4j 1.10.2-FAIR** (custom build, 369 JNI symbols, `libsteam_api.so` interface list captured).
 * **Native loading:** `Natives path: INTERNAL` means LWJGL extracts from jars to `/tmp/lwjgl_<user>/3.4.1+2/x64/`; failure fallback is `<install>/natives`; `GameSteamLibraryLoader` overwrites `org.lwjgl.librarypath`.
 * **Steamworks failure:** `init=false` → `Could not load platform`, steamfailed dialog, dispose NPE, process hangs. **No offline mode.**
-* **Still to verify on-device:** depot selection under Armada/FEX, Gamescope direct scanout, Freedreno vs. Zink, Steam Input virtual-pad naming.
+* **Steamworks ARM64 (same-day follow-up):** SDK **1.63** added `linuxarm64`; SDK **1.64** ARM64 has exact interface parity with Necesse's x86 lib; Armada ships an ARM64 Steam client (`sdkarm64 -> linuxarm64`). Use the official ARM64 library, not a stub. Details: `doc/plans/steamworks-arm64-recon.md`.
+* **Still to verify on-device:** official ARM64 `SteamAPI.init()` against Armada's ARM64 Steam client, depot selection under Armada/FEX, Gamescope direct scanout, Freedreno vs. Zink, Steam Input virtual-pad naming.
 
 ### Phase 1: Build & Validate `necesse-probe` (Days 3–7)
 
 * JDK 17 (**17.0.21.1**) is already installed inside the `ubuntu-dev2` distrobox; add a committed Gradle wrapper (apt Gradle is too old) and scaffold `probes/necesse-probe/` pinned to **Temurin 17.0.21.1+2**, **LWJGL 3.4.1**, **steamworks4j 1.10.2-FAIR**.
-* Build the first aarch64 `libsteamworks4j.so` from 1.10.2 source plus a stub aarch64 `libsteam_api.so`; diff its exports against the checked-in 369-symbol list.
+* Build the first aarch64 `libsteamworks4j.so` from 1.10.2 source and link it against **Valve's SDK 1.64 ARM64 `libsteam_api.so`** (all 14 required imports are present); diff the JNI exports against the checked-in 369-symbol list.
 * Make the probe mimic *Necesse*'s real entry path (`StartSteamClient`, `GameSteamLibraryLoader`, classpath order, JVM flags, cwd) and prove classpath shadowing or pre-populated `/tmp/lwjgl_<user>/3.4.1+2/arm64/` extraction before touching the real jar.
-* Package `mock-depot/` with an x86_64 JRE so the probe runs first under FEX-Emu (baseline) and then natively under ARM64 Temurin + LWJGL + the ARM64 Steamworks stub.
-* Validate on Armada OS (Odin 3 / Retroid Pocket 6): X11/XWayland OpenGL rendering, `drm_info` direct scanout, GLFW gamepad + OpenAL audio, Steamworks init, and fault-injection flags (`--crash-early`, `--bad-jni`, `--steam-init-fail`).
+* Package `mock-depot/` with an x86_64 JRE so the probe runs first under FEX-Emu (baseline) and then natively under ARM64 Temurin + LWJGL + the official ARM64 Steamworks library.
+* Validate on Armada OS (Odin 3 / Retroid Pocket 6): official ARM64 `SteamAPI.init()` + SteamID/stats/UGC, X11/XWayland OpenGL rendering, `drm_info` direct scanout, GLFW gamepad + OpenAL audio, and fault-injection flags (`--crash-early`, `--bad-jni`, `--steam-init-fail`).
 
 
 
@@ -206,9 +212,10 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 
 
-### Phase 4: Steamworks IPC Bridge & Armada Integration (Weeks 5–6)
+### Phase 4: Steamworks Fallback & Armada Integration (Weeks 5–6)
 
-* Prototype `steam-api-proxy-x86_64` + the ARM64 `libsteam_api.so` shim against `necesse-probe` first. The proxy must satisfy the interfaces the game actually touches (`SteamClient023`, `SteamUser023`, `SteamApps009`, `SteamUserStats013`, `SteamUGC021`, `SteamInput006`, `SteamNetworkingSockets012`, …), return true from init, and survive startup stats/UGC/input calls. Verify real SteamID retrieval, achievement calls, Workshop enumeration and lobby creation, then switch real *Necesse* onto the proxy.
+* **Primary path:** use Valve's official SDK 1.64 ARM64 `libsteam_api.so` with the rebuilt ARM64 JNI on Armada's ARM64 Steam client. No proxy is required for ARM64 Steam environments.
+* **Fallback path:** keep `steam-api-proxy-x86_64` + an ARM64 `libsteam_api.so` shim for environments whose Steam client is still x86-only. If that path is needed, it must satisfy the interfaces the game touches (`SteamClient023`, `SteamUser023`, `SteamApps009`, `SteamUserStats013`, `SteamUGC021`, `SteamInput006`, `SteamNetworkingSockets012`, …), return true from init, and survive startup stats/UGC/input calls.
 * Align the manifest format with `/etc/armada/game-tweaks.json` so verified native-swap profiles can ship cleanly for Armada OS.
 
 
@@ -232,22 +239,23 @@ Why it is still plausible:
 
 * *Necesse*'s gameplay logic really is platform-independent bytecode; the jar is not recompiled, patched, or unpacked.
 * The platform-specific pieces are conventional, swappable components: a Temurin JRE, five LWJGL native modules, and a steamworks4j JNI library. ARM64 builds exist or can be built for the first two, and the third has public source to rebuild.
+* **Valve now ships ARM64 Steamworks (SDK 1.63+)**, and **Armada ships an ARM64 Steam client**, so the native stack has a first-party Steamworks path instead of a hand-written stub.
 * There is no kernel anti-cheat or custom launcher obfuscation, and the game is a Linux depot here, so there is no Wine/Proton layer to fight.
 * The save path is overridable with `-datadir`, which makes save continuity tractable.
 * Removing FEX from the gameplay loop attacks exactly the costs identified in §1 (nested JIT, software TSO, emulated GL/AL), and the probe can measure each one.
 
 Why the original plan needs the adjustments above:
 
-* **Steamworks is the real gate.** No ARM64 `libsteam_api.so`, a custom FAIR JNI build, and no offline mode mean the stub must be substantially more complete than "return false and play single-player". It must return true and keep startup objects alive. If that proves too large, the v0.2 proxy moves earlier than planned.
+* **Steamworks is no longer the missing-library gate** for ARM64 Steam clients: use SDK 1.64's ARM64 `libsteam_api.so`. The remaining Steamworks work is rebuilding the custom FAIR JNI (369 symbols), loading the official library through `GameSteamLibraryLoader`, and confirming Armada's Steam client serves the interface versions. x86-only Steam clients still need the stub/proxy fallback.
 * **The launcher cannot assume `-Dorg.lwjgl.librarypath` wins.** The game's own loader overwrites it; classpath shadowing (or pre-populated extraction) must be proven first.
 * **The ARM graphics stack is unproven for this game.** X11-only GLFW, Freedreno vs. Zink, and a documented gallium crash in the depot make the graphics path a real work item, not a footnote.
 * **Performance is unproven.** The TSO/double-JIT argument is sound in principle, but *Necesse* may be GPU- or memory-bound in the scenes that matter. Benchmark late-game CPU simulation, not just menus.
 
 **Kill/continue criteria for the probe phase:**
 
-1. If the ARM64 `libsteamworks4j.so` + stub cannot get through `SteamAPI.init()` and the startup stats/UGC path without NPEs, stop and prototype the v0.2 proxy before any production wrapper work.
+1. If the official SDK 1.64 ARM64 `libsteam_api.so` + rebuilt `libsteamworks4j.so` cannot get through `SteamAPI.init()` and the startup stats/UGC path on Armada, diagnose the client path/interface support before adding any fallback; only use the proxy if the Steam client is actually x86-only.
 2. If classpath shadowing / extraction override cannot be made deterministic, the whole "leave `Necesse.jar` untouched" premise is at risk; solve it in the probe or reconsider the design.
 3. If native ARM64 rendering cannot hold 60 FPS with direct scanout on Odin 3 / Retroid Pocket 6, the product case collapses regardless of CPU gains.
 4. If late-game FEX-vs-native benchmarks show no meaningful CPU/wattage win, do not ship a profile just because it is technically possible.
 
-Until those four are answered on-device, the correct status is **promising but unproven**. The probe-first structure remains the right way to find out cheaply.
+Until those four are answered on-device, the correct status is **promising and substantially de-risked, but still unproven**. The probe-first structure remains the right way to find out cheaply.

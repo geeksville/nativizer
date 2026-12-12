@@ -1,0 +1,175 @@
+# Steamworks SDK linuxarm64 reconnaissance artifacts
+# Captured 2026-12-12 from Valve release notes + public SDK mirrors
+# Official SDK download requires a Steamworks partner login.
+
+## Valve release notes (primary)
+
+SDK 1.63, 2025-11-19 00:45 UTC:
+  https://store.steampowered.com/news/group/4145017/view/627817201164877825
+  General:
+    Added libs for linuxarm64 and androidarm64.
+    ISteamMusicRemote has been removed.
+  ISteamController / ISteamInput:
+    Added action origins for Lenovo Legion Go and generic controller.
+
+SDK 1.64, 2026-03-11 21:51 UTC:
+  https://store.steampowered.com/news/group/4145017/view/520866849641988250
+  General:
+    androidarm64 libs now statically link libc++.
+    androidarm64 libs now use 16KB max page size (from 4KB).
+    linuxarm64 libs now use 4KB max page size (from 64KB).
+
+SDK 1.65, 2026-07-24 01:22 UTC (re-released Jul 27/31):
+  https://store.steampowered.com/news/group/4145017/view/678504885369439020
+  Steam Machine, Steam Frame and Steam Deck:
+    Removed ISteamUtils::IsRunningOnSteamDeck().
+    Added ISteamUtils::IsRunningOnSteamHardware() returning ESteamHardwareType.
+    Added ISteamUtils::GetSteamHardwareDefaultConfig().
+    Added ISteamUtils::IsRunningUnderProton().
+  Steam Input:
+    Added Switch 2, Steam Controller and Steam Frame Controller action origins.
+
+## Steam Frame documentation (accessed 2026-12-12)
+
+https://partner.steamgames.com/doc/steamhardware/steamframe
+  "Steam Frame is a standalone virtual reality headset designed primarily for
+   low-latency streaming of player's Steam Library from a PC, while also
+   supporting standalone experiences for both VR and Non-VR. [...] running
+   SteamOS. [...] Supported execution models include Windows and Linux PC
+   titles as well as native ARM64 and Android-based APKs."
+
+https://partner.steamgames.com/doc/steamhardware/steamframe/loadgames
+  Runtime choices in the dev upload flow:
+    Android                                  (APK)
+    Steam Linux Runtime 3.0 ARM64 (Sniper)   (Linux ARM64 binary)
+    Steam Play (Proton)                      (Windows executable)
+
+## Public SDK mirror paths (full SDK tree)
+
+https://github.com/rlabrecque/SteamworksSDK (master tree)
+  redistributable_bin/linuxarm64/libsteam_api.so
+  redistributable_bin/androidarm64/libsteam_api.so
+  public/steam/lib/linuxarm64/libsdkencryptedappticket.so
+  tools/ContentBuilder/builder_linuxarm64/linuxarm64/steamcmd
+  tools/ContentBuilder/builder_linuxarm64/linuxarm64/steamerrorreporter
+  tools/ContentBuilder/builder_linuxarm64/linuxarm64/crashhandler.so
+
+CMake-friendly ARM64 archives:
+  https://github.com/julianxhokaxhiu/SteamworksSDKCI/releases/tag/1.63
+  https://github.com/julianxhokaxhiu/SteamworksSDKCI/releases/tag/1.64
+  https://github.com/julianxhokaxhiu/SteamworksSDKCI/releases/tag/1.65
+  Layout: lib/steam/libsteam_api.so, include/steam/*.h
+
+## ARM64 libsteam_api.so metadata
+
+SDK 1.63:
+  size     381344
+  sha256   c841911dd0c99a277aff9048f20c73759d267ec45ce41381d7c8b44f5bdec1cf
+  buildid  b09313a1b829d29b7e308131847428c754e77adf
+  exports  1109 (defined dynamic symbols)
+
+SDK 1.64:  <-- recommended for Necesse
+  size     381904
+  sha256   179bfb241de94c0320755b558d91edb0004f72d98bf7ad6f1147f9ada835dcbc
+  buildid  08cecd5b7e0eb610db35bdb7823783903fe3df94
+  exports  1117
+
+SDK 1.65:
+  size     390376
+  sha256   6010ff5049f0154a270092cb93729f1fc691d28e3b8a6f5fc6f8fcccfbd1e508
+  buildid  6a3b5042d0271533d9b3725e959801b2d40f51e4
+  exports  1130
+
+All:
+  ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked
+  NEEDED  libdl.so.2
+  NEEDED  ld-linux-aarch64.so.1
+  NEEDED  libpthread.so.0
+  NEEDED  libc.so.6
+  SONAME  libsteam_api.so
+
+ARM64 steamcmd (ContentBuilder):
+  size     8.9M
+  ELF 64-bit LSB pie executable, ARM aarch64
+  interpreter /lib/ld-linux-aarch64.so.1
+  buildid d71eeb629da7bd01ffac499177dcce745b7b078e
+
+## Interface versions
+
+Necesse x86 lib (steamworks4j-1.10.2-FAIR.jar):
+  SteamClient017, SteamClient023, SteamController008, SteamFriends018,
+  SteamInput006, SteamMatchMaking009, SteamMatchMakingServers002,
+  SteamNetworking006, SteamNetworkingSockets012, SteamNetworkingUtils004,
+  SteamParties002, SteamUser023, SteamUtils010,
+  STEAMAPPS_INTERFACE_VERSION009, STEAMHTMLSURFACE_INTERFACE_VERSION_005,
+  STEAMHTTP_INTERFACE_VERSION003, STEAMINVENTORY_INTERFACE_V003,
+  STEAMMUSIC_INTERFACE_VERSION001, STEAMPARENTALSETTINGS_INTERFACE_VERSION001,
+  STEAMREMOTEPLAY_INTERFACE_VERSION004, STEAMREMOTESTORAGE_INTERFACE_VERSION016,
+  STEAMSCREENSHOTS_INTERFACE_VERSION003, STEAMTIMELINE_INTERFACE_V004,
+  STEAMUGC_INTERFACE_VERSION021, STEAMUSERSTATS_INTERFACE_VERSION013,
+  STEAMVIDEO_INTERFACE_V007
+
+SDK 1.63 ARM64 differences from game:
+  only in game: STEAMAPPS_INTERFACE_VERSION009,
+                STEAMREMOTEPLAY_INTERFACE_VERSION004
+  only in 1.63: STEAMAPPS_INTERFACE_VERSION008,
+                STEAMREMOTEPLAY_INTERFACE_VERSION003
+
+SDK 1.64 ARM64 differences from game:
+  none
+
+SDK 1.65 ARM64 differences from game:
+  only in game: SteamInput006, SteamMatchMakingServers002,
+                SteamNetworkingSockets012, SteamUtils010
+  only in 1.65: SteamInput007, SteamMatchMakingServers003,
+                SteamNetworkingSockets013, SteamUtils011
+
+## Game JNI import surface
+
+libsteamworks4j.so (x86_64, 369 exported Java_* symbols) needs:
+  SteamAPI_GetHSteamUser
+  SteamAPI_IsSteamRunning
+  SteamAPI_RegisterCallback
+  SteamAPI_RegisterCallResult
+  SteamAPI_ReleaseCurrentThreadMemory
+  SteamAPI_RestartAppIfNecessary
+  SteamAPI_RunCallbacks
+  SteamAPI_Shutdown
+  SteamAPI_UnregisterCallback
+  SteamAPI_UnregisterCallResult
+  SteamInternal_ContextInit
+  SteamInternal_FindOrCreateGameServerInterface
+  SteamInternal_FindOrCreateUserInterface
+  SteamInternal_SteamAPI_Init
+
+Missing from SDK 1.63 ARM64: 0
+Missing from SDK 1.64 ARM64: 0
+Missing from SDK 1.65 ARM64: 0
+
+## Armada OS evidence (commit b02c6be, 2026-12-12)
+
+https://github.com/armada-os/armada
+  README: "ARM64 Steam with FEX translation and Proton compatibility"
+
+packages/steam-bootstrap/generate.sh:
+  STEAM_ARM_CHANNEL="steamdeck_stable"
+  STEAM_ARM_MANIFEST_NAME="steam_client_${STEAM_ARM_CHANNEL}_linuxarm64"
+  ln -sfn ../.local/share/Steam/linuxarm64 "${DOT_STEAM}/sdkarm64"
+  ln -sfn ../.local/share/Steam/steamrtarm64 "${DOT_STEAM}/binarm64"
+
+packages/steam-bootstrap/manifests/1788652215 contains:
+  bins_linuxarm64
+  bins_sdk_linuxarm64
+  steam_linuxarm64
+  runtime_scout_linuxarm64
+  runtime_steamrt_linuxarm64
+  webkit_linuxarm64, sdl3_linuxarm64, codecs_linuxarm64, ...
+  plus *_linuxarm64_linuxarm64 nested archives
+
+system_files/usr/lib/armada/armada_steam.py repair_links():
+  links = {"steam": "", "root": "", "sdk32": "linux32", "sdk64": "linux64",
+           "sdkarm64": "linuxarm64", "binarm64": "steamrtarm64",
+           "bin32": "ubuntu12_32", "bin64": "ubuntu12_64"}
+
+# End.
+

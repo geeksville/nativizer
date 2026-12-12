@@ -14,6 +14,16 @@ supersedes the guesses in `doc/plans/idea.md` (notably: the game uses **LWJGL
 > selected depot on Armada OS and about FEX/Gamescope must be re-confirmed
 > on-device (Odin 3 / Retroid Pocket 6).
 
+> **Update 2026-12-12 (after the Phase 0 capture): Steamworks now ships ARM64.**
+> Steamworks SDK 1.63 (2025-11-19) added `linuxarm64` and `androidarm64`
+> libraries. SDK 1.64 ARM64 `libsteam_api.so` has **exact interface-version
+> parity** with the x86 library bundled in Necesse's FAIR jar, and all 14
+> `libsteam_api` symbols imported by `libsteamworks4j.so` are exported. Armada
+> OS ships an ARM64 Steam client. Use the official SDK 1.64 ARM64 library
+> instead of a v0.1 stub for ARM64 Steam environments. The historical
+> “no ARM64 libsteam_api” statements below are retained as Phase 0 context but
+> are superseded. Full evidence: `doc/plans/steamworks-arm64-recon.md`.
+
 ## 0. Headline findings (read this first)
 
 | Question | Answer |
@@ -26,7 +36,8 @@ supersedes the guesses in `doc/plans/idea.md` (notably: the game uses **LWJGL
 | LWJGL | **3.4.1+2**, modules `lwjgl`, `glfw`, `opengl`, `openal`, `stb` (natives x64) |
 | Steamworks | **`steamworks4j-1.10.2-FAIR.jar`** (custom Fair build), bundles x86_64 `libsteamworks4j.so` + `libsteam_api.so`; **369 JNI `Java_*` symbols** |
 | Native loading | `Natives path: INTERNAL` → LWJGL extracts from jars to `/tmp/lwjgl_<user>/3.4.1+2/x64/`; fallback path is `<install>/natives` (absent today) |
-| Steam-less start? | **No.** No `--nosteam` option. If `SteamAPI.init()` returns false the game logs `Could not load platform`, shows a "steamfailed" dialog, throws an NPE in `SteamStatsProvider.dispose`, and hangs until killed. A stub **must** make init succeed. |
+| Steam-less start? | **No.** No `--nosteam` option. If `SteamAPI.init()` returns false the game logs `Could not load platform`, shows a "steamfailed" dialog, throws an NPE in `SteamStatsProvider.dispose`, and hangs until killed. The ARM64 Steamworks layer **must** make init succeed. |
+| ARM64 Steamworks | **Official SDK 1.63+ `linuxarm64` libs exist**; pin **SDK 1.64** ARM64 `libsteam_api.so` (exact interface parity with the game's x86 lib, 4 KB page size). **No stub needed** on ARM64 Steam clients; stub/proxy only for x86-only Steam. See `doc/plans/steamworks-arm64-recon.md`. |
 | `-datadir` | Supported as a game argument: `... -jar Necesse.jar -datadir <path>` (single dash, after the jar). |
 | Save/config path | Linux default `~/.config/Necesse/` (AppData path); Proton path not present on this install. |
 
@@ -265,6 +276,14 @@ SteamRemotePlay004                     SteamVideo007       SteamTimeline004
 SteamParentalSettings001               SteamGameServer015  ...
 ```
 
+**Official ARM64 replacement:** Steamworks SDK 1.63+ ships
+`redistributable_bin/linuxarm64/libsteam_api.so`. The **1.64** build
+(SHA-256 `179bfb24…`, BuildID `08cecd5b…`, 381,904 bytes) advertises the same
+interface versions as the game's bundled x86 library (table above), and all 14
+`libsteam_api` symbols imported by `libsteamworks4j.so` are exported. Use that
+library for the ARM64 bundle; the x86 `libsteam_api.so` inside the FAIR jar is
+not used. Details: `doc/plans/steamworks-arm64-recon.md`.
+
 **FAIR-build API differences observed (verified with `javap`):**
 
 * `SteamAPI.loadLibraries(SteamLibraryLoader)` exists; there is **no**
@@ -437,11 +456,14 @@ Reproduced by running the game with an isolated `HOME` and
 
 Implications:
 
-1. The v0.1 ARM64 stub (or v0.2 proxy) **must make `SteamAPI.init()` return
-   true** and must keep `SteamStatsProvider.stats` non-null. A fallback to
-   "run offline" is not available inside the game.
-2. Any stub object returned by `SteamApps`, `SteamUser`, `SteamUserStats`,
-   `SteamUGC`, etc. must be callable from the very first frame: the startup
+1. The ARM64 Steamworks layer **must make `SteamAPI.init()` return true** and
+   must keep `SteamStatsProvider.stats` non-null. On ARM64 Steam clients, use
+   Valve's official SDK 1.64 ARM64 `libsteam_api.so`; a stub/proxy is only for
+   x86-only Steam environments. A fallback to "run offline" is not available
+   inside the game.
+2. Any Steamworks object returned by `SteamApps`, `SteamUser`,
+   `SteamUserStats`, `SteamUGC`, etc. must be callable from the very first
+   frame (or, in a stub fallback, must safely fake those calls): the startup
    path touches stats/achievements, Workshop item enumeration (log shows
    `Found 2 subscribed items from Steam Workshop`) and Steam Input.
 3. The failure is detected in < 1 s, well inside the 10 s watchdog window, so
@@ -498,8 +520,8 @@ it will likewise be the user's real home.
 | --- | --- | --- |
 | JVM | **Temurin 17.0.21.1+2 aarch64, glibc** | Same major/minor/build as the depot. Include `java.desktop`, `jdk.unsupported`, `java.management`, `jdk.zipfs`, `jdk.localedata`, `jdk.charsets`, `java.prefs`, `jdk.crypto.ec`. The depot is a JRE image; a full JDK is fine for the probe but the shipped runtime should be trimmed to what the game needs. |
 | LWJGL | **3.4.1**, modules `lwjgl`, `glfw`, `opengl`, `openal`, `stb` | Need `*-natives-linux-arm64.jar` for each. Must be exactly 3.4.1: the game's Java classes were compiled against it and the `3.4.1+2` build metadata indicates the same release stream. |
-| steamworks4j | **1.10.2-FAIR class API** | Obtain the source for 1.10.2, reproduce the Fair changes, build `libsteamworks4j.so` for aarch64, verify against the 369-symbol list. ABI: link against an aarch64 `libsteam_api.so` stub. |
-| `libsteam_api.so` | v0.1 **aarch64 stub**, returning `true` from init | Must satisfy `SteamClient023`-era calls used by the jar; no offline path exists. v0.2 replaces it with a Unix-socket shim to an x86_64 proxy. |
+| steamworks4j | **1.10.2-FAIR class API** | Obtain the source for 1.10.2, reproduce the Fair changes, build `libsteamworks4j.so` for aarch64, verify against the 369-symbol list. ABI: link against the official SDK 1.64 ARM64 `libsteam_api.so`; all 14 required imports are present. |
+| `libsteam_api.so` | **Official Steamworks SDK 1.64 `linuxarm64`** | SHA-256 `179bfb24…`, BuildID `08cecd5b…`. Exact interface parity with the game's x86 lib (SteamClient023, SteamUser023, Apps009, UGC021, Input006, NetworkingSockets012, Utils010). No stub needed on ARM64 Steam clients; stub/proxy is fallback only. |
 | GLFW backend | **X11 / XWayland** for v0.1 | Matches the shipped `libglfw.so` (no Wayland deps). Investigate Wayland-native build only if scanout demands it. |
 | OpenGL | Mesa **Freedreno** or **Zink/Turnip**, GL 4.6 compatibility | Game requests a compatibility-profile context (host log: `4.6 (Compatibility Profile) Mesa 26.3.1`). A/B on Adreno 740/830. |
 | JVM flags | exact list from §1.2 | Do not drop `-Xms512m -Xmx4G` or the G1 flags; server scripts confirm they are intentional. |
@@ -512,17 +534,17 @@ it will likewise be the user's real home.
 ## 7. Risks and open questions raised by reconnaissance
 
 1. **Depot choice on Armada is still unverified.** This machine installs Linux
-   depot 1169045. On-device, confirm what Armada's Steam-under-FEX selects. If
-   it ever selects the Windows depot, the jar layout/launch script differ and
-   the save bridge becomes mandatory.
+   depot 1169045. Armada currently ships ARM64 Steam plus FEX/Proton; confirm
+   which depot it selects for Necesse. If it selects the Windows depot, the jar
+   layout/launch script differ and the save bridge becomes mandatory.
 2. **FAIR patches are not public.** `1.10.2-FAIR` is a custom build. Build the
    ARM64 JNI from 1.10.2 source, then diff its exported Java_* symbols against
    `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`. Missing
    symbols mean a Fair patch was not reproduced.
-3. **No offline start.** The stub must make `init()` true and keep stats/UGC/
-   input objects alive. If a convincing stub proves too large for v0.1,
-   consider bringing the v0.2 x86 proxy forward for the Steam-facing subset
-   rather than shipping a half-working stub.
+3. **No offline start.** The official ARM64 SDK 1.64 library should make
+   `init()` true on Armada's ARM64 Steam client; verify this on-device. If the
+   client is x86-only, the stub/proxy fallback must keep stats/UGC/input objects
+   alive; a returning-false stub is not acceptable.
 4. **GLFW is X11-only in the depot build.** Gamescope direct scanout through
    XWayland must be measured. If promotion fails, a Wayland-enabled
    LWJGL/GLFW build (or a different window backend) is the fallback plan.
@@ -538,8 +560,8 @@ it will likewise be the user's real home.
    and consider a per-device override in the manifest.
 8. **Workshop/mods at startup.** The log shows two subscribed Workshop mods
    and byte-buddy class transformations during startup. For the first native
-   bring-up, use `-disablemods` to reduce variables; the stub must still
-   survive UGC queries without mods.
+   bring-up, use `-disablemods` to reduce variables; the official ARM64
+   Steamworks path must still survive UGC queries without mods.
 9. **Steam Cloud.** `saves/steam_autocloud.vdf` participates in cloud sync.
    A save-bridge that switches trees can fight Cloud; back up before any
    reconciliation and never run two divergent trees concurrently.
@@ -603,6 +625,8 @@ mkdir -p /tmp/necesse-initfail /tmp/nosteam-home2
 | `doc/plans/recon/libsteamworks4j.so.dynamic.txt` | ELF dynamic section (NEEDED/SONAME) |
 | `doc/plans/recon/libsteam_api.so.dynamic.txt` | ELF dynamic section of the bundled Valve API |
 | `doc/plans/recon/libsteam_api.so.interfaces.txt` | Steamworks interface versions advertised by the bundled `libsteam_api.so` |
+| `doc/plans/recon/steamworks-sdk-linuxarm64.txt` | Official ARM64 SDK 1.63/1.64/1.65 hashes, BuildIDs, interfaces, 14-symbol JNI coverage, Armada evidence |
+| `doc/plans/steamworks-arm64-recon.md` | Full ARM64 Steamworks / Steam Frame / Armada write-up and plan changes |
 
 Captured with: `probes/inspect-necesse.sh` plus a live Steam launch on
 2026-12-12. Re-run the script after every game/Steam update; the fingerprint

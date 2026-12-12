@@ -16,13 +16,14 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 - **Armada OS** (SteamOS-like, Gamescope-based Game Mode) on ARM64 handhelds:
   - AYN Odin 3 — Snapdragon 8 Elite / Adreno 830
   - Retroid Pocket 6 — Snapdragon 8 Gen 2 / Adreno 740
-- x86/x86_64 Steam depots currently run through **FEX-Emu** (+ Proton/Wine for Windows depots).
+- Armada ships an **ARM64 Steam client** with **FEX** for x86 games and **Proton** for Windows titles; native ARM64 binaries use the ARM64 runtime.
 - Wrapper must fit Armada's launch pipeline: `/usr/libexec/armada/armada-game-launch`, `/etc/armada/game-tweaks.json`, `gamescope-session-plus@steam.service`.
 
 ## First Target Game
 
-- **Necesse** (Steam AppID `1169040` per the design doc's compatdata path): Java 17 + LWJGL 3.3.x + `steamworks4j`.
+- **Necesse** (Steam AppID `1169040`): verified **Temurin 17.0.21.1+2 + LWJGL 3.4.1+2 + custom `steamworks4j` 1.10.2-FAIR**, game 1.4.0 / build 27112537.
 - Game logic lives in platform-independent bytecode (`Necesse.jar`), so only the runtime needs swapping.
+- Steamworks ARM64 is officially available (SDK 1.63+); use **SDK 1.64 ARM64 `libsteam_api.so`** with the rebuilt ARM64 JNI.
 
 ## Goals (v0.1)
 
@@ -44,20 +45,21 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 nativizer/                        # design doc calls the tree armada-native-swap/
 ├── probes/
 │   ├── inspect-necesse.sh        # Phase 0 recon script vs. real Steam install
+│   ├── SteamInitProbe.java       # minimal SteamAPI.init() probe against the game's jars
 │   └── necesse-probe/            # Phase 1 Java + LWJGL + Steamworks test app
 │       ├── build.gradle          # pinned to Phase 0 JDK / LWJGL / steamworks4j versions
 │       ├── src/main/java/Probe.java
 │       └── mock-depot/           # mimics Necesse's x86_64 layout for wrapper tests
 ├── swapper/                      # production launcher CLI + watchdog (Rust/Go)
-├── steam-proxy/                  # x86_64 FEX-side IPC daemon + ARM64 libsteam_api.so shim
+├── steam-proxy/                  # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                    # per-AppID / per-SoC compatibility profiles
-├── doc/plans/                    # design and planning documents
+├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon
 └── .clinerules/                  # memory bank + Cline rules
 ```
 
 ## Success Criteria
 
-- `necesse-probe` passes all four subsystems natively on ARM64 (OpenGL rendering + direct scanout, GLFW gamepad + OpenAL audio, `steamworks4j` JNI init) and is measurably faster than the same probe under FEX-Emu.
+- `necesse-probe` passes all four subsystems natively on ARM64 (OpenGL rendering + direct scanout, GLFW gamepad + OpenAL audio, official ARM64 Steamworks init + SteamID/stats/UGC) and is measurably faster than the same probe under FEX-Emu.
 - Real, unmodified `Necesse.jar` launches natively, loads worlds, accepts controller input, plays audio, and shares save data with the FEX fallback path.
-- A deliberate early crash (`--crash-early`, `--bad-jni`) results in an automatic, logged fallback to FEX-Emu within the watchdog window (~10 s).
+- Deliberate failures (`--crash-early`, `--bad-jni`, `--steam-init-fail`) result in an automatic, logged fallback to FEX-Emu within the watchdog window (~10 s).
 - Steam file tree byte-identical after native launches (verifiable via Steam "verify integrity").

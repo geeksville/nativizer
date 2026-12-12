@@ -7,13 +7,13 @@
 | Launcher binary | **Rust or Go**, single static ARM64 binary | Sub-15 ms startup goal. Rust preferred by host tooling availability (see below); final choice open. |
 | Runtime (game) | **Temurin/OpenJDK 17.0.21.1+2 `aarch64` (glibc)** | Exact build pinned from Phase 0; the depot JRE is `Temurin-17.0.21.1+2`, `java.desktop` etc. included. |
 | Windowing / input / audio / GL binding | **LWJGL 3.4.1 `linux-arm64`** natives (`glfw`, `opengl`, `openal`, `stb`, core) | Pinned from Phase 0; depot GLFW is X11-only. |
-| Steam API | **`steamworks4j` 1.10.2-FAIR + ARM64 `libsteamworks4j.so`** | v0.1 stub **must** make `SteamAPI.init()` true (no offline mode); v0.2 bridges to Valve's x86_64 `libsteam_api.so` via an out-of-process proxy. |
+| Steam API | **`steamworks4j` 1.10.2-FAIR + ARM64 `libsteamworks4j.so` + Valve SDK 1.64 ARM64 `libsteam_api.so`** | Official ARM64 libs exist since SDK 1.63; 1.64 has exact interface parity with the game. Init must succeed (no offline mode). Stub/proxy only for x86-only Steam clients. |
 | Graphics driver | Mesa **Freedreno** Gallium OpenGL *or* **Zink over Turnip** | Chosen empirically via `necesse-probe` on Adreno 740/830. |
 | Compositor | **Gamescope** inside Armada Game Mode (`gamescope-session-plus@steam.service`) | No nested gamescope; preserve zero-copy `msm` DPU direct scanout; MangoHud `no_display`. |
 | Input | Steam Input / **InputPlumber** virtual controllers, read through GLFW | |
 | Emulation (fallback + v0.2 proxy) | **FEX-Emu**, Proton/Wine for Windows depots | Fallback target: original `%command%`. |
-| JNI shim build | C/C++ toolchain targeting `aarch64` linux | `libsteamworks4j.so` compiled against the pinned `steamworks4j` headers/version. |
-| Probe build | Java + **Gradle** (`build.gradle`), packaged under `probes/necesse-probe/` | Optional native `libsteam_api.so` stub built with the C toolchain. |
+| JNI shim build | C/C++ toolchain targeting `aarch64` linux | `libsteamworks4j.so` compiled against the pinned `steamworks4j` headers/version and linked to Valve's SDK 1.64 ARM64 `libsteam_api.so`. |
+| Probe build | Java + **Gradle** (`build.gradle`), packaged under `probes/necesse-probe/` | Use the official ARM64 `libsteam_api.so`; stub/proxy is fallback-only. |
 | Diagnostics | `drm_info`, `mangoapp`, `perf`, `nm -D`/`objdump -T`, Steam launch logs | Used for scanout, frametimes, hot paths, JNI symbol capture. |
 
 ## Development Environment (observed 2026-12-12)
@@ -41,17 +41,18 @@
 - **Latency budgets:** fingerprint < 20 ms; binary startup < 15 ms; watchdog decision window ≈ 10 s.
 - **FEX environment pollution:** x86 `LD_PRELOAD` entries (Steam overlay) must be stripped before `exec`ing ARM64 `java`.
 - **Version coupling:** runtime, LWJGL natives and `libsteamworks4j.so` must match the exact game-pinned versions; mismatch ⇒ fallback.
-- **Steamworks symbol/ABI matching:** ARM64 shim must expose the JNI symbols the pinned `steamworks4j` expects.
+- **Steamworks symbol/ABI matching:** the rebuilt ARM64 `libsteamworks4j.so` must expose the JNI symbols the pinned `steamworks4j` expects, and Valve's ARM64 `libsteam_api.so` must export the 14 symbols that JNI imports. SDK 1.64 satisfies the imports and interface versions.
 - **Save-path duality:** Proton `compatdata/1169040/pfx/drive_c/users/steamuser/AppData/Roaming/Necesse/` vs. native `~/.config/Necesse/` must never fork into two divergent save trees.
 
 ## Dependencies (pinned in Phase 0 — see `doc/plans/target-spec-necesse.md`)
 
 1. **JRE:** Eclipse Temurin `17.0.21.1+2`, JRE image, glibc, HotSpot (depot `jre/release`). Target: same build for `aarch64`.
 2. **LWJGL:** `3.4.1` (runtime reports `3.4.1+2`), modules `lwjgl`, `glfw`, `opengl`, `openal`, `stb`; natives `linux/x64` in depot → need `linux/arm64`.
-3. **steamworks4j:** `1.10.2-FAIR` (custom build; API has `loadLibraries(SteamLibraryLoader)`, `initEx()`); **369** `Java_*` JNI symbols recorded in `doc/plans/recon/`.
-4. **Valve `libsteam_api.so`:** bundled in the FAIR jar, BuildID `5743903877f908af0e70396bf3e75f03852454e0`, interfaces through `SteamClient023`, `SteamUGC021`, `SteamUserStats013` (full list checked in).
+3. **steamworks4j:** `1.10.2-FAIR` (custom build; API has `loadLibraries(SteamLibraryLoader)`, `initEx()`); **369** `Java_*` JNI symbols recorded in `doc/plans/recon/`; the JNI imports only **14** `libsteam_api` symbols.
+4. **Valve `libsteam_api.so` (ARM64):** official Steamworks SDK **1.64** `linuxarm64`, SHA-256 `179bfb241de94c0320755b558d91edb0004f72d98bf7ad6f1147f9ada835dcbc`, BuildID `08cecd5b7e0eb610db35bdb7823783903fe3df94`, exact interface parity with the game's x86 lib. The x86 copy bundled in the FAIR jar (`5743903877…`) is historical/for the FEX path.
 5. **Game/Steam identity:** AppID `1169040`, Linux depot `1169045`, build `27112537`, game version `1.4.0`.
-6. **Still to capture on-device:** Mesa/Freedreno/Turnip and Gamescope versions on Armada OS; Steam overlay hooks and virtual-controller naming under FEX.
+6. **Armada Steam runtime:** ARM64 Steam client (`bins_sdk_linuxarm64`, `~/.steam/sdkarm64 -> .../Steam/linuxarm64`), FEX + Proton for x86 games. Verify official ARM64 Steamworks init on-device.
+7. **Still to capture on-device:** Mesa/Freedreno/Turnip and Gamescope versions on Armada OS; Steam overlay hooks and virtual-controller naming.
 
 ## Tool Usage Patterns
 
