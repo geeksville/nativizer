@@ -16,6 +16,7 @@ A shell inside it shows `REMOTE_CONTAINERS=true` and the repo mounted at
 | qemu | `qemu-aarch64-static` plus the `/usr/aarch64-linux-gnu` sysroot |
 | harness | `ssh`, `rsync`, `jq`, `shellcheck`, `ripgrep`, `file`, `gdb-multiarch` |
 | `mangohud` | 0.6.9.1 (amd64) for real FPS validation; nativizer preloads `libMangoHud_dlsym.so:libMangoHud.so` |
+| `python3` | 3.12 with `pip`/`venv`; use it freely for throw-away parsing/glue/analysis scripts (no need to ask) |
 | GUI/audio | X11/GL/ALSA/Pulse/Wayland **client** libs, so `necesse-sim` can open a window and play a tone |
 
 Run builds and tests directly in the container — **do not prefix commands with
@@ -36,6 +37,16 @@ Container-local installs: prefer editing `.devcontainer/Dockerfile` and
 rebuilding. A throw-away `sudo apt-get install` inside the running container is
 acceptable while experimenting, but anything a build or test depends on must be
 baked into the Dockerfile (and mirrored in `doc/plans/build-and-test.md`).
+
+## Throw-away scripts: python3 is fair game
+
+`python3` **3.12** (with `pip` and `venv`) is in the image for exactly the
+kind of quick one-off parsing/glue/analysis scripts you might otherwise fight
+with `awk`/`jq`. Write them anywhere under `/tmp` and run them directly — no
+need to ask first. Ubuntu noble marks the system Python as externally managed
+(PEP 668), so install third-party packages into a venv
+(`python3 -m venv /tmp/venv && /tmp/venv/bin/pip install ...`) rather than
+`pip3 install --system`.
 
 ## Distrobox is deprecated
 

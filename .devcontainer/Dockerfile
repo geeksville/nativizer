@@ -36,12 +36,14 @@ USER root
 # jq               parses the sim's result.json in odin.sh
 # shellcheck       lints tools/odin/odin.sh and probes/*.sh
 # ripgrep/file     everyday code and ELF inspection
+# python3          throw-away analysis/glue scripts (with pip + venv)
 RUN apt-get update && apt-get -y install --no-install-recommends \
         ca-certificates curl wget gnupg \
         build-essential pkg-config \
         sudo git \
         ripgrep file less jq unzip \
         rsync openssh-client shellcheck \
+        python3 python3-pip python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
 # --- just (task runner) -------------------------------------------------------

@@ -72,6 +72,13 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-12: **`python3` added to the devcontainer.** Installed `python3` 3.12 +
+  `python3-pip` + `python3-venv` in the running container and added them to the
+  `.devcontainer/Dockerfile` core-tooling `apt-get` block, so throw-away
+  parsing/glue/analysis scripts can be written and run directly (no need to ask,
+  no host installs). Mirrored in `environment-rules.md`, `techContext.md` and
+  `doc/plans/build-and-test.md` §2.
+
 - 2026-12-12: **First native render of the real game + a reusable `steam-stub`.**
   With the ARM64 JNI still missing, a fake Steamworks JNI now lives in
   `steam-stub/` (`build.sh`, `symbols.txt` = the 369 FAIR `Java_*` exports,

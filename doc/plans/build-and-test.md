@@ -35,6 +35,7 @@ the Odin 3 has not arrived.
 | `qemu-user-static` | devcontainer image | `qemu-aarch64-static` for ARM64 smoke tests |
 | `qemu-aarch64` | host | 11.1.3 (also usable with `-L`) |
 | rust target | devcontainer image | `aarch64-unknown-linux-gnu` |
+| `python3` / `pip3` | devcontainer image | **3.12** (`python3-venv` available) for throw-away scripts |
 
 These are the relevant lines from `.devcontainer/Dockerfile` if you need to
 rebuild or audit the image:
@@ -42,7 +43,7 @@ rebuild or audit the image:
 ```bash
 apt-get install -y temurin-17-jdk \
   gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-  qemu-user-static
+  qemu-user-static python3 python3-pip python3-venv
 rustup target add aarch64-unknown-linux-gnu
 ```
 
