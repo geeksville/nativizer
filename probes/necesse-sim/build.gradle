@@ -11,9 +11,10 @@
 // resolved from, in order:
 //   1. probes/necesse-sim/libs/steamworks4j-1.10.2-FAIR.jar
 //   2. -PnecesseDir=<install>  (or NECESSE_DIR env, or a default Steam path)
-// If none is found the build falls back to compiling against the upstream
-// 1.10.0 Maven artifact, which is API-compatible for what the sim touches but
-// will not contain the FAIR natives at runtime.
+// If none is found the build falls back to the upstream 1.10.0 artifact as a
+// compile-only probe. That artifact does not implement the FAIR-only API this
+// sim calls (SteamApps(Pointer), SteamUGC.getNumSubscribedItems()), so the
+// build fails with confusing errors: supply the real jar instead.
 
 plugins {
     id 'java'
@@ -82,9 +83,10 @@ dependencies {
     if (steamworksJar != null) {
         implementation files(steamworksJar)
     } else {
-        logger.warn('necesse-sim: steamworks4j 1.10.2-FAIR not found; compiling ' +
-                'against upstream 1.10.0. Set -PnecesseDir=<install> for a ' +
-                'faithful build (see probes/necesse-sim/README.md).')
+        logger.warn('necesse-sim: steamworks4j 1.10.2-FAIR not found; falling ' +
+                'back to upstream 1.10.0, which lacks the FAIR API (the build ' +
+                'will fail). Set -PnecesseDir=<install> or copy the jar into ' +
+                'probes/necesse-sim/libs/ (see probes/necesse-sim/README.md).')
         compileOnly 'com.code-disaster.steamworks4j:steamworks4j:1.10.0'
     }
 }

@@ -1,0 +1,60 @@
+# nativizer devcontainer
+
+One container with everything needed to build and test both halves of the
+project off-device:
+
+| Piece | Why |
+| --- | --- |
+| **Temurin 17 JDK** | `probes/necesse-sim` build/run (matches the game's JVM line) |
+| **Gradle 8.14.3** | committed wrapper in `probes/necesse-sim/`, warmed by `post-create.sh` |
+| **Rust 1.96** (`cargo`, `clippy`, `rustfmt`, `rust-analyzer`) | the `swapper/` launcher |
+| **`aarch64-unknown-linux-gnu` target + `gcc/g++/binutils-aarch64-linux-gnu`** | cross-builds `swapper/`; `aarch64-linux-gnu-nm -D` diffs JNI exports |
+| **`qemu-user-static`** | runs the aarch64 launcher without the device |
+| **`rsync`, `openssh-client`, `jq`** | `tools/odin` deploy/run/collect over SSH |
+| **X11/GL/ALSA + Wayland client libs** | lets `necesse-sim` open a window / play a tone when the host session is mounted |
+| **`shellcheck`, `ripgrep`, `file`, `gdb-multiarch`** | linting and ELF/core inspection |
+
+Python/poetry, Siril, Chrome, Homebrew, flatpak, Jekyll and the Docker CLI from
+the template this was cloned from are intentionally gone; nothing in this repo
+uses them.
+
+## First build
+
+```bash
+./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
+(cd swapper && cargo fmt --check && cargo clippy --all-targets && cargo test)
+(cd swapper && cargo build --release --target aarch64-unknown-linux-gnu)
+qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+  swapper/target/aarch64-unknown-linux-gnu/release/nativizer version
+```
+
+`installDist` needs the game's `steamworks4j-1.10.2-FAIR.jar`. Either copy it
+into `probes/necesse-sim/libs/` or bind-mount the host Steam library and pass
+`NECESSE_DIR=` (see the commented mount in `devcontainer.json`). The upstream
+1.10.0 fallback in `build.gradle` lacks the FAIR API, so the build fails
+without the real jar.
+
+## Device testing
+
+`tools/odin/odin.sh check|deploy|run|collect` work unchanged from inside the
+container as long as the host `~/.ssh` is mounted (it is) and the host SSH
+agent is shared via `SSH_AUTH_SOCK`. The `build` step and `ODIN_LOCAL=1` mode
+assume the `ubuntu-dev2` distrobox, which is not present here: build with
+`./probes/necesse-sim/gradlew -p probes/necesse-sim installDist` and then use
+`odin.sh deploy` / `odin.sh run`.
+
+## Host assumptions
+
+* Linux x86_64 host, user uid/gid **1000**, Podman (or Docker with the
+  `--userns=keep-id` line removed).
+* `~/.gitconfig` and `~/.ssh` exist (they are bind-mounted).
+* For GUI/audio runs the host session must expose `/tmp/.X11-unix`,
+  `/run/user/1000` and `DISPLAY`/`XAUTHORITY`; this is what `containerEnv` and
+  `mounts` already pass through.
+
+## Not in the image (by design)
+
+* The Steam client, `libsteam_api.so`, FEX-Emu, Gamescope, Mesa GPU drivers for
+  Adreno: those are validated on the ARM64 device (`doc/plans/build-and-test.md`
+  section 9).
+* The copyrighted game depot / FAIR jar.

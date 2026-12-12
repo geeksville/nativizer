@@ -9,10 +9,14 @@ because the Odin 3 has not arrived.
 
 ## 1. Environment rules (recap)
 
-* **Never install packages on the Bazzite host.** Everything that needs a deb or
-  an apt toolchain runs in the `ubuntu-dev2` distrobox until a devcontainer
-  replaces it (see `.clinerules/environment-rules.md`).
-* The home directory is shared with the container, so build outputs and the
+* **Never install packages on the Bazzite host.** The toolchain now lives in the
+  repo's **devcontainer** (`.devcontainer/`, see `.devcontainer/README.md`),
+  which carries the same JDK, Rust, aarch64 cross toolchain and qemu. When
+  developing inside it, drop the `distrobox enter ubuntu-dev2 -- bash -lc '...'`
+  prefix from every command below.
+* The `ubuntu-dev2` distrobox remains the fallback when no container runtime is
+  available (see `.clinerules/environment-rules.md`).
+* The home directory is shared with the distrobox, so build outputs and the
   Gradle cache persist across `distrobox enter` calls.
 * The distrobox `/tmp` is private: compile into `$HOME`, not `/tmp`.
 

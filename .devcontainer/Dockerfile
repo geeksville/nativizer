@@ -1,89 +1,97 @@
-# Run inside a recent debian based image with python3, pip3, git and sudo installed
-# This is the same as the debian version but used to test against full ubuntu
+# Development image for nativizer.
+#
+# The project builds two very different stacks:
+#
+#   * probes/necesse-sim -- Java 17 + the committed Gradle 8.14.3 wrapper,
+#     compiling against LWJGL 3.4.1 and the game's steamworks4j 1.10.2-FAIR jar.
+#   * swapper/           -- the Rust launcher (std-only), also cross-compiled
+#     for aarch64-unknown-linux-gnu and smoke-tested under qemu.
+#
+# Both are exercised on an ARM64 handheld over SSH through tools/odin, so the
+# image also carries ssh/rsync/jq and the aarch64 GNU toolchain.
+#
+# Toolchain versions track doc/plans/build-and-test.md ("Verified toolchain")
+# and doc/plans/target-spec-necesse.md. Bump them together with those docs.
+
 FROM mcr.microsoft.com/devcontainers/base:noble
 
-# We use 'user' as the name to match what the zhephyr-build image already created
+# The base image already provides the non-root `vscode` user (uid 1000) with
+# passwordless sudo, zsh, git and the usual CLI basics.
 ARG USERNAME=vscode
 
-## Setup a user with sudo support
+# Rust toolchain pinned to the version the launcher was developed against.
+ARG RUST_VERSION=1.96.0
+
 USER root
 
-# Add core python packages
-# libxcb-cursor0 is needed for Qt6
+# --- Core build and harness tooling -------------------------------------------
+# curl/wget/gnupg  fetch toolchains and vendor tarballs (Valve Steamworks SDK)
+# build-essential  C/C++ for the future aarch64 libsteamworks4j.so JNI shim
+# rsync/openssh    tools/odin deploy/run/collect over ssh
+# jq               parses the sim's result.json in odin.sh
+# shellcheck       lints tools/odin/odin.sh and probes/*.sh
+# ripgrep/file     everyday code and ELF inspection
 RUN apt-get update && apt-get -y install --no-install-recommends \
-        python3 python3-pip python3-venv python-is-python3 python3-tk sudo git flatpak sqlitebrowser libxcb-cursor0 \
-        graphviz ruby-full build-essential zlib1g-dev ripgrep
+        ca-certificates curl wget gnupg \
+        build-essential pkg-config \
+        sudo git \
+        ripgrep file less jq unzip \
+        rsync openssh-client shellcheck \
+    && rm -rf /var/lib/apt/lists/*
 
-# Create a non-root user if one doesn't exist, and give it sudo rights
-RUN if ! id -u ${USERNAME} > /dev/null 2>&1; then \
-        groupadd --gid 1000 ${USERNAME} && \
-        useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash ${USERNAME} && \
-        echo "${USERNAME} ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USERNAME}-nopasswd; \
-        fi
+# --- Java 17 ------------------------------------------------------------------
+# Temurin 17, the same distribution line the game ships (the depot JRE is
+# Temurin 17.0.21.1+2). The exact update is irrelevant for building; the
+# bytecode target is 17.
+RUN install -d -m 0755 /etc/apt/keyrings \
+    && wget -qO- https://packages.adoptium.net/artifactory/api/gpg/key/public \
+        | gpg --batch --yes --dearmor -o /etc/apt/keyrings/adoptium.gpg \
+    && echo 'deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb noble main' \
+        > /etc/apt/sources.list.d/adoptium.list \
+    && apt-get update \
+    && apt-get -y install --no-install-recommends temurin-17-jdk \
+    && rm -rf /var/lib/apt/lists/*
+ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
+
+# --- ARM64 cross toolchain and host runtime libs ------------------------------
+# swapper/.cargo/config.toml links aarch64-unknown-linux-gnu with
+# aarch64-linux-gnu-gcc; the aarch64 binutils let us diff the JNI exports of
+# libsteamworks4j.so (aarch64-linux-gnu-nm -D), and gdb-multiarch reads the
+# core dumps qemu smoke tests can leave behind.
+#
+# The GL/X11/ALSA libraries are not needed at build time but are dlopen'ed by
+# LWJGL's glfw/openal natives when the sim runs with a window or audio.
+RUN apt-get update && apt-get -y install --no-install-recommends \
+        gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+        qemu-user-static gdb-multiarch \
+        libgl1 libglx-mesa0 libgl1-mesa-dri \
+        libx11-6 libxext6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxxf86vm1 \
+        libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 libdecor-0-0 \
+        libasound2t64 libpulse0 \
+    && rm -rf /var/lib/apt/lists/*
+
+# --- Rust (launcher + aarch64 cross-compilation) ------------------------------
+# `--profile default` installs rustfmt and clippy; rust-analyzer is the
+# language server the VS Code extension uses; the aarch64 target is what
+# swapper/ ships to the handheld. The chmod keeps the toolchain writable for
+# the non-root user (rustup component/target additions later on).
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
+
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile default --default-toolchain "${RUST_VERSION}" \
+    && rustup component add rust-analyzer \
+    && rustup target add aarch64-unknown-linux-gnu \
+    && chmod -R a+w "${RUSTUP_HOME}" "${CARGO_HOME}"
 
 USER ${USERNAME}
 
-# Some containers might not have a .local directory at all, don't fail in that case
+# User-level tools (pipx-style installs, cargo-installed binaries) land here.
 RUN mkdir -p /home/${USERNAME}/.local/bin
+ENV PATH="/home/${USERNAME}/.local/bin:${PATH}"
 
-# Add the local bin directory to the PATH. For pipx and flatpacks
-ENV PATH="/home/${USERNAME}/.local/bin:$HOME/.local/share/flatpak/exports/bin/:${PATH}"
+# The Gradle wrapper (probes/necesse-sim/gradlew) downloads Gradle 8.14.3 into
+# ~/.gradle on first use; post-create.sh warms it so the first build is quick.
 
-# astropy provides the fitsheader command line tool
-RUN pip install --user --no-cache-dir --break-system-packages pipx \
-        && pipx install --pip-args=--no-cache-dir graxpert[cpuonly] \
-        && pipx install --pip-args=--no-cache-dir poetry astropy
-
-# Install Siril flat pack (for testing)
-# Note: this must be done here, if done in Dockerfile it doesn't work - this env var is a nasty hack to allow
-# flatpak inside of Dockerfile.
-# https://github.com/flatpak/flatpak/issues/5076
-#ENV FLATPAK_SYSTEM_HELPER_ON_SESSION=foo
-#RUN flatpak --user remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-#RUN flatpak install --user -y flathub org.siril.Siril
-# Let siril see /tmp
-#RUN flatpak --user override --filesystem=/tmp org.siril.Siril
-
-# install siril app image (we normally use this for development)
-RUN sudo apt-get install -y --no-install-recommends libfuse2t64
-RUN cd /home/${USERNAME}/.local/bin \
-        && wget https://free-astro.org/download/Siril-1.4.4-x86_64.AppImage \
-        && mv Siril-1.4.4-x86_64.AppImage siril \
-        && chmod +x siril
-
-# Install homebrew (vhs command-line movie maker)
-RUN sudo apt-get install build-essential curl git -y
-RUN NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-RUN echo >> /home/vscode/.bashrc && \
-        echo 'eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"' >> /home/vscode/.bashrc && \
-        eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)" && \
-        brew install vhs
-
-# so that "open *.svg" works in the container
-#RUN xdg-mime default google-chrome.desktop image/svg+xml
-
-USER root
-
-# needed for vhs to make movies
-
-# alas chromium-browser requires snap which is a whole other kettle of fish
-# RUN apt-get install -y --no-install-recommends chromium-browser chromium-codecs-ffmpeg
-
-# instead we install chrome - you might need to run the GUI once before using it from VHS
-RUN cd /tmp && \
-        wget https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && \
-        apt install -y ./google-chrome-stable_current_amd64.deb
-
-# We need the docker CLI for build ghcr.io containers
-# needed because i'm using old docker commands above - someday move this docker install to top and the update can leave
-RUN apt-get update
-RUN apt-get -y install --no-install-recommends docker.io
-
-# to allow testing github pages locally
-RUN gem install jekyll bundler
-
-# I want man pages
-#RUN unminimize
-
-# Make container smaller.  Do this last, so that if we change the container it is fast to use existing apts
-RUN rm -rf /var/lib/apt/lists/*
+WORKDIR /workspaces/nativizer

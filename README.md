@@ -34,6 +34,7 @@ on something real.
 ## Layout
 
 ```text
+.devcontainer/             dev container: JDK 17, Rust, aarch64 cross toolchain, qemu
 probes/inspect-necesse.sh  read-only Phase 0 recon script
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/odin/                deploy/run/collect harness for the ARM64 target
@@ -45,8 +46,18 @@ doc/plans/                 design doc, target spec, recon notes, build & test gu
 
 ## Building and testing
 
-Everything Java/Rust-built runs in the `ubuntu-dev2` distrobox (the Bazzite host
-stays pristine). Short version:
+The `.devcontainer/` image carries the whole toolchain (Temurin 17, Rust 1.96,
+the aarch64 cross compiler, qemu and the SSH harness tools). Open the repo in
+the container and run:
+
+```bash
+./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
+(cd swapper && cargo test)
+tools/odin/odin.sh check
+```
+
+Without a devcontainer, everything Java/Rust-built runs in the `ubuntu-dev2`
+distrobox (the Bazzite host stays pristine):
 
 ```bash
 distrobox enter ubuntu-dev2 -- bash -lc \

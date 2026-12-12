@@ -2,12 +2,17 @@
 
 ## Golden rule
 
-This project will eventually be developed inside a **devcontainer**, but **today Cline runs on the developer's main machine**, which is **Bazzite 45 / rpm-ostree (Fedora-based)**. The host is effectively read-only for package management:
+This project is developed inside a **devcontainer** (`.devcontainer/`), which
+carries the JDK, Rust, aarch64 cross toolchain, qemu and the SSH harness tools.
+Cline still sometimes runs on the developer's main machine, which is
+**Bazzite 45 / rpm-ostree (Fedora-based)** and effectively read-only for
+package management:
 
 - **Cline MUST NOT install rpms or debs on the host** (`dnf`, `rpm -i`, `apt`, `dpkg`, `pip --system`, etc. are forbidden outside containers).
-- Do not ask the user to install host packages either — use the distrobox below.
+- Do not ask the user to install host packages either — use the devcontainer, or the distrobox below.
+- If a task cannot run in the devcontainer (e.g. the container runtime is down), use the `ubuntu-dev2` distrobox.
 
-## Use the `ubuntu-dev2` distrobox for anything that needs a deb / Linux dev toolchain
+## Use the `ubuntu-dev2` distrobox when the devcontainer is unavailable
 
 `ubuntu-dev2` is a running distrobox (`quay.io/toolbx/ubuntu-toolbox:24.04`, Ubuntu 24.04). It shares the home directory, preserves the current working directory, and has passwordless sudo for installs **inside the container only**.
 

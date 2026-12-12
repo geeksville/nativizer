@@ -32,9 +32,11 @@ Taken from `doc/plans/target-spec-necesse.md`; do not substitute "latest".
 * **JDK 17** for the build (the repo rule is: no host packages; use
   `distrobox enter ubuntu-dev2 -- ...`).
 
-If the FAIR jar is missing the build falls back to compiling against upstream
-`steamworks4j:1.10.0` from Maven Central. That compiles but has the wrong
-natives at runtime, so only use it for compile checks.
+If the FAIR jar is missing the build falls back to upstream
+`steamworks4j:1.10.0` from Maven Central. That artifact does not implement the
+FAIR API the sim uses (`SteamApps(Pointer)`, no-arg
+`SteamUGC.getNumSubscribedItems()`), so compilation fails: copy the jar or pass
+`-PnecesseDir=` / `$NECESSE_DIR`.
 
 ## Build
 

@@ -21,8 +21,9 @@ the installed depot, with a validated `aarch64-unknown-linux-gnu` cross-build
 
 The next real work is still the **aarch64 `libsteamworks4j.so`** (build from
 1.10.2 source, link against Valve's SDK 1.64 ARM64 `libsteam_api.so`, diff the
-369 exports), then running `--steam` on the device. Build/run instructions:
-`doc/plans/build-and-test.md`.
+369 exports), then running `--steam` on the device. Day-to-day builds run in
+the repo **devcontainer** (`.devcontainer/`), which mirrors the validated
+toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 
 ## Recent Changes
@@ -41,6 +42,8 @@ The next real work is still the **aarch64 `libsteamworks4j.so`** (build from
 - 2026-12-12: **`swapper/` Rust skeleton**: std-only CLI (`version`, `env`, `fingerprint`) with `.acf`/`vdf`/`jre/release`/zip-central-directory parsers and 7 unit tests; `cargo fmt`/`clippy` clean; `fingerprint` returns `match=true`, `decision=swap` on the installed depot.
 - 2026-12-12: **ARM64 cross-build validated**: `aarch64-unknown-linux-gnu` target + `gcc-aarch64-linux-gnu` + `qemu-user-static` installed in `ubuntu-dev2`; `cargo build --release --target aarch64-unknown-linux-gnu` → 325 KB stripped binary; runs under `qemu-aarch64-static -L /usr/aarch64-linux-gnu` and fingerprints the depot correctly.
 - 2026-12-12: **`doc/plans/build-and-test.md`** written: toolchain, sim build/run, Rust cross-build + qemu, SSH setup, odin.sh commands, on-device checklist, troubleshooting, off-device limits.
+- 2026-12-12: **Devcontainer rewritten** from the cloned template (`.devcontainer/`): Temurin 17.0.21.1+2, Rust 1.96 (clippy/rustfmt/rust-analyzer + `aarch64-unknown-linux-gnu`), `gcc/g++/binutils-aarch64-linux-gnu`, `qemu-user-static`, `rsync`/`ssh`/`jq`/`shellcheck`, and X11/GL/ALSA/Pulse/Wayland client libs; removed astropy/Siril/Chrome/Homebrew/flatpak/Jekyll/Python and the `just` feature. Image built with podman and validated in-container: `cargo test` (7/7), cross-build + qemu run, `./gradlew installDist` against the real FAIR jar, and `necesse-sim` headless + window/GL/OpenAL (llvmpipe, 48 kHz) runs. Found that the documented "upstream steamworks4j 1.10.0" fallback in `build.gradle` does **not** compile (`SteamApps(null)`, no-arg `getNumSubscribedItems()` are FAIR-only).
+- 2026-12-12: `devcontainer up` validated the config/features/mounts; `devcontainer-lock.json` trimmed to git + github-cli.
 
 ## Next Steps (ordered)
 
@@ -48,7 +51,7 @@ The next real work is still the **aarch64 `libsteamworks4j.so`** (build from
 2. Build the aarch64 `libsteamworks4j.so` from steamworks4j 1.10.2 source and link it against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**; diff exported `Java_*` symbols against `doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt`.
 3. Ship the pair through `SIM_PREEXTRACT` (or a shadow jar) and re-run the sim with `--steam` — first under qemu, then on the Odin 3 when it arrives.
 4. Add the watchdog/fallback to `swapper/` and drive it from `tools/odin/odin.sh` using the sim's `--crash-early`, `--bad-jni` and `--steam-init-fail` flags.
-5. Move the toolchain into a devcontainer and add CI for the off-device parts (Rust tests, sim build, fingerprint against a `mock-depot/`).
+5. Add CI for the off-device parts (Rust tests, sim build, fingerprint against a `mock-depot/`); the devcontainer is in place for it.
 
 ## Active Decisions & Open Questions
 

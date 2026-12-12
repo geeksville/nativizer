@@ -1,127 +1,109 @@
-// For format details, see https://aka.ms/devcontainer.json. For config options, see the
-// README at: https://github.com/devcontainers/templates/tree/main/src/miniconda
+// Dev container for nativizer.
+//
+// The image (see Dockerfile) carries the two build stacks this repo needs:
+// Java 17 + the Gradle wrapper for probes/necesse-sim, and Rust + the aarch64
+// GNU cross toolchain + qemu for swapper/. ssh/rsync/jq serve tools/odin,
+// which deploys the reproducer to the ARM64 handheld.
+//
+// The host-side mounts below are optional conveniences (X11/audio for running
+// the sim with a window, git/ssh config for pushing and for `ssh odin`). They
+// are not required to build anything.
 {
-	"name": "starbash-dev",
+	"name": "nativizer-dev",
 	"build": {
-		// "context": "..",
 		"dockerfile": "Dockerfile"
 	},
 	// Features to add to the dev container. More info: https://containers.dev/features.
 	"features": {
-		// add git
+		// Git (also provides git-lfs and a recent version)
 		"ghcr.io/devcontainers/features/git:1": {},
-		// add the github cli tool (gh)
-		"ghcr.io/devcontainers/features/github-cli:1": {},
-		// use https://just.systems/ for developer scripts via https://github.com/guiyomh/features/tree/main/src/just
-		"ghcr.io/guiyomh/features/just:0": {}
-		// install the podman command (for building ghcr.io containers)
-		// DOESN'T WORK just do an "apt install docker.io" instead (which does successfully use podman.sock)
-		// "ghcr.io/devcontainers-extra/features/podman-homebrew:1": {}
+		// GitHub CLI, used by post-create.sh for the git credential helper
+		"ghcr.io/devcontainers/features/github-cli:1": {}
 	},
-	// "forwardPorts": [5000]
 	"runArgs": [
-		"--privileged", // Allow full hw access from host, also allows writing core dump files
-		// "--hostname=starbash-geeksville", // For easier management
-		"--network=host", // Use host network rather than our bridged container network - for local ai model access
-		"--ipc=host", // Needed to make python SharedMemory work
+		"--name=nativizer-dev",
 		"--user=1000:1000",
-		// Recommended https://rocm.docs.amd.com/projects/install-on-linux/en/docs-6.2.0/how-to/docker.html
+		// Full hardware access: /dev/dri for the sim's GLFW/OpenGL window and
+		// core dumps that qemu smoke tests can leave behind.
+		"--privileged",
+		// Share the host network so the container can reach a Steam client /
+		// device on the LAN without port forwarding.
+		"--network=host",
+		// Share /dev/shm: X11 MIT-SHM (used by GLFW) needs it.
+		"--ipc=host",
 		"--security-opt=seccomp=unconfined",
-		"--name=starbash-geeksville", // For easier management		
-		// Not needed for now
-		// "--ulimit=core=-1:-1" // Allow core dumps
-		// NOTE: Not allowed in github CI devcontainers
-		"--userns=keep-id:uid=1000,gid=1000",
-		// We pre-create this data-only container in initializeCommand
-		"--volumes-from=starbash-test-data:ro"
+		// Podman (rootless) only: map container uid/gid 1000 to the host user
+		// so workspace files keep sane ownership. Remove this line if you use
+		// real Docker instead of podman.
+		"--userns=keep-id:uid=1000,gid=1000"
 	],
-	// Download and initialize the test-data container
-	"initializeCommand": "bash .devcontainer/create-test-data.sh",
 	"mounts": [
 		"source=/etc/localtime,target=/etc/localtime,type=bind,consistency=cached,readonly",
-		// NOTE: None of the following are allowed in GitHub CI devcontainers
-		// Needed for x11 forwarding, but throws: invalid mount config for type "bind": bind source path does not exist: /run/user/1000
-		// on github CI.
+		// X11 socket and the session runtime dir (Xauthority, PipeWire/Pulse
+		// sockets, SSH agent, Wayland socket). XAUTHORITY below points into
+		// /run/user/1000, so these two mounts make GUI/audio/ssh-agent work.
 		"source=/tmp/.X11-unix,target=/tmp/.X11-unix,type=bind,consistency=cached",
 		"source=/run/user/1000,target=/run/user/1000,type=bind",
-		// This isn't needed - much better to just pass in the XAUTHORITY env var (because this filename keeps changing)
-		// Mount the X11 authority file to allow GUI apps in the container to connect to the host's display
-		//"source=${localEnv:XAUTHORITY},target=${localEnv:XAUTHORITY},type=bind",
-		{
-			// was ${env:XAUTHORITY} but that file keeps changing, so just mount a temp file and have fix-xauth.sh update it
-			"source": "${localEnv:HOME}/myxauth.lnk",
-			"target": "/tmp/.docker.xauth",
-			"type": "bind"
-		},
-		// vscode auto export of git config into my container sometimes seems busted (I'm not sure why this is only needed sometimes)
-		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,consistency=cached",
-		// let container see host dbus, so that flatpak can work inside
+		// dbus, so GLFW/audio clients that ask the session bus can find it.
 		"source=/run/dbus,target=/run/dbus,type=bind",
-		// It is handy to have some test images available in the container
-		//"source=${localEnv:HOME}/Pictures/telescope,target=/workspaces/starbash/images,type=bind,consistency=cached",
-		//"source=/mnt/kshared,target=/mnt/kshared,type=bind,consistency=cached",
-		// This is necessary to prevent newer vscode created images from being able to write to /tmp
+		// Host git/ssh config. The gitconfig is *copied* (not modified) by
+		// post-create.sh; ~/.ssh is read-write because `ssh odin` needs to
+		// remember host keys. Requires both files to exist on the host.
+		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.gitconfig,target=/home/vscode/.gitconfig,type=bind,consistency=cached",
+		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached",
+		// Keep container scratch space (incl. LWJGL's /tmp/lwjgl_<user>/ native
+		// extraction dir) ephemeral; mirrors how the device treats /tmp.
 		"type=tmpfs,destination=/tmp,tmpfs-mode=1777",
-		// My big NAS
-		"source=/mnt/pool/big/kevinh/telescope/,destination=/mnt/pool/big/kevinh/telescope/,type=bind",
-		// My nTB fast SSD
-		"source=/mnt/big_stick/kevinh,destination=/mnt/fast_stick/,type=bind",
-		// my ssh config
-		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.ssh,target=/home/vscode/.ssh,type=bind,consistency=cached,readonly",
-		// My RC-Astro config/license files
-		"source=${localEnv:HOME}${localEnv:USERPROFILE}/.config/RC-Astro,target=/home/vscode/.config/RC-Astro,type=bind,consistency=cached"
+		// Running the sim against the real game needs the installed depot.
+		// If Steam lives on the host, bind-mount it read-only, e.g.:
+		// "source=${localEnv:HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam,target=/mnt/host-steam,type=bind,readonly",
+		// then build with:
+		//   NECESSE_DIR=/mnt/host-steam/steamapps/common/Necesse \
+		//     ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
+		// Adjust the path for a non-flatpak Steam install.
 	],
 	"containerEnv": {
-		// Needed for X11 forwarding
+		// GUI/audio passthrough (only usable with the mounts above).
 		"DISPLAY": "${localEnv:DISPLAY}",
-		"XAUTHORITY": "/tmp/.docker.xauth",
-		"PYTHONDEVMODE": "1", // Enable Python dev mode for better debug output
-		"PYTHONPYCACHEPREFIX": "/workspaces/starbash/.pycache",
-		"SENTRY_ENVIRONMENT": "development", // For sentry.io reporting
-		// Allows 'docker' commands to work inside the container via the host's podman
-		"DOCKER_HOST": "unix:///run/user/1000/podman/podman.sock"
+		"XAUTHORITY": "${localEnv:XAUTHORITY}",
+		"XDG_RUNTIME_DIR": "/run/user/1000",
+		// Lets git/ssh inside the container use the host's agent.
+		"SSH_AUTH_SOCK": "${localEnv:SSH_AUTH_SOCK}"
 	},
-	// Project-scoped Cline MCP servers: keep the list in the repo (.cline/cline_mcp_settings.json)
-	// instead of the global ~/.cline/data/settings/cline_mcp_settings.json.
-	// The Cline extension resolves its MCP settings path from CLINE_MCP_SETTINGS_PATH in its
-	// extension-host env; remoteEnv is applied to the dev container's VS Code server (which hosts
-	// the extension), unlike terminal.integrated.env.* which only affects terminals.
-	// NOTE: this *replaces* the global file - Cline loads exactly one settings file, so every
-	// server wanted in this workspace must be listed there (there is no global+project merge).
-	// Requires a container rebuild / reopen to take effect.
-	// CLINE_MCP_SETTINGS_PATH is only honored by the 'next' (SDK) bundle - the 'legacy'
-	// bundle has no reference to it at all, and would silently fall back to the global
-	// file. Cline A/B-rolls between the two (CLINE_BUNDLE_OVERRIDE env var, then the
-	// 'bundleOverride' setting, then the ext-sdk-bundle-rollout feature flag, defaulting
-	// to 'legacy'), so pin the bundle to keep the project MCP config working. Accepted
-	// values are exactly "next" / "legacy"; anything else is ignored.
+	// git reads this instead of the bind-mounted host ~/.gitconfig, so the
+	// credential-helper rewrite in post-create.sh stays container-local.
 	"remoteEnv": {
-		"CLINE_MCP_SETTINGS_PATH": "${containerWorkspaceFolder}/.cline/cline_mcp_settings.json",
-		"CLINE_BUNDLE_OVERRIDE": "next"
+		"GIT_CONFIG_GLOBAL": "/home/vscode/.gitconfig.container"
 	},
 	"remoteUser": "vscode",
 	"postCreateCommand": "bash .devcontainer/post-create.sh",
-	// Use 'forwardPorts' to make a list of ports inside the container available locally.
-	// "forwardPorts": [],
 	// Configure tool-specific properties.
 	"customizations": {
 		"vscode": {
 			"extensions": [
-				"ms-python.python",
-				"charliermarsh.ruff",
+				// Java: redhat.java is the language server, the Gradle extension
+				// can run the wrapper's tasks, java-debug debugs the sim.
+				"redhat.java",
+				"vscjava.vscode-gradle",
+				"vscjava.vscode-java-debug",
+				// Rust launcher (rust-analyzer is installed in the image)
+				"rust-lang.rust-analyzer",
+				// C/C++ for the future libsteamworks4j.so JNI shim
+				"ms-vscode.cpptools",
+				// Cargo.toml / .cargo/config.toml, shell scripts, docs
 				"tamasfe.even-better-toml",
-				"github.copilot",
-				"skellock.just",
-				"detachhead.basedpyright",
-				"bierner.markdown-mermaid",
-				"ppp-one.simple-fits-viewer",
-				"ozzafar.debugmcpextension"
+				"timonwong.shellcheck",
+				"bierner.markdown-mermaid"
 			],
 			"settings": {
-				"terminal.integrated.defaultProfile.linux": "zsh"
+				"terminal.integrated.defaultProfile.linux": "zsh",
+				// The Gradle build is self-contained (wrapper + vendored jars);
+				// let the Java extension import it automatically.
+				"java.configuration.updateBuildConfiguration": "automatic",
+				"java.import.gradle.wrapper.enabled": true,
+				// The project standard is `cargo fmt --check && cargo clippy`.
+				"rust-analyzer.check.command": "clippy"
 			}
 		}
 	}
-	// Uncomment to connect as root instead. More info: https://aka.ms/dev-containers-non-root.
-	// "remoteUser": "root"
 }

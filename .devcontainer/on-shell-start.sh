@@ -1,30 +1,29 @@
 #!/bin/bash
+# Sourced by every interactive shell in the nativizer devcontainer
+# (wired up by post-create.sh).
 
-# --- Add any commands you want to run for each new shell ---
+TITLE="nativizer-dev"
 
-# Set Ptyxis terminal tab title to "starbash-dev" (if under that terminal)
+# Set the terminal tab title (Ptyxis and most terminals honour OSC 0/2).
 if [[ -n "$PTYXIS_VERSION" ]]; then
-    # For zsh, disable auto-title and use precmd hook to persist the title
     if [[ -n "$ZSH_VERSION" ]]; then
-        DISABLE_AUTO_TITLE="true"
-        precmd() { printf '\033]0;%s\007' "starbash-dev"; }
+        export DISABLE_AUTO_TITLE="true"
+        precmd() { printf '\033]0;%s\007' "$TITLE"; }
     else
-        # For bash, just set it once
-        printf '\033]0;%s\007' "starbash-dev"
+        printf '\033]0;%s\007' "$TITLE"
     fi
 fi
 
-echo "🚀 Starbash dev shell started!"
+# Always land in the repo, even if the shell opens somewhere else.
+if [[ -d /workspaces/nativizer ]]; then
+    cd /workspaces/nativizer || true
+fi
 
-cd /workspaces/starbash
+# The aarch64 sysroot for qemu smoke tests comes from gcc-aarch64-linux-gnu:
+#   qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+#     swapper/target/aarch64-unknown-linux-gnu/release/nativizer version
 
-# To find siril and other flatpaks
-export PATH="$PATH:$HOME/.local/share/flatpak/exports/bin/"
-
-# to reach our sb command
-export PATH="$PWD/.venv/bin:$PATH"
-
-# Limit OpenBLAS threads to prevent resource warnings when running tests
-# GraXpert's numpy/scipy dependencies use OpenBLAS which tries to create too many threads
-export OPENBLAS_NUM_THREADS=4
-
+echo "nativizer dev shell (JDK 17, Rust + aarch64 cross toolchain, qemu)"
+echo "  build reproducer : ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist"
+echo "  test launcher    : (cd swapper && cargo fmt --check && cargo clippy --all-targets && cargo test)"
+echo "  device           : tools/odin/odin.sh check   (ODIN_LOCAL=1 runs it in this container)"

@@ -5,7 +5,7 @@
 - **Repo / working dir:** `/var/home/kevinh/development/games/nativizer` (git branch `main`)
 - **Deliverable name:** `nativizer` (canonical). The older working name `armada-native-swap` is retired, including in XDG paths (`~/.config/nativizer/`, `~/.local/share/nativizer/`, `~/.local/state/nativizer/`).
 - **Scope source of truth:** `doc/plans/idea.md` — "Revised Project Proposal: `nativizer`", committed as `ede9bcd initial plan` by Kevin Hester (2026-12-12).
-- **State:** Early. Recon tooling (`probes/inspect-necesse.sh`) and the plan/spec docs exist; no `swapper/` code, build files or CI yet.
+- **State:** Phases 0–1 scaffolding in place: recon tooling, the pinned Target Spec, `probes/necesse-sim`, `tools/odin`, the Rust `swapper/` fingerprinter, and a validated `.devcontainer/`. CI not yet set up.
 
 ## One-liner
 
@@ -43,6 +43,7 @@ A **non-destructive runtime swapper** that runs bytecode-based x86 Steam games n
 
 ```text
 nativizer/                        # repo root
+├── .devcontainer/                # dev image: JDK 17, Rust, aarch64 cross toolchain, qemu
 ├── probes/
 │   ├── inspect-necesse.sh        # Phase 0 recon script vs. real Steam install
 │   ├── SteamInitProbe.java       # minimal SteamAPI.init() probe against the game's jars
