@@ -81,6 +81,7 @@ nativizer/                        # repo root
 ├── manifests/                    # per-AppID / per-SoC compatibility profiles
 ├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon, build & test
 └── .clinerules/                  # memory bank + Cline rules
+    └── skills/reverse-engineering/  # RE playbook + scripts/disas.sh
 ```
 
 ## Success Criteria

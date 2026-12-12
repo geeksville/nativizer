@@ -42,12 +42,12 @@ on both jars):
    the SteamUGC signatures are patched.
 3. Upstream generates its interface natives with libgdx **jnigen**
    (`gdx-jnigen 2.3.1` + `javaparser-core 3.14.14`, fetched from Maven Central).
-4. `steamworks4j-build/fair-compat.cpp` adds the 18 FAIR-only functions:
-   * **implemented**: achievement unlock times, gamepad text input
-     (`ShowGamepadTextInput`, `GetEnteredGamepadTextLength/Input`), Steam Input
-     action-set layers (`ActivateActionSetLayer`, …);
-   * **safe no-ops**: `SteamNetworkingMessages` (multiplayer P2P), the SteamApps
-     callback, the SteamNetworkingUtils debug callback.
+4. `steamworks4j-build/fair-compat.cpp` adds all 18 FAIR-only functions:
+   achievement unlock times, the gamepad text-input trio, Steam Input
+   action-set layers, the SteamApps callback (`DlcInstalled_t`), the
+   SteamNetworkingUtils debug-output hook, and the full
+   `SteamNetworkingMessages` surface (session/channel open+close, send, receive,
+   release, plus the session-request/failed callbacks).
 5. Everything is cross-compiled with `aarch64-linux-gnu-g++` against SDK 1.64,
    linked with `-lsteam_api -Wl,-rpath,'$ORIGIN'`, and the export set is
    compared with `steam-stub/symbols.txt` (the 369 FAIR `Java_*` names): the
@@ -71,6 +71,38 @@ on `org.lwjgl.librarypath`/`java.library.path`. Resolution order in a swap:
 Facts in `last-run.log`: `steamworks_lib`, `steamworks_lib_kind=explicit|override`,
 `steam_stub`, `steamworks_shadowed`.
 
+## 3a. Reverse engineering the Intel FAIR JNI
+
+The FAIR build is private, so the missing functions were reconstructed from the
+x86-64 `libsteamworks4j.so` shipped with the depot:
+
+* the library is stripped but keeps its dynamic RTTI: `SteamAppsCallback`,
+  `SteamNetworkingMessagesCallback` and `SteamNetworkingUtilsCallback` are
+  visible, including their `CCallback<…>` members and callback IDs
+  (`DlcInstalled_t`, `SteamNetworkingMessagesSessionRequest_t`/`Failed_t`);
+* `r2 -A`/`objdump -d` on the exported `Java_*` entry points showed the exact
+  calls: `SteamAPI_RegisterCallback`, `ISteamNetworkingMessages002` /
+  `ISteamNetworkingUtils004` vtable slots, `SetDebugOutputFunction`, and the
+  Java side (`FindClass("…/SteamNetworkingMessage")`,
+  `GetMethodID("<init>", "(JLjava/nio/ByteBuffer;IIJ)V")`,
+  `NewDirectByteBuffer`, `SetObjectArrayElement`, and the
+  `(I)V`/`(J)V`/`(ILjava/lang/String;)V` callback signatures);
+* the identity argument is a `SteamNetworkingIdentity` built from the raw
+  SteamID64 (`type = k_ESteamNetworkingIdentityType_SteamID`, size 8); our code
+  uses the official `Clear()`/`SetSteamID64()` helpers instead of the partial
+  struct the Intel build writes;
+* the Java `SteamNetworkingMessage` is constructed with
+  `(messagePointer, direct ByteBuffer over m_pData/m_cbSize, size, m_nChannel,
+  peerSteamID)` and `free()` calls `releaseMessage(messagePointer)`.
+
+`probes/NetworkingProbe.java` exercises the result directly against a real
+Steam client (see below), so the callbacks/hook/networking do not rely on the
+game hitting those paths.
+
+The reusable method is written up as a skill:
+`.clinerules/skills/reverse-engineering/SKILL.md` (workflow, JNIEnv call-table
+indices, pitfalls, checklist, `scripts/disas.sh`).
+
 ## 4. Validation (Steam Frame, 2026-12-12)
 
 ```bash
@@ -85,12 +117,35 @@ GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 60
 * measured 1.18 cores, 2.49 GB RSS (50 s); earlier stub runs: 1.14 cores,
   2.10 GB, 11.5 W.
 
+Direct probe of the new natives on the Frame (`probes/NetworkingProbe.java`,
+real Steam client, `SteamAppId=1169040`):
+
+```text
+init=true
+steamID valid=true
+app build=27112537 language=english
+debug hook enabled / disabled          (SetDebugOutputFunction round-trip)
+sendToSelf=OK                          (ISteamNetworkingMessages SendMessageToUser)
+receiveMessagesOnChannel=1             (size=4 channel=0 data=4, then free())
+closeSession=true  closeChannel=false  acceptSession=false
+```
+
+The `sendToSelf` loopback also showed Valve's networking layer logging
+`Unlinking connection in state 1` when the probe closes a synthetic self
+session — expected noise from a one-process loopback, not a failure.
+
 ## 5. Known gaps and caveats
 
-* **Multiplayer over Steam P2P does not work yet**: `SteamNetworkingMessages`
-  is a no-op in `fair-compat.cpp`. Single-player, achievements, stats and
-  Workshop are real.
-* The SteamApps app-change callback and the networking debug hook are no-ops.
+* **Two-client multiplayer has not been exercised end to end yet.** The
+  `SteamNetworkingMessages` implementation is validated by the one-process
+  loopback probe above (send, receive, free, close, callbacks registered), but a
+  real host/join session between two machines still needs a play test.
+* The SteamApps callback is wired for `DlcInstalled_t` (the only method the
+  FAIR adapter exposes); the networking debug hook is wired to
+  `SetDebugOutputFunction`.
+* Java-side API oddities found during the reconstruction: `sendMessageToUser`
+  passes `buffer.position()` as the offset, and the `int` in
+  `getEnteredGamepadTextInput(int)` is used as the buffer capacity.
 * The game refuses to start when it finds a recent `hs_err_pid*.log` next to
   `Necesse.jar` (a modal dialog). Test runs killed by `timeout` can leave one;
   delete those game-written logs before the next run.

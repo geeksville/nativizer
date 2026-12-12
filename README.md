@@ -45,8 +45,9 @@ Steamworks gap is closed: `steamworks4j-build/` builds a real
 `libsteamworks4j.so` from the pinned upstream submodule plus the functions the
 depot's FAIR build calls, paired with Valve's SDK 1.64 `linuxarm64` shim. On the
 Frame the unmodified game now authenticates through the ARM64 Steam client,
-loads its Workshop mods and runs natively (multiplayer over Steam P2P is not
-implemented yet). See `doc/plans/steamworks4j.md`.
+loads its Workshop mods and runs natively; the Steam P2P networking surface is
+implemented from the Intel FAIR JNI's behavior (two-client play test pending).
+See `doc/plans/steamworks4j.md`.
 
 ## Targets
 

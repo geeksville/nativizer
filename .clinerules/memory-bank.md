@@ -55,6 +55,10 @@ Create additional files/folders within .clinerules when they help organize:
 - API documentation
 - Testing strategies
 - Deployment procedures
+- Reusable skills under `skills/<name>/SKILL.md` (e.g. `reverse-engineering`,
+  with helper scripts and checklists)
+- Reusable skills under `skills/<name>/SKILL.md` (e.g. `reverse-engineering`,
+  with helper scripts and checklists)
 
 ## Documentation Updates
 

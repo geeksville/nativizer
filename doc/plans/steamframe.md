@@ -256,7 +256,8 @@ Validated on the Frame:
   A 45 s `game-run` with `--measure --steam-stub`: 1.03 cores, 1.28 GB RSS,
   12.2 W.
 
-This proves the remaining gap is *only* the Steamworks JNI: with a real ARM64
-`libsteamworks4j.so` + Valve's `linuxarm64` `libsteam_api.so` the same launch is
-the actual product path.
+This proved the remaining gap was *only* the Steamworks JNI. It is now built
+(`steamworks4j-build/`, see `doc/plans/steamworks4j.md`): the same launch with
+the real ARM64 pair authenticates through the ARM64 Steam client, loads the
+Workshop mods and runs natively with no FEX anywhere.
 

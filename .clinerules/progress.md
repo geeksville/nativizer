@@ -16,7 +16,7 @@
 | `probes/necesse-sim` app | ✅ Built, runs on Intel (GL/OpenAL/gamepad/Steamworks); ARM64 needs the rebuilt JNI |
 | `tools/target` target harness | ✅ Drives the Steam Frame over ssh (facts, provision-java, sim, launcher, game-run) and `TARGET_LOCAL=1` in the container |
 | First ARM64 device (Steam Frame) | ✅ `nativizer` runs natively, fingerprints the real depot, sim passes headless + windowed (zink/Turnip), ARM measurement works |
-| ARM64 Steamworks JNI | ✅ **Built** (`steamworks4j-build/`, 369/369 exports, SDK 1.64 pair); real Steam init/Workshop validated on the Frame. SteamNetworkingMessages (P2P multiplayer) still stubbed. |
+| ARM64 Steamworks JNI | ✅ **Built** (`steamworks4j-build/`, 369/369 exports, SDK 1.64 pair); real Steam init/Workshop validated on the Frame. SteamNetworkingMessages implemented from the Intel build's behavior; loopback probe passes (two-client play test pending). |
 | `swapper/` launcher (fingerprinter/resolver/watchdog) | 🟢 Fingerprinter + Phase 1.5 launcher + Phase 1.6 measurement done; save bridge/manifest still pending |
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
@@ -63,8 +63,10 @@
   `~/.local/share/nativizer/native-overrides/steamworks4j/1.10.2/aarch64`,
   `nativizer` auto-stages it (`steamworks_lib_kind=override`): `SteamAPI_Init`
   loads `Steam/linuxarm64/steamclient.so`, the client authenticates, 2 Workshop
-  items and both mods load, and the game runs natively. Only Steam P2P
-  multiplayer (`SteamNetworkingMessages`) is stubbed.
+  items and both mods load, and the game runs natively. The whole 18-function
+  FAIR surface (including SteamNetworkingMessages and the debug hook) was
+  reconstructed from the Intel FAIR JNI's disassembly; the networking path
+  passes a loopback probe, with a two-client play test still pending.
 - **Valve's baseline confirmed as FEX:** an unmodified `steam -applaunch
   1169040` runs `FEX-Emu/fex-compat-tool … Necesse/jre/bin/java -jar
   Necesse.jar`; the guest is `FEX-Emu/usr/bin/FEX` mapping the depot's x86
@@ -142,8 +144,12 @@
       (`steamworks4j-build/`, 369/369 exports); on the Frame the game loads
       `linuxarm64/steamclient.so`, authenticates, loads 2 Workshop items + mods
       and runs natively (1.18 cores, 2.49 GB RSS over 50 s).
-- [ ] Implement `SteamNetworkingMessages` in `fair-compat.cpp` for Steam P2P
-      multiplayer (the only stubbed FAIR interface).
+- [x] `SteamNetworkingMessages` + all other FAIR-only functions implemented in
+      `fair-compat.cpp` (behavior reconstructed from the Intel FAIR JNI);
+      validated by `probes/NetworkingProbe.java` (send→OK, receive 1 message,
+      callbacks/hook fire).
+- [ ] Two-client Steam P2P multiplayer play test (host/join between two ARM64
+      clients).
 - [ ] Steam launch-option wiring for the FEX baseline A/B and gamescope
       `focus=<appid>` FPS attribution on real games.
 
@@ -232,9 +238,8 @@
 1. Review/commit this batch: `steamworks4j-build/` + submodule, `steam-stub/`,
    `--steam-stub`, measurement/gamescope work, `tools/target`, docs and memory
    bank.
-2. Implement `SteamNetworkingMessages` in `steamworks4j-build/fair-compat.cpp`
-   (Steam P2P multiplayer; the only stubbed FAIR interface), then re-diff the
-   369 exports and retest.
+2. Two-client Steam P2P play test on ARM64 (host/join with two devices) to
+   exercise `SteamNetworkingMessages` beyond the loopback probe.
 3. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
    bundled Steamworks JNI initializes on ARM (it can reuse the ARM64 pair).
 4. On ARM, run Space Haven with the staged LibGDX override; confirm the bundled

@@ -78,9 +78,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `linuxarm64` (CI mirror, `libsteam_api.so` SHA-256 `179bfb24…` as in recon),
   patches the two FAIR SteamUGC signatures, runs libgdx jnigen
   (gdx-jnigen 2.3.1 + javaparser) to generate the natives, links
-  `fair-compat.cpp` for the 18 FAIR-only functions (real: achievement unlock
-  time, gamepad text input, Steam Input action-set layers; no-ops:
-  SteamNetworkingMessages/apps callback/debug hook), and verifies **369/369**
+  `fair-compat.cpp` for the 18 FAIR-only functions (all reconstructed from the
+  Intel FAIR JNI's disassembly: achievement unlock time, gamepad text input,
+  Steam Input action-set layers, SteamApps callback, networking debug hook, and
+  the full SteamNetworkingMessages surface), and verifies **369/369**
   `Java_*` exports. Output `swapper/native-overrides/steamworks4j/1.10.2/aarch64/`.
   nativizer now auto-discovers that installed pair for a `steamworks4j=1.10.2-FAIR`
   fingerprint (`NATIVIZER_STEAMWORKS_LIB` still wins). On the Frame the
@@ -88,8 +89,12 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   2 Workshop items + both mods and runs natively: 1.18 cores, 2.49 GB RSS over
   50 s. Caveat: the game refuses to start if it sees a recent
   `hs_err_pid*.log` (dialog); delete those game-written logs between timeout
-  runs. Multiplayer over Steam P2P remains stubbed. Docs:
-  `doc/plans/steamworks4j.md`, `steamworks4j-build/README.md`.
+  runs. `probes/NetworkingProbe.java` exercises the new natives against real
+  Steam: init/SteamID/build/language, debug hook enable+disable,
+  `sendMessageToUser`→`OK`, `receiveMessagesOnChannel`→1 (4-byte payload),
+  `closeSession`, and the message `free()` path. A two-client play test is
+  still pending. Docs: `doc/plans/steamworks4j.md`,
+  `steamworks4j-build/README.md`.
 
 - 2026-12-12: **`python3` added to the devcontainer.** Installed `python3` 3.12 +
   `python3-pip` + `python3-venv` in the running container and added them to the
@@ -255,7 +260,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 | Probe build tooling | **Resolved.** Committed Gradle wrapper **9.7.1** (`probes/necesse-sim/gradlew`); Temurin 17 in the devcontainer; output to `build/install/necesse-sim/`. `./gradlew printSteamworksJar` reports which FAIR jar was resolved. |
 | Pinned target versions | **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`), **steamworks4j 1.10.2-FAIR**, **Steamworks SDK 1.64 ARM64 `libsteam_api.so`**. Captured in `doc/plans/target-spec-necesse.md`; do not substitute "latest". |
 | Steamworks ARM64 availability | **Solved for ARM64 Steam clients.** SDK 1.63+ ships `linuxarm64`; SDK 1.64 (SHA `179bfb24…`, BuildID `08cecd5b…`) has exact interface parity with the game's x86 lib and exports all 14 JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`). |
-| Steamworks ARM64 pair (built) | **`steamworks4j-build/`**: submodule `vendor/steamworks4j` @ 1.10.0 + SDK 1.64 pair, `fair-compat.cpp` for the 18 FAIR natives, 369/369 export check. Installed under `native-overrides/steamworks4j/1.10.2/<arch>` and auto-discovered by fingerprint. Single-player/stats/achievements/Workshop validated on the Frame; SteamNetworkingMessages stubbed. |
+| Steamworks ARM64 pair (built) | **`steamworks4j-build/`**: submodule `vendor/steamworks4j` @ 1.10.0 + SDK 1.64 pair, `fair-compat.cpp` for the 18 FAIR natives (all implemented, behavior reconstructed from the Intel FAIR JNI), 369/369 export check. Installed under `native-overrides/steamworks4j/1.10.2/<arch>` and auto-discovered by fingerprint. Single-player/stats/achievements/Workshop validated on the Frame; networking passes a loopback probe, two-client play test pending. |
 | Steamworks failure mode | **No offline start / no `--nosteam`.** `SteamAPI.init()` false → `NoticeJFrame`, `Could not load platform`, NPE on dispose, process hangs. On ARM64 Steam use the official SDK 1.64 lib and verify init; keep the stub/proxy only for x86-only Steam fallback. |
 | GLFW/window backend | Depot `libglfw.so` is X11-only (live maps show libX11/libGLX, no libwayland). Plan XWayland for v0.1; Wayland-native build only if Game Mode scanout requires it. |
 | ARM64 cross-compilation strategy | **Resolved.** `aarch64-unknown-linux-gnu` target + `aarch64-linux-gnu-gcc` from the devcontainer image; linker pinned in `swapper/.cargo/config.toml`; smoke test via `qemu-aarch64-static -L /usr/aarch64-linux-gnu`; real validation on-device. `cross`/zig not needed. |
@@ -281,6 +286,11 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 ## Important Patterns & Preferences
 
 - **Plans live in `doc/plans/`**; memory bank lives in `.clinerules/`. Keep design docs and agent memory separate but cross-referenced.
+- **Reverse-engineering playbook**: `.clinerules/skills/reverse-engineering/SKILL.md`
+  (workflow, verified JNIEnv call-table offsets, pitfalls, checklist,
+  `scripts/disas.sh`). Use it whenever a private/vendor native has to be
+  reimplemented or a stub made faithful; `probes/NetworkingProbe.java` is the
+  reference "targeted probe" pattern.
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
 - **Reproducer-first**: every risky subsystem (JNI, scanout, input, audio, saves, watchdog) must be proven in `necesse-sim` before touching real Necesse.
 - **Non-destructive by construction**: no writes into `steamapps/common/*`; runtime artifacts go to `~/.local/share/nativizer/runtimes/`, state/logs to `~/.local/state/nativizer/`, user config to `~/.config/nativizer/`.
@@ -333,6 +343,18 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   follow them, not upstream's Java. `jnigen` needs `target/classes` to exist,
   hence the Java wrapper (including its unchanged SteamUGC API) must compile —
   patch its call sites too.
+- **Reverse-engineering the Intel FAIR JNI worked well**: the stripped x86-64
+  `libsteamworks4j.so` keeps dynamic RTTI (`SteamNetworkingMessagesCallback`,
+  `CCallback<…>` members) and its exported `Java_*` entry points; `r2 -A`
+  (installed in the devcontainer) plus `objdump` exposed the exact
+  `SteamAPI_RegisterCallback` calls, Steam interface vtable slots
+  (`ISteamNetworkingMessages002`, `ISteamNetworkingUtils004`), the Java
+  `FindClass`/`GetMethodID` strings (e.g. the
+  `(JLjava/nio/ByteBuffer;IIJ)V` message constructor), and the
+  `(I)V`/`(J)V`/`(ILjava/lang/String;)V` callback signatures. `javap` on the
+  FAIR jar supplies the Java contract; together they make faithful C++
+  reimplementations possible, and `probes/NetworkingProbe.java` verifies them
+  against real Steam without the game.
 - **The game refuses to start when it sees a recent `hs_err_pid*.log`** next to
   `Necesse.jar`: it shows a modal and blocks. Timeout-killed runs can leave one
   (OpenAL teardown), so delete those game-written logs between test runs. A

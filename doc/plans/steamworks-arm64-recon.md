@@ -403,11 +403,11 @@ SteamUtilsNative_showGamepadTextInput / getEnteredGamepadTextLength /
 
 `Necesse.jar` references `SteamNetworkingMessages` (multiplayer), the action-set
 layer calls (Steam Input) and `getAchievementAndUnlockTime`, so an unmodified
-upstream build is not sufficient. Plan: build upstream's ARM64 target against
-SDK 1.64 `linuxarm64`, port those 18 functions from the Steamworks headers,
-and diff the exports against
-`doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt` before
-shipping the pair through `NATIVIZER_STEAMWORKS_LIB`.
+upstream build is not sufficient. **Done** (see `doc/plans/steamworks4j.md`):
+upstream's sources are built for ARM64 against SDK 1.64 `linuxarm64`, the 18
+functions are reconstructed from the Intel FAIR JNI's disassembly and added in
+`steamworks4j-build/fair-compat.cpp`, and the export set is diffed against
+`doc/plans/recon/steamworks4j-1.10.2-FAIR.x86_64.jni-symbols.txt` (369/369).
 
 
 

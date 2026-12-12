@@ -9,9 +9,11 @@ so `nativizer` can run Necesse with **real** Steamworks on ARM64.
 * `build.sh` — copies upstream, patches the two FAIR SteamUGC signatures,
   generates the natives with libgdx jnigen, links `fair-compat.cpp` (the 18
   FAIR-only functions), and verifies all 369 `Java_*` exports.
-* `fair-compat.cpp` — implemented: achievement unlock times, gamepad text
-  input, Steam Input action-set layers. Safe no-ops: SteamNetworkingMessages
-  (multiplayer), SteamApps callback, networking debug hook.
+* `fair-compat.cpp` — all 18 FAIR-only functions: achievement unlock times,
+  gamepad text input, Steam Input action-set layers, SteamApps callback,
+  networking debug hook, and SteamNetworkingMessages (send/receive/sessions +
+  callbacks). Their behavior was reconstructed from the Intel FAIR JNI
+  (`r2`/`objdump`) and is exercised by `probes/NetworkingProbe.java`.
 
 ## Build
 
@@ -42,6 +44,8 @@ staged native-override dir that goes on `org.lwjgl.librarypath`.
 
 ## Limits
 
-Multiplayer over Steam P2P is stubbed out; single-player, stats, achievements
-and Workshop are real. See `doc/plans/steamworks4j.md` for the full picture and
-the validation results on the Steam Frame.
+Single-player, stats, achievements and Workshop are validated on the Steam
+Frame; the SteamNetworkingMessages surface is implemented and passes a loopback
+probe, but a two-client multiplayer session has not been play-tested yet. See
+`doc/plans/steamworks4j.md` for the full picture and the reverse-engineering
+notes.

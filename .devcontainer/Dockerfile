@@ -7,7 +7,7 @@
 #   * swapper/           -- the Rust launcher (std-only), also cross-compiled
 #     for aarch64-unknown-linux-gnu and smoke-tested under qemu.
 #
-# Both are exercised on an ARM64 handheld over SSH through tools/odin, so the
+# Both are exercised on an ARM64 handheld over SSH through tools/target, so the
 # image also carries ssh/rsync/jq and the aarch64 GNU toolchain.
 #
 # Toolchain versions track doc/plans/build-and-test.md ("Verified toolchain")
@@ -34,7 +34,7 @@ USER root
 # build-essential  C/C++ for the future aarch64 libsteamworks4j.so JNI shim
 # rsync/openssh    tools/odin deploy/run/collect over ssh
 # jq               parses the sim's result.json in odin.sh
-# shellcheck       lints tools/odin/odin.sh and probes/*.sh
+# shellcheck       lints tools/target/target.sh and probes/*.sh
 # ripgrep/file     everyday code and ELF inspection
 # python3          throw-away analysis/glue scripts (with pip + venv)
 RUN apt-get update && apt-get -y install --no-install-recommends \
@@ -83,9 +83,13 @@ ENV JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-amd64
 #
 # The GL/X11/ALSA libraries are not needed at build time but are dlopen'ed by
 # LWJGL's glfw/openal natives when the sim runs with a window or audio.
+#
+# radare2 reverse-engineers the Intel steamworks4j JNI when the FAIR build's
+# behavior has to be reconstructed for fair-compat.cpp (see
+# doc/plans/steamworks4j.md); objdump/gdb would do for smaller jobs.
 RUN apt-get update && apt-get -y install --no-install-recommends \
         gcc-aarch64-linux-gnu g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
-        qemu-user-static gdb-multiarch \
+        qemu-user-static gdb-multiarch radare2 \
         libgl1 libglx-mesa0 libgl1-mesa-dri \
         libx11-6 libxext6 libxrandr2 libxinerama1 libxcursor1 libxi6 libxxf86vm1 \
         libwayland-client0 libwayland-cursor0 libwayland-egl1 libxkbcommon0 libdecor-0-0 \

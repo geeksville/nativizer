@@ -289,8 +289,9 @@ pinned upstream submodule plus the extra functions the depot's FAIR build calls
 `steamworks4j=1.10.2-FAIR` fingerprint (`native-overrides/steamworks4j/1.10.2/
 <arch>`), or use `NATIVIZER_STEAMWORKS_LIB=<dir>`. The pair is staged into the
 LWJGL extraction directory and the staged override dir. Real Steam is required
-(no offline mode); single-player, stats, achievements and Workshop work, while
-Steam P2P multiplayer is not implemented in the compat layer yet.
+(no offline mode); single-player, stats, achievements and Workshop work. Steam
+P2P multiplayer is implemented from the Intel FAIR JNI's behavior and passes a
+one-process loopback probe; a two-client play test is still pending.
 
 
 ## Testing the wrapper without Steam
