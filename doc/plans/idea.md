@@ -1,10 +1,8 @@
-> Originally an idea discussed with another AI; revised after Phase 0 reconnaissance (see the revision note below).
-
-# Revised Project Proposal: `nativizer`
+# Project Proposal: `nativizer`
 
 **A Non-Destructive Runtime Swapper for Bytecode Steam Games on ARM64 Linux (Initial Target: *Necesse*, De-Risked via a Minimal Java/LWJGL/Steamworks Reproducer)**
 
-Building a tiny **"Hello World" Java + LWJGL GUI + Steamworks reproducer (`necesse-probe`)** modeled directly on *Necesse*'s exact runtime stack is a smart structural change. Instead of debugging JNI symbol mismatches, Gamescope scanout, and Steamworks shims against a full game with long load times and opaque startup logs, you get a fast, low-risk test harness that doubles as an automated regression suite for `armada-native-swap`.
+Building a tiny **"Hello World" Java + LWJGL GUI + Steamworks reproducer (`necesse-probe`)** modeled directly on *Necesse*'s exact runtime stack is a smart structural change. Instead of debugging JNI symbol mismatches, Gamescope scanout, and Steamworks shims against a full game with long load times and opaque startup logs, you get a fast, low-risk test harness that doubles as an automated regression suite for `nativizer`.
 
 > **Revision note — reconciled with Phase 0 reconnaissance (2026-12-12).**
 > The verified contract lives in `doc/plans/target-spec-necesse.md`; raw
@@ -95,22 +93,22 @@ Two verified caveats sharpen the claim:
 
 ## 3. Proposed System Architecture
 
-`armada-native-swap` is a single static ARM64 binary (written in **Rust** or **Go** for sub-15 ms startup) invoked via Steam launch options (`armada-native-swap %command%`) or chained inside `/usr/libexec/armada/armada-game-launch`.
+`nativizer` is a single static ARM64 binary (written in **Rust** or **Go** for sub-15 ms startup) invoked via Steam launch options (`nativizer %command%`) or chained inside `/usr/libexec/armada/armada-game-launch`.
 
 ### Launch Pipeline
 
 1. **Fingerprinter:** Uses `SteamAppId` + `steamapps/appmanifest_<appid>.acf` to identify the app, **Steam buildid** (27112537 for the verified target) and installed depot (**1169045 Linux**, not the Windows depot), then reads `Necesse.jar`'s `META-INF/MANIFEST.MF` (`Main-Class: StartSteamClient`) and the bundled `lwjgl-3.4.1*.jar` / `steamworks4j-1.10.2-FAIR.jar` versions.
-2. **Compatibility Manifest Lookup:** Matches `(steam_appid, steam_buildid, lwjgl_version, steamworks4j_version)` against a layered JSON registry (`/etc/armada/native-swap.json` + `~/.config/armada-native-swap/overrides.json`), paralleling Armada's `game-tweaks.json`. A game update changes the buildid and forces a fallback rather than a silent mismatch.
-3. **Runtime Resolver:** Resolves version-pinned ARM64 toolchains under `~/.local/share/armada-native-swap/runtimes/`: **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1 `linux-arm64`** native jars, and a **steamworks4j 1.10.2-FAIR aarch64 JNI** library linked against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**. The stub/proxy is only for environments whose Steam client is still x86-only.
+2. **Compatibility Manifest Lookup:** Matches `(steam_appid, steam_buildid, lwjgl_version, steamworks4j_version)` against a layered JSON registry (`/etc/armada/native-swap.json` + `~/.config/nativizer/overrides.json`), paralleling Armada's `game-tweaks.json`. A game update changes the buildid and forces a fallback rather than a silent mismatch.
+3. **Runtime Resolver:** Resolves version-pinned ARM64 toolchains under `~/.local/share/nativizer/runtimes/`: **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1 `linux-arm64`** native jars, and a **steamworks4j 1.10.2-FAIR aarch64 JNI** library linked against **Valve's official SDK 1.64 ARM64 `libsteam_api.so`**. The stub/proxy is only for environments whose Steam client is still x86-only.
 4. **Environment & Save Bridge:** Strips x86 `LD_PRELOAD` entries (Steam overlay/runtime hooks) and `LD_LIBRARY_PATH`; points shader caches at wrapper-owned directories instead of `steamapps/shadercache`; uses the game's **`-datadir <path>`** argument to point both native and fallback launches at one canonical save tree (with backup-before-reconcile).
-5. **Watchdog Launcher:** Spawns native ARM64 `java` with the game's original JVM flags, cwd = install dir, and a **classpath in which ARM64 jars shadow the depot's x86 natives**. A `-Dorg.lwjgl.librarypath=<arm64_natives>` flag alone is **not sufficient**: `GameSteamLibraryLoader` overwrites that property with its own extraction dir. The watchdog supervises for early failure markers (`UnsatisfiedLinkError`, `Could not load platform`, Steam-failed dialog/hang) as well as non-zero exit, logs to `~/.local/state/armada-native-swap/last-fallback.log`, kills the native child, and `exec`s the original FEX `%command%`.
+5. **Watchdog Launcher:** Spawns native ARM64 `java` with the game's original JVM flags, cwd = install dir, and a **classpath in which ARM64 jars shadow the depot's x86 natives**. A `-Dorg.lwjgl.librarypath=<arm64_natives>` flag alone is **not sufficient**: `GameSteamLibraryLoader` overwrites that property with its own extraction dir. The watchdog supervises for early failure markers (`UnsatisfiedLinkError`, `Could not load platform`, Steam-failed dialog/hang) as well as non-zero exit, logs to `~/.local/state/nativizer/last-fallback.log`, kills the native child, and `exec`s the original FEX `%command%`.
 
 ### Workspace Layout
 
 Keeping the reproducer and the launcher in the same monorepo lets `necesse-probe` serve as both your dev sandbox and your integration test fixture:
 
 ```text
-armada-native-swap/
+nativizer/
 ├── probes/
 │   ├── inspect-necesse.sh          # Phase 0 recon script (validated)
 │   ├── SteamInitProbe.java         # minimal SteamAPI.init() probe against the game's jars
@@ -118,7 +116,7 @@ armada-native-swap/
 │       ├── build.gradle            # Pinned to exact JDK, LWJGL, steamworks4j versions from Phase 0
 │       ├── src/main/java/Probe.java
 │       └── mock-depot/             # Mimics Necesse's x86_64 directory layout for wrapper tests
-├── swapper/                        # Phase 3 Rust/Go `armada-native-swap` CLI & watchdog
+├── swapper/                        # Phase 3 Rust/Go `nativizer` CLI & watchdog
 ├── steam-proxy/                    # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                      # Per-AppID / per-SoC compatibility profiles
 ├── doc/plans/target-spec-necesse.md  # verified Phase 0 contract (pins every version)
@@ -147,7 +145,7 @@ Rather than guessing how *Necesse* initializes its window, audio, and Steamworks
 * **Fast feedback loop:** Rebuilding `necesse-probe.jar` or the ARM64 `libsteamworks4j.so` and re-launching inside Armada Game Mode takes ~1–2 seconds instead of waiting for *Necesse*'s full asset loader.
 * **Zero ambiguity on failures:** If `necesse-probe` renders at 120 FPS on direct scanout with working gamepad input and Steamworks init, any remaining issue on real *Necesse* is immediately narrowed down to game-specific CLI flags, save paths, or extra native libraries.
 * **Failure-mode fidelity:** the probe can reproduce the real Steam-init failure (dialog + hang), not just a non-zero exit, so the watchdog is tested against the behaviour the game actually exhibits.
-* **Built-in CI / regression harness:** Packaging `necesse-probe` with an x86_64 JRE inside `mock-depot/` lets you test the entire `armada-native-swap` fingerprinter and fallback path without needing copyrighted game files.
+* **Built-in CI / regression harness:** Packaging `necesse-probe` with an x86_64 JRE inside `mock-depot/` lets you test the entire `nativizer` fingerprinter and fallback path without needing copyrighted game files.
 
 ---
 
@@ -162,7 +160,7 @@ Rather than guessing how *Necesse* initializes its window, audio, and Steamworks
 
 ### 5.2 Save-Data & Mod Directory Continuity
 
-The verified native path is `~/.config/Necesse/` (`saves/worlds/`, `saves/characters/`, `saves/maps/`, `saves/steam_autocloud.vdf`, `cfg/` with stats/achievements, `mods/`, `cache/`). The Proton path (`<steamapps>/compatdata/1169040/pfx/drive_c/users/steamuser/AppData/Roaming/Necesse/`) is **absent on the verified Linux depot**, but must still be handled if Armada selects a Windows depot or the user switches to Proton. Helpfully, the game accepts **`-datadir <path>`** (single dash, after `-jar Necesse.jar`), so both native and fallback launches can be pointed at one canonical tree. `armada-native-swap` must inspect modification times on both candidate trees, take a lightweight backup, then reconcile. Because `saves/steam_autocloud.vdf` participates in Steam Cloud, never run two divergent trees concurrently.
+The verified native path is `~/.config/Necesse/` (`saves/worlds/`, `saves/characters/`, `saves/maps/`, `saves/steam_autocloud.vdf`, `cfg/` with stats/achievements, `mods/`, `cache/`). The Proton path (`<steamapps>/compatdata/1169040/pfx/drive_c/users/steamuser/AppData/Roaming/Necesse/`) is **absent on the verified Linux depot**, but must still be handled if Armada selects a Windows depot or the user switches to Proton. Helpfully, the game accepts **`-datadir <path>`** (single dash, after `-jar Necesse.jar`), so both native and fallback launches can be pointed at one canonical tree. `nativizer` must inspect modification times on both candidate trees, take a lightweight backup, then reconcile. Because `saves/steam_autocloud.vdf` participates in Steam Cloud, never run two divergent trees concurrently.
 
 ### 5.3 OpenGL on Adreno 740 / 830 (Freedreno vs. Zink + Turnip)
 
@@ -205,9 +203,9 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 
 
-### Phase 3: Production `armada-native-swap` Binary & Watchdog (Weeks 3–4)
+### Phase 3: Production `nativizer` Binary & Watchdog (Weeks 3–4)
 
-* Implement `armada-native-swap` in Rust or Go: fingerprinter keyed on **buildid + LWJGL + steamworks4j**, runtime cache resolver with the pinned ARM64 bundle, canonical save bridge using `-datadir`, `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitizer, and a watchdog that detects **early failure markers and the Steam-init dialog/hang**, not only a non-zero exit. On failure it kills the native child and `exec`s the original FEX `%command%`.
+* Implement `nativizer` in Rust or Go: fingerprinter keyed on **buildid + LWJGL + steamworks4j**, runtime cache resolver with the pinned ARM64 bundle, canonical save bridge using `-datadir`, `LD_PRELOAD`/`LD_LIBRARY_PATH` sanitizer, and a watchdog that detects **early failure markers and the Steam-init dialog/hang**, not only a non-zero exit. On failure it kills the native child and `exec`s the original FEX `%command%`.
 * Use `necesse-probe` (including `--crash-early`, `--bad-jni`, `--steam-init-fail`, `--slow-start`) as the automated test suite before wiring it into Steam launch options / `/usr/libexec/armada/armada-game-launch`. Assert that `steamapps/common/Necesse` remains byte-identical (Steam "verify integrity" is a no-op).
 
 

@@ -31,10 +31,10 @@ Replacing *only* the runtime removes FEX from the gameplay loop entirely, **with
 
 ## How It Should Work (User Experience)
 
-1. User adds the wrapper to Steam launch options once: `armada-native-swap %command%` (or an Armada OS integration does it implicitly).
+1. User adds the wrapper to Steam launch options once: `nativizer %command%` (or an Armada OS integration does it implicitly).
 2. Press Play. **Nothing visible changes** when the swap works — the game starts fast, saves keep working, controller and audio behave, Steam overlay/achievements remain functional (achievements via the v0.2 proxy).
 3. When anything is off (unknown game version, missing runtime, `UnsatisfiedLinkError`, SIGSEGV in the first seconds), the wrapper silently re-`exec`s the original FEX command; the game still starts, just at emulated speed.
-4. A diagnostic log at `~/.local/state/armada-native-swap/last-fallback.log` explains what happened, with no user interaction required.
+4. A diagnostic log at `~/.local/state/nativizer/last-fallback.log` explains what happened, with no user interaction required.
 5. Users never run the tool as root, never see files inside `steamapps/common/<game>` change, and can always revert by deleting the launch option.
 
 ## UX / Quality Goals
@@ -43,7 +43,7 @@ Replacing *only* the runtime removes FEX from the gameplay loop entirely, **with
 - **Sub-20 ms fingerprinting**, sub-15 ms static binary startup; the wrapper must not be perceptible in launch time.
 - **Zero-copy Gamescope scanout preserved** — no nested `gamescope`, MangoHud hidden by default (`no_display`), GLFW backend pinned to whichever (Wayland vs. XWayland) keeps direct DRM scanout.
 - **User data first**: save bridge takes a lightweight backup before any path reconciliation.
-- **Configurability without friction**: layered JSON registry (`/etc/armada/native-swap.json`, then `~/.config/armada-native-swap/overrides.json`) mirrors Armada's own `game-tweaks.json` conventions.
+- **Configurability without friction**: layered JSON registry (`/etc/armada/native-swap.json`, then `~/.config/nativizer/overrides.json`) mirrors Armada's own `game-tweaks.json` conventions.
 
 ## How "Success" Feels
 

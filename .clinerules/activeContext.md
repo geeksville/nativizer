@@ -15,6 +15,7 @@ The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those
 - 2026-12-12: Installed OpenJDK 17 JDK (17.0.21.1) **inside `ubuntu-dev2`** for `javac`/`javap`; host untouched. Note: distrobox `/tmp` is private, compile into a home-shared dir.
 - 2026-12-12: Reconciled `doc/plans/idea.md` with Phase 0: corrected versions (Temurin 17.0.21.1+2, LWJGL 3.4.1, steamworks4j 1.10.2-FAIR), removed the offline-start assumption, fixed `-datadir`/native-loader/watchdog details, and added a post-recon feasibility assessment with kill/continue criteria.
 - 2026-12-12: **Steamworks ARM64 recon.** Valve's SDK 1.63 (2025-11-19) added `linuxarm64`/`androidarm64`; SDK 1.64 (2026-03-11) has exact interface parity with Necesse's x86 lib; SDK 1.65 (2026-07-24) adds Steam Frame/Machine/Deck APIs. Armada ships ARM64 Steam + `sdkarm64` symlink. Recorded in `doc/plans/steamworks-arm64-recon.md` (+ raw metadata in `doc/plans/recon/steamworks-sdk-linuxarm64.txt`); updated idea/target spec. This demotes the stub/proxy to fallback; the official SDK 1.64 ARM64 library is the primary v0.1 path.
+- 2026-12-12: **Renamed the project to `nativizer`** (the `armada-native-swap` working name is retired across docs, memory bank and `probes/inspect-necesse.sh`). Added `README.md` and a GPL-3.0 `LICENSE` at the repo root. Armada's own integration path `/etc/armada/native-swap.json` keeps its name.
 
 ## Next Steps (ordered)
 
@@ -29,7 +30,7 @@ The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those
 | Topic | Status / notes |
 | --- | --- |
 | Implementation language: Rust vs. Go | **Leaning Rust** — proposal allows either; host already has Rust 1.96 with `cargo`/`clippy`/`rustfmt`, Go is not installed. Not formally decided. |
-| Product/binary naming | Proposal uses `armada-native-swap`; repo dir is `nativizer`. Need one canonical name before code lands (affects paths like `~/.config/armada-native-swap/`, log locations, manifest names). |
+| Product/binary naming | **Resolved: `nativizer`.** The `armada-native-swap` working name is retired; XDG paths are `~/.config/nativizer/`, `~/.local/share/nativizer/runtimes/`, `~/.local/state/nativizer/`. Armada's own system registry stays `/etc/armada/native-swap.json`. |
 | Probe build tooling | JDK 17 (17.0.21.1) is now installed **inside `ubuntu-dev2`** (`javac`/`javap`). Gradle still missing — must use a committed Gradle **wrapper** (apt Gradle 4.4.1 is too old). Compile outputs go to a home-shared dir because distrobox `/tmp` is private. |
 | Pinned target versions | **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`), **steamworks4j 1.10.2-FAIR**, **Steamworks SDK 1.64 ARM64 `libsteam_api.so`**. Captured in `doc/plans/target-spec-necesse.md`; do not substitute "latest". |
 | Steamworks ARM64 availability | **Solved for ARM64 Steam clients.** SDK 1.63+ ships `linuxarm64`; SDK 1.64 (SHA `179bfb24…`, BuildID `08cecd5b…`) has exact interface parity with the game's x86 lib and exports all 14 JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`). |
@@ -45,7 +46,7 @@ The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those
 
 - **Plans live in `doc/plans/`**; memory bank lives in `.clinerules/`. Keep design docs and agent memory separate but cross-referenced.
 - **Reproducer-first**: every risky subsystem (JNI, scanout, input, audio, saves, watchdog) must be proven in `necesse-probe` before touching real Necesse.
-- **Non-destructive by construction**: no writes into `steamapps/common/*`; runtime artifacts go to `~/.local/share/armada-native-swap/runtimes/`, state/logs to `~/.local/state/armada-native-swap/`, user config to `~/.config/armada-native-swap/`.
+- **Non-destructive by construction**: no writes into `steamapps/common/*`; runtime artifacts go to `~/.local/share/nativizer/runtimes/`, state/logs to `~/.local/state/nativizer/`, user config to `~/.config/nativizer/`.
 - **Fallback is a feature**, not an error path — it must be deterministic, fast, and logged.
 - **Never install packages on the host** (Bazzite 45/rpm-ostree; no rpm/deb installs). Any deb/apt need (JDK, clang, aarch64 cross toolchain) goes through `distrobox enter ubuntu-dev2 -- ...`; full rule in `environment-rules.md`. A devcontainer will take over later.
 - **Version pinning everywhere** (JDK, LWJGL, steamworks4j) — no "latest" resolution.

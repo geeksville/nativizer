@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# inspect-necesse.sh -- Phase 0 reconnaissance for nativizer / armada-native-swap.
+# inspect-necesse.sh -- Phase 0 reconnaissance for nativizer.
 #
 # Read-only: never writes inside the Steam install. Safe to run repeatedly.
 #

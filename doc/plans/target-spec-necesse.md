@@ -528,7 +528,7 @@ it will likewise be the user's real home.
 | Game args | after `Necesse.jar` | `-datadir`, debug flags, instant-join flags per §1.4. |
 | Entry point | `StartSteamClient` (or `-jar Necesse.jar`) | For classpath shadowing, switch to `-cp ... StartSteamClient`. |
 | Env policy | strip `LD_PRELOAD` / `LD_LIBRARY_PATH` | Also strip `SDL_GAMECONTROLLER_IGNORE_DEVICES`? Keep it: it filters Steam virtual pads deliberately. Re-evaluate on device. |
-| Shader caches | wrapper-owned dirs (not `steamapps/shadercache`) | `MESA_SHADER_CACHE_DIR`, `MESA_GLSL_CACHE_DIR`, `__GL_SHADER_DISK_CACHE_PATH` should point under `~/.local/share/armada-native-swap/` to avoid writing into Steam-managed trees. |
+| Shader caches | wrapper-owned dirs (not `steamapps/shadercache`) | `MESA_SHADER_CACHE_DIR`, `MESA_GLSL_CACHE_DIR`, `__GL_SHADER_DISK_CACHE_PATH` should point under `~/.local/share/nativizer/` to avoid writing into Steam-managed trees. |
 | Watchdog | ~10 s, but abort on dialog/hang | A failed Steam init is visible in < 1 s and hangs, so poll for process liveness **and** an early error marker; do not wait for exit. |
 
 ## 7. Risks and open questions raised by reconnaissance

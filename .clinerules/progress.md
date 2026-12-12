@@ -6,6 +6,7 @@
 | --- | --- |
 | Design proposal | ✅ Written (`doc/plans/idea.md`, `ede9bcd`); revised post-recon with verified pins + feasibility assessment |
 | Memory bank | ✅ Committed (`04d80f1 add bank`); `environment-rules.md` added, edits uncommitted |
+| Repo root docs | ✅ `README.md` + GPL-3.0 `LICENSE` |
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ✅ Written, validated against the local install |
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
 | Steamworks ARM64 recon | ✅ `doc/plans/steamworks-arm64-recon.md` + `doc/plans/recon/steamworks-sdk-linuxarm64.txt` |
@@ -49,7 +50,7 @@
 - [ ] Verify menus, world load, controller, audio, save continuity.
 - [ ] FEX vs. native benchmarks: cold launch, late-game 25+ settler CPU stress, 60 FPS wattage soak, `perf` flamegraphs, `mangoapp` frametimes.
 
-### Phase 3 — Production `armada-native-swap` + watchdog (Weeks 3–4)
+### Phase 3 — Production `nativizer` + watchdog (Weeks 3–4)
 - [ ] Fingerprinter, runtime cache resolver, save bridge, `LD_PRELOAD` sanitizer, 10 s watchdog with automatic FEX fallback.
 - [ ] Probe-driven test suite (`--crash-early`, `--bad-jni`) wired into CI.
 - [ ] Steam launch-option and `/usr/libexec/armada/armada-game-launch` integration.
@@ -87,7 +88,7 @@
 - 2026-12-12 — Proposal revised (per the idea doc) from "debate against the full game" to **probe-first**: a `necesse-probe` reproducer becomes the primary dev sandbox and regression suite.
 - 2026-12-12 — Old "Section 7 recon" promoted to **Phase 0** so reconnaissance drives all downstream version pinning.
 - 2026-12-12 — Roadmap renumbered Phase 0–5 with the Steamworks IPC proxy split into v0.1 stub then v0.2 proxy.
-- 2026-12-12 — Memory bank established; implementation language choice (Rust vs. Go) and product naming (`nativizer` vs. `armada-native-swap`) left open.
+- 2026-12-12 — Memory bank established; implementation language choice (Rust vs. Go) left open.
 - 2026-12-12 — **Host installs forbidden** (Bazzite rpm-ostree). All deb/apt needs (JDK 17, clang, `aarch64-linux-gnu-gcc`) run inside the `ubuntu-dev2` distrobox via `distrobox enter ubuntu-dev2 -- ...`; a devcontainer supersedes this later (`environment-rules.md`).
 - 2026-12-12 — `.clinerules/` committed as `04d80f1 add bank`.
 - 2026-12-12 — **Phase 0 completed.** Verified AppID 1169040, Linux depot 1169045, build 27112537; actual stack is Temurin 17.0.21.1+2 + LWJGL **3.4.1+2** + custom **steamworks4j 1.10.2-FAIR** (superseding the proposal's 3.3.x / stock steamworks4j assumption).
@@ -95,6 +96,7 @@
 - 2026-12-12 — JDK 17 installed in `ubuntu-dev2`; Gradle wrapper still to be added for the probe.
 - 2026-12-12 — `doc/plans/idea.md` reconciled with Phase 0: pinned stack, no-offline Steamworks requirement, `-datadir`/native-loader corrections, updated probe/watchdog design, and a post-recon feasibility verdict with kill/continue criteria.
 - 2026-12-12 — **Steamworks ARM64 is official.** SDK 1.63 added `linuxarm64`/`androidarm64`; SDK 1.64 has exact interface parity with Necesse's x86 lib; SDK 1.65 adds Steam Frame hardware APIs. Armada ships ARM64 Steam. The v0.1 plan changes from “write a stub” to “use official SDK 1.64 ARM64”; stub/proxy becomes fallback for x86-only Steam.
+- 2026-12-12 — **Project renamed to `nativizer`.** The `armada-native-swap` working name is retired everywhere (docs, memory bank, recon script, XDG paths under `~/.config|share|state/nativizer/`). Added a friendly `README.md` and the GPL-3.0 `LICENSE` at the repo root.
 
 ## Immediate Next Actions
 
