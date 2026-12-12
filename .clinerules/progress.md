@@ -4,7 +4,7 @@
 
 | Area | Status |
 | --- | --- |
-| Design proposal | ✅ Written and committed (`doc/plans/idea.md`, `ede9bcd`) |
+| Design proposal | ✅ Written (`doc/plans/idea.md`, `ede9bcd`); revised post-recon with verified pins + feasibility assessment |
 | Memory bank | ✅ Committed (`04d80f1 add bank`); `environment-rules.md` added, edits uncommitted |
 | Phase 0 recon tooling (`probes/inspect-necesse.sh`) | ✅ Written, validated against the local install |
 | Target Spec (pinned dependency matrix) | ✅ `doc/plans/target-spec-necesse.md` + raw artifacts in `doc/plans/recon/` |
@@ -87,6 +87,7 @@
 - 2026-12-12 — **Phase 0 completed.** Verified AppID 1169040, Linux depot 1169045, build 27112537; actual stack is Temurin 17.0.21.1+2 + LWJGL **3.4.1+2** + custom **steamworks4j 1.10.2-FAIR** (superseding the proposal's 3.3.x / stock steamworks4j assumption).
 - 2026-12-12 — **Steamworks is mandatory at startup** (no `--nosteam`/offline); v0.1 plan changed from "offline/LAN stub" to "stub that makes init succeed and survives startup API calls".
 - 2026-12-12 — JDK 17 installed in `ubuntu-dev2`; Gradle wrapper still to be added for the probe.
+- 2026-12-12 — `doc/plans/idea.md` reconciled with Phase 0: pinned stack, no-offline Steamworks requirement, `-datadir`/native-loader corrections, updated probe/watchdog design, and a post-recon feasibility verdict with kill/continue criteria.
 
 ## Immediate Next Actions
 

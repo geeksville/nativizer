@@ -4,7 +4,7 @@
 
 **Phase 0 recon is complete and captured.** `probes/inspect-necesse.sh` exists and was validated against the local Steam install; `doc/plans/target-spec-necesse.md` pins the real runtime contract (AppID 1169040, Linux depot 1169045, build 27112537, Temurin 17.0.21.1+2, LWJGL 3.4.1+2, `steamworks4j-1.10.2-FAIR`, 369 JNI symbols). Raw recon artifacts live in `doc/plans/recon/`.
 
-The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those pins, starting with the ARM64 `libsteamworks4j.so` / `libsteam_api.so` stub because the game has **no offline start** (Steam init failure hangs on a dialog).
+The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those pins, starting with the ARM64 `libsteamworks4j.so` / `libsteam_api.so` stub because the game has **no offline start** (Steam init failure hangs on a dialog). `doc/plans/idea.md` has also been reconciled with the verified facts and now carries a post-recon feasibility verdict.
 
 ## Recent Changes
 
@@ -13,6 +13,7 @@ The next real work is **Phase 1: scaffold `probes/necesse-probe`** against those
 - 2026-12-12: Added `.clinerules/environment-rules.md` — **host package installs are forbidden**; all deb/apt toolchain work (JDK, clang, aarch64 cross-gcc) goes through the `ubuntu-dev2` distrobox until a devcontainer exists. Cross-referenced from `techContext.md`, `activeContext.md`, `progress.md`.
 - 2026-12-12: **Phase 0 complete.** Wrote/validated `probes/inspect-necesse.sh`; captured the live Steam launch command, env, dependency matrix, native loading and Steam-init failure behaviour; wrote `doc/plans/target-spec-necesse.md`; checked in raw hashes/symbols/ELF metadata under `doc/plans/recon/`. Changes uncommitted.
 - 2026-12-12: Installed OpenJDK 17 JDK (17.0.21.1) **inside `ubuntu-dev2`** for `javac`/`javap`; host untouched. Note: distrobox `/tmp` is private, compile into a home-shared dir.
+- 2026-12-12: Reconciled `doc/plans/idea.md` with Phase 0: corrected versions (Temurin 17.0.21.1+2, LWJGL 3.4.1, steamworks4j 1.10.2-FAIR), removed the offline-start assumption, fixed `-datadir`/native-loader/watchdog details, and added a post-recon feasibility assessment with kill/continue criteria.
 
 ## Next Steps (ordered)
 
