@@ -61,6 +61,7 @@ Temurin 17.0.21.1+2 aarch64 + LWJGL 3.4.1 linux-arm64 natives
 6. **Mock fixtures over copyrighted assets.** `mock-depot/` mimics Necesse's layout using an x86_64 JRE, enabling CI tests of fingerprint/fallback without game files.
 7. **Out-of-process bridge for vendor binaries (v0.2).** Emulated x86 vendor lib stays in its own process; only a thin, stable ABI crosses the socket, avoiding mixed-arch address-space hacks.
 8. **Environment sanitization layer.** Central policy for `LD_PRELOAD`, Mesa/GLFW variables, so scanout-critical settings are applied consistently and no x86 artifact leaks into the native process.
+9. **Per-payload licensing provenance.** Every library root in `swapper/native-overrides/` carries a licensing `README.md` (contents, committed vs. git-ignored, components/versions/licenses/copyright, redistribution notes, upstream sources). Add one for every new payload, and when the binaries are ignored keep it tracked via a `dir/*` + `!dir/README.md` ignore pair.
 
 ## Critical Implementation Paths
 

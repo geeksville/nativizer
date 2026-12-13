@@ -76,6 +76,9 @@ nativizer/                        # repo root
 │   ├── build.sh                  # pinned upstream clone + jnigen + FAIR compat
 │   ├── fetch-sdk.sh              # Steamworks SDK 1.64 linuxarm64 (build input)
 │   └── fair-compat.cpp           # the 18 FAIR-only JNI functions
+├── swapper/native-overrides/     # staged ARM64 payloads; each lib root has a
+│                                 #  licensing README (libgdx, lwjgl, steamworks4j,
+│                                 #  steam-stub)
 ├── artifacts/                    # git-ignored build inputs (steamworks4j clone, SDK,
 │                                 #  payload cache, target logs); never committed
 ├── steam-proxy/                  # fallback only: x86_64 FEX-side daemon + ARM64 shim

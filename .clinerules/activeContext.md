@@ -86,6 +86,16 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-13: **Licensing READMEs for the native-override bundles.** Added
+  `README.md` to each library root under `swapper/native-overrides/`
+  (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub`), summarizing the licenses
+  found upstream: LibGDX/FreeType (Apache-2.0 + FTL/GPLv2), LWJGL (BSD-3) with
+  GLFW (zlib), OpenAL Soft (LGPL-2.0-or-later), stb (public domain/MIT) and
+  libffi (MIT), steamworks4j (MIT) with GPL-3.0-or-later nativizer additions
+  and Valve's proprietary SDK `libsteam_api.so`, and the GPL-3.0-or-later
+  steam-stub sources (no third-party binaries). `.gitignore` now ignores the
+  binaries with `dir/*` patterns and re-includes the READMEs.
+
 - 2026-12-13: **`vendor/steamworks4j` submodule removed — build clones on
   demand.** `steamworks4j-build/build.sh` now shallow-clones the pinned upstream
   tag into git-ignored `artifacts/steamworks4j-src/<tag>/` and verifies the
@@ -393,6 +403,15 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   record (game → device → dated entry). Use `just compare-reports` for the
   tables; only deltas above the skill's thresholds count.
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
+- **Every new library root under `swapper/native-overrides/` gets a licensing
+  `README.md`** (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub` are the
+  reference examples). It must cover: what the directory contains and whether
+  the binaries are committed or git-ignored; a component/version/license/
+  copyright table (including statically linked third-party code such as
+  FreeType, libffi, stb); redistribution obligations (notice retention, LGPL
+  source offer, proprietary SDK limits); and the upstream license sources. If
+  the binaries are git-ignored, keep the README tracked with a `dir/*` +
+  `!dir/README.md` ignore pair. Do not add a payload directory without one.
 - **Reproducer-first**: every risky subsystem (JNI, scanout, input, audio, saves, watchdog) must be proven in `necesse-sim` before touching real Necesse.
 - **Non-destructive by construction**: no writes into `steamapps/common/*`; runtime artifacts go to `~/.local/share/nativizer/runtimes/`, state/logs to `~/.local/state/nativizer/`, user config to `~/.config/nativizer/`.
 - **Fallback is a feature**, not an error path — it must be deterministic, fast, and logged.

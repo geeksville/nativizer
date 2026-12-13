@@ -11,18 +11,23 @@ doc/owned/
 artifacts/
 
 # Fetched ARM64 native payloads (bin/fetch-lwjgl-arm64.sh); the LibGDX payload
-# under native-overrides/libgdx/ is committed, these are not.
-swapper/native-overrides/lwjgl/
+# under native-overrides/libgdx/ is committed, these are not. Each directory's
+# README.md documents the licenses and stays tracked.
+swapper/native-overrides/lwjgl/*
+!swapper/native-overrides/lwjgl/README.md
 # Fetched/built payload bundles (bin/fetch-payloads.sh, steamworks4j-build/).
 swapper/payloads/
 
 # steam-stub: generated C and the compiled fake JNI (steam-stub/build.sh).
+# The licensing README stays tracked.
 steam-stub/build/
-swapper/native-overrides/steam-stub/
+swapper/native-overrides/steam-stub/*
+!swapper/native-overrides/steam-stub/README.md
 
 # Real ARM64 Steamworks pair (steamworks4j-build/build.sh); build inputs live
-# under artifacts/ and are never committed.
-swapper/native-overrides/steamworks4j/
+# under artifacts/ and are never committed. The licensing README stays tracked.
+swapper/native-overrides/steamworks4j/*
+!swapper/native-overrides/steamworks4j/README.md
 
 # Locally supplied vendor/game jars (never commit these)
 probes/necesse-sim/libs/*.jar
