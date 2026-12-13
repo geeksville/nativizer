@@ -50,9 +50,21 @@ build-steam-stub:
 
 # Real ARM64 Steamworks pair: pinned submodule + Valve SDK 1.64 linuxarm64.
 # Needs network on the first run (SDK mirror + jnigen jars).
-[doc('Build the real ARM64 libsteamworks4j.so (submodule + SDK; needs network)')]
+[doc('Build the real ARM64 libsteamworks4j.so (FAIR 1.10.2; submodule + SDK)')]
 build-steamworks4j:
     steamworks4j-build/build.sh
+
+[doc('Build Space Haven’s upstream steamworks4j 1.10.0 ARM64 pair')]
+build-steamworks-spacehaven:
+    steamworks4j-build/build.sh --variant upstream-1.10.0
+
+[doc('Build Eden’s steamworks4j 1.9.0 + 17 networking natives (ARM64)')]
+build-steamworks-osaris:
+    steamworks4j-build/build.sh --variant osaris-1.9.0
+
+[doc('Fetch native/class payloads (LWJGL 3.3.3/3.4.1, LibGDX 1.12.1; arm64+x64)')]
+fetch-payloads:
+    bin/fetch-payloads.sh
 
 # shellcheck is limited to warnings because the existing scripts carry a few
 # info-level notes.
@@ -80,6 +92,7 @@ games:
     @echo "1169040  Necesse           (Java 17, LWJGL 3.4.1, Steamworks)"
     @echo "1279600  Songs of Syx Demo (Java 21, Packr, bundled LWJGL incl. arm64)"
     @echo "979110   Space Haven       (Java 17, Packr, LibGDX 1.12.1 incl. arm64)"
+    @echo "2570210  Eden Crafters     (Windows depot, native JVM, LibGDX 1.12.1 + LWJGL 3.3.3)"
     @echo "other    generic Java     (fingerprint/measure; inspect-only on ARM)"
 
 [doc('Install a Steam game depot (just install-game 1279600)')]
@@ -126,6 +139,16 @@ run-spacehaven timeout="30": build-launcher
 measure-spacehaven timeout="60" ignore="5": build-launcher
     bin/run-steam-game.sh --appid 979110 --timeout "{{timeout}}" --nativizer {{launcher}} \
       --measure --ignore-start "{{ignore}}"
+
+[doc('Eden Crafters: run the Windows depot through the native JVM (needs Steam + payloads)')]
+run-eden timeout="60": build-launcher fetch-payloads
+    bin/run-steam-game.sh --appid 2570210 --command './EdenCrafters.exe' \
+      --timeout "{{timeout}}" --nativizer {{launcher}}
+
+[doc('Eden Crafters: measured native run (needs Steam + payloads)')]
+measure-eden timeout="90" ignore="20": build-launcher fetch-payloads
+    bin/run-steam-game.sh --appid 2570210 --command './EdenCrafters.exe' \
+      --timeout "{{timeout}}" --nativizer {{launcher}} --measure --ignore-start "{{ignore}}"
 
 [doc('Measure the sim with marker FPS (needs a display)')]
 measure-sim seconds="5" fps="30": build-sim build-launcher

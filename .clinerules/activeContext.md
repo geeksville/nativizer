@@ -115,6 +115,20 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   declares only the three strided natives — the `mul/inv/det` natives are
   Osaris's patch, so the class shadow (or a source-built `libgdx` variant)
   is still required.
+  **E1/E2 implemented (2026-12-13):** `swapper/src/payload.rs` (registry,
+  staging, run root), `LauncherKind::NativeJvm`, `RunRoot::ShadowDir`,
+  `ProfileSpec.payloads`/`steamworks4j_payload`, Windows-JRE (`jre_os`) depot
+  detection, locale backfill, `NATIVIZER_PAYLOAD_DIR`; `bin/fetch-payloads.sh`
+  (LWJGL 3.3.3/3.4.1, LibGDX 1.12.1, Matrix4 shadow, arm64+x64);
+  `steamworks4j-build --variant upstream-1.10.0` and `--variant osaris-1.9.0`
+  (364 exports incl. the 17 networking natives; SDK 1.64 shims for removed
+  `SetPersonaName`/`GetAuthSessionTicket`/`RequestCurrentStats`; both
+  `libsteam_api*.so` names shipped for `$ORIGIN`). Validated: Eden through
+  nativizer on Intel with the real `1.9.0-osaris` x86_64 pair (window,
+  `Ready.`, 27 samples, 1.07 GB RSS, depot untouched) and the ARM64 build
+  under qemu (`match=true`, `decision=swap`). **Space Haven fixed:** profile
+  pins `steamworks4j_payload = "1.10.0"` so the new upstream pair is staged
+  automatically, and its LibGDX payload uses the registry.
 
 - 2026-12-13: **`--fex-debug` (FEX-Emu bug capture).** New `swapper/src/fex.rs`
   plus CLI/env plumbing: forces observation (no swap), sets `FEX_SILENTLOG=0` /
@@ -297,11 +311,11 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Next Steps (ordered)
 
-1. **Eden Crafters (Windows-only Java):** implement E1 of
-   `doc/plans/target-eden-crafters.md` — `LauncherKind::NativeJvm`, the run-root
-   staging (symlink farm + `libs/`) and class-shadow support, then the LWJGL
-   3.3.3 arm64 payload and the steamworks4j 1.9.0 + 17 networking natives build;
-   the Intel boot is already proven (see Recent Changes).
+1. **Eden Crafters (Windows-only Java):** E1 (launcher/payload registry/run
+   root) and E2 (ARM64 LWJGL/LibGDX/Matrix4/steamworks4j payloads) are done; the
+   next step is E3 on the Steam Frame (single-player, save bridge, measurement),
+   then E4's two-client co-op test with the new `SteamNetworkingSockets`
+   natives. See `doc/plans/target-eden-crafters.md`.
 2. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
    `just measure-intel 90`) after any launch/jar/Steamworks change,
    `just measure-syx 20 5` for the second LWJGL target, and

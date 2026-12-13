@@ -58,6 +58,8 @@ shows the recipes). It wraps the commands used below:
 | `just build-sim` / `just build-launcher` / `just build-launcher-arm` | the three builds (section 3 and 5) |
 | `just build-steam-stub` | fake Steamworks JNI for `nativizer --steam-stub` (aarch64 + x86_64) |
 | `just build-steamworks4j` | real ARM64 pair (pinned submodule + SDK 1.64; needs network) |
+| `just build-steamworks-spacehaven` / `just build-steamworks-osaris` | upstream 1.10.0 pair / Eden's 1.9.0 + 17 networking natives |
+| `just fetch-payloads` | LWJGL 3.3.3/3.4.1 + LibGDX 1.12.1 + Matrix4 shadow (arm64 + x64) |
 | `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |
 | `just run-n-swapped [SECS] [JAVA] [game args]` | the same with `NATIVIZER_FORCE_SWAP=1` and an optional `NATIVIZER_JAVA` |
 | `just run-n-arm [args]` | cross-build, then run the aarch64 launcher on the device (qemu with `TARGET_LOCAL=1`) |
@@ -69,7 +71,8 @@ shows the recipes). It wraps the commands used below:
 | `just run-game APPID [SECS]` / `just measure-game APPID [SECS] [IGNORE]` | generic run/measure |
 | `just run-syx [SECS]` / `just measure-syx [SECS] [IGNORE]` | Songs of Syx Demo shortcuts |
 | `just run-spacehaven [SECS]` / `just measure-spacehaven [SECS] [IGNORE]` | Space Haven shortcuts |
-| `just install-native-overrides` | copy the ARM64 LibGDX payload into `~/.local/share/nativizer/` |
+| `just run-eden [SECS]` / `just measure-eden [SECS] [IGNORE]` | Eden Crafters (Windows depot → native JVM) shortcuts |
+| `just install-native-overrides` | copy the repo payloads into `~/.local/share/nativizer/{payloads,native-overrides}` |
 
 The recipes assume the devcontainer; `run-n-intel`/`run-n-swapped` need a
 running, logged-in Steam client with the depot installed.

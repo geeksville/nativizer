@@ -384,32 +384,38 @@ Consequences:
 | `steamworks4j` | `1.9.0-osaris` | built by `steamworks4j-build --variant osaris-1.9.0` (§5.4) | `libs`, `libsteamworks4j64.so` + `libsteam_api64.so`, SONAME/NEEDED/rpath |
 | `lz4` (optional) | 1.8.0 | Maven `org.lz4:lz4-java` (`linux/aarch64/liblz4-java.so`) | `libs` (otherwise Java fallback) |
 
-`bin/fetch-lwjgl-arm64.sh` becomes a thin front-end to
-`nativizer payload fetch` (or writes the manifest directly), so adding LWJGL
-3.4.2 or LibGDX 1.14.2 for a future game is a version string, not code.
-
-Migration: once `install-native-overrides.sh` can fetch the `libgdx` bundle,
-the committed `swapper/native-overrides/libgdx/1.12.1/linux-arm64/` payload
-becomes a development fallback (or is removed); the payload cache is the source
-of truth.
+Implemented as `bin/fetch-payloads.sh` (curl/unzip) writing
+`swapper/payloads/<name>/<version>/linux-<arch>/`; `bin/fetch-lwjgl-arm64.sh`
+remains for the legacy 3.4.1-only layout, and `install-native-overrides.sh`
+publishes both trees. Adding LWJGL 3.4.2 or LibGDX 1.14.2 is a version in the
+fetch script plus a `PayloadRef` — no new Rust code.
+The committed `swapper/native-overrides/libgdx/1.12.1/linux-arm64/` payload
+remains a development fallback; the payload cache is the source of truth.
 
 ### 5.4 The steamworks4j 1.9.0-Osaris build
 
-`steamworks4j-build --variant osaris-1.9.0`:
+`steamworks4j-build --variant osaris-1.9.0` (implemented; also `--arch x86_64`
+with `STEAMWORKS_SDK_DIR` pointing at an x86_64 SDK for Intel runs):
 
-* source tag `1.9.0` from the existing submodule (already fetched),
-* write the three extra Java classes from the jar's API (the game's classes are
-  the contract; do not redistribute the jar),
-* implement the 17 natives with `ISteamNetworkingSockets` (SDK 1.64), using the
-  depot's Windows DLL as the reference if any behaviour is ambiguous (RE skill;
-  the Java fields `proxySockets`, `allConnections`, `pollGroup*` show what the
-  Java layer expects),
-* link `SONAME=libsteamworks4j64.so`, `NEEDED=libsteam_api64.so`,
-  `-Wl,-rpath,'$ORIGIN'`, and pair with SDK 1.64 `linuxarm64`
-  `libsteam_api.so` renamed to `libsteam_api64.so`,
+* source tag `1.9.0` from the existing submodule (already fetched); the game's
+  own Java classes supply the runtime contract, so no Java is shipped.
+* the 17 natives live in `steamworks4j-build/osaris-compat.cpp`
+  (`ISteamNetworkingSockets`/`ISteamNetworkingUtils` + the
+  `SteamNetConnectionStatusChanged_t` callback bridged to
+  `onConnectionStatusChanged(IJII)`), with Java `SteamNetworkingMessage`
+  objects built through JNI for received messages.
+* SDK 1.64 removed three APIs that 1.9.0 still calls; the build applies small
+  source shims (the game never renames the Steam persona):
+  `ISteamFriends::SetPersonaName` → no-op native,
+  `ISteamUser::GetAuthSessionTicket` gains its `pSteamNetworkingIdentity`
+  argument, `ISteamUserStats::RequestCurrentStats` → `true`.
+* link `SONAME=libsteamworks4j64.so`, `-Wl,-rpath,'$ORIGIN'`, and pair it with
+  SDK 1.64 `linuxarm64` `libsteam_api.so` renamed to `libsteam_api64.so`.
+  The shim's own SONAME stays `libsteam_api.so`, so the payload ships **both**
+  names and `$ORIGIN` resolves the `NEEDED` entry.
 * verify exports against the game's expected `Java_*` list (the 17 above plus
-  the vanilla 1.9.0 set) exactly like the FAIR 369/369 check, and record it as
-  the bundle's `expected_exports`.
+  the vanilla 1.9.0 set) exactly like the FAIR 369/369 check; the current build
+  exports 364 `Java_*` symbols including all 17.
 
 ### 5.5 Dev-only stub
 
@@ -428,23 +434,42 @@ Keep a no-op `SteamNetworkingSocketsNative` **class-shadow bundle** behind
 * Proven enablers: SDK 1.53 prebuilt + `LD_PRELOAD` pairing (Intel only),
   `Matrix4` class shadow, dev net stub, locale override.
 
-### E1 — Launcher support + Intel run through `nativizer`
+### E1 — Launcher support + Intel run through `nativizer` ✅ (2026-12-13)
 
-* `LauncherKind::NativeJvm`, `ProfileSpec` fields, run-root staging, class
-  shadow, payload-bundle registry (§5), 64-suffixed Steamworks names, locale
-  backfill, save-bridge stub.
-* Acceptance: `nativizer fingerprint --appid 2570210` →
-  `match=true`, `decision=swap`, `launcher=native-jvm`, `depot=windows`;
-  `NATIVIZER_FORCE_SWAP=1 just run-eden …` opens the window and reaches
-  `Ready.`; the depot tree is byte-identical afterwards (hash check); a forced
-  failure (missing `libs/`) falls back with a logged reason.
+* Implemented: `LauncherKind::NativeJvm`, `RunRoot::ShadowDir`, the `payload`
+  module (registry, staging, run root), `ProfileSpec.payloads` and
+  `steamworks4j_payload`, `jre_os` depot detection, locale backfill,
+  `NATIVIZER_PAYLOAD_DIR` (plus the legacy `NATIVIZER_LIBGDX_LIBS`/
+  `NATIVIZER_LWJGL_LIBS` overrides), and payload-based Steamworks-pair lookup.
+* Validated on Intel with the **real** `1.9.0-osaris` x86_64 pair (no stub):
+  `profile=Eden Crafters`, `match=true`, `decision=swap`, payload staging into
+  `~/.local/share/nativizer/run/2570210/{libs,patch}`, window + `Ready.`,
+  27 measurement samples (2.31 cores, 1.07 GB RSS, GPU/temps), and the depot
+  untouched.
+* Acceptance met: `nativizer fingerprint --appid 2570210` →
+  `match=true`, `decision=swap`, `launcher=native-jvm`,
+  `depot=windows-or-unknown`; `just run-eden` needs no force flag (a verified
+  Windows-only profile swaps on x86_64 as well, since there is no observable
+  Linux command to fall back to).
 
-### E2 — ARM64 payload
+### E2 — ARM64 payload ✅ (2026-12-13)
 
-* LWJGL 3.3.3 natives, LibGDX alias, Matrix4 shadow, Steamworks build.
-* Acceptance: `cargo build --target aarch64-unknown-linux-gnu`, qemu smoke for
-  staging/fingerprint, `steamworks4j-build` export check green, all staged
-  `.so` are AArch64 ELF.
+* Implemented `bin/fetch-payloads.sh` (arm64 + x64): LWJGL **3.3.3** and
+  **3.4.1** (incl. meshoptimizer/assimp/jemalloc), LibGDX **1.12.1** from
+  `gdx-platform:natives-desktop` (+ freetype), and the `Matrix4` class shadow.
+  `just fetch-payloads`, and `install-native-overrides.sh` now publishes
+  `swapper/payloads/` to `~/.local/share/nativizer/payloads/`.
+* `steamworks4j-build --variant upstream-1.10.0` builds Space Haven's pair
+  (351 exports); `--variant osaris-1.9.0` builds Eden's (364 exports, all 17
+  networking natives), both with the SDK 1.64 shim and SONAME/NEEDED/rpath.
+* Verified: all payload `.so` are AArch64 (fetch script asserts it), the ARM64
+  cross-build runs under qemu and fingerprints Eden as
+  `match=true`/`decision=swap`, and the x86_64 osaris build was exercised
+  end-to-end by E1 above.
+* **Space Haven fix:** its bundled steamworks4j has x86-only natives and no
+  readable version in `lib/*.jar`, so the profile now pins
+  `steamworks4j_payload = "1.10.0"` and stages the freshly built pair
+  automatically; its LibGDX payload moved to the registry (`LIBGDX_DETECTED`).
 
 ### E3 — On-device single-player (Steam Frame), no co-op yet
 

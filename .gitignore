@@ -13,6 +13,8 @@ artifacts/
 # Fetched ARM64 native payloads (bin/fetch-lwjgl-arm64.sh); the LibGDX payload
 # under native-overrides/libgdx/ is committed, these are not.
 swapper/native-overrides/lwjgl/
+# Fetched/built payload bundles (bin/fetch-payloads.sh, steamworks4j-build/).
+swapper/payloads/
 
 # steam-stub: generated C and the compiled fake JNI (steam-stub/build.sh).
 steam-stub/build/

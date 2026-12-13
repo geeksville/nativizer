@@ -10,6 +10,7 @@
 mod fex;
 mod launch;
 mod measure;
+mod payload;
 
 use std::env;
 use std::fs::{self, File};
@@ -28,6 +29,9 @@ pub(crate) enum LauncherKind {
     JavaJar,
     /// A native Packr-style launcher plus a `config.json` (mainClass/classPath).
     Packr,
+    /// A native launcher that embeds a JVM (the command must be rebuilt from
+    /// the profile; there is no `java` in `%command%`).
+    NativeJvm,
 }
 
 impl LauncherKind {
@@ -35,8 +39,18 @@ impl LauncherKind {
         match self {
             LauncherKind::JavaJar => "java",
             LauncherKind::Packr => "packr",
+            LauncherKind::NativeJvm => "native-jvm",
         }
     }
+}
+
+/// Whether a Windows-launcher game needs a writable working directory with the
+/// depot exposed through symlinks (cwd-relative native lookups, logs, `.lock`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RunRoot {
+    #[default]
+    None,
+    ShadowDir,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,6 +79,9 @@ pub(crate) struct ProfileSpec {
     pub(crate) buildid: Option<&'static str>,
     pub(crate) lwjgl: Option<&'static str>,
     pub(crate) steamworks4j: Option<&'static str>,
+    /// Curated Steamworks payload version to stage when the depot bundles the
+    /// JNI inside its jar and no version can be read from `lib/*.jar`.
+    pub(crate) steamworks4j_payload: Option<&'static str>,
     pub(crate) main_jar: Option<&'static str>,
     pub(crate) main_class: Option<&'static str>,
     pub(crate) launcher: LauncherKind,
@@ -75,6 +92,13 @@ pub(crate) struct ProfileSpec {
     /// True when the game asks LWJGL for `gdx64` (Space Haven does), so the
     /// ARM64 bundle must be aliased to the unsuffixed 64-bit names.
     pub(crate) libgdx_aliases: bool,
+    /// JVM arguments for a `NativeJvm` launcher (ignored otherwise; Packr
+    /// launchers get theirs from `config.json`).
+    pub(crate) vm_args: &'static [&'static str],
+    /// Whether the launch needs a writable working directory with symlinks.
+    pub(crate) run_root: RunRoot,
+    /// Native/class bundles staged before the game starts (see `payload`).
+    pub(crate) payloads: &'static [payload::PayloadRef],
 }
 
 /// Verified profiles. A verified profile may swap on aarch64; unknown apps are
@@ -87,6 +111,7 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         buildid: Some("27112537"),
         lwjgl: Some("3.4.1"),
         steamworks4j: Some("1.10.2-FAIR"),
+        steamworks4j_payload: None,
         main_jar: Some("Necesse.jar"),
         main_class: Some("StartSteamClient"),
         launcher: LauncherKind::JavaJar,
@@ -94,6 +119,9 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         framework: Framework::Lwjgl,
         libgdx: None,
         libgdx_aliases: false,
+        vm_args: &[],
+        run_root: RunRoot::None,
+        payloads: &[payload::LWJGL_DETECTED],
     },
     // Songs of Syx's demo: a fat jar with per-platform LWJGL natives, launched
     // by a Packr binary + config.json. No Steamworks dependency.
@@ -104,6 +132,7 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         buildid: Some("21240577"),
         lwjgl: None,
         steamworks4j: None,
+        steamworks4j_payload: None,
         main_jar: Some("SongsOfSyx.jar"),
         main_class: Some("init.MainLaunchLauncher"),
         launcher: LauncherKind::Packr,
@@ -111,12 +140,19 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         framework: Framework::Lwjgl,
         libgdx: None,
         libgdx_aliases: false,
+        vm_args: &[],
+        run_root: RunRoot::None,
+        payloads: &[],
     },
     // Space Haven is LibGDX 1.12.1 on LWJGL 3. Its jar ships Linux ARM64
     // LibGDX natives, but MainClass.loadNativesExtracted() asks LWJGL for
     // `gdx64`/`gdx-freetype64` and disables LibGDX's own arch-aware loader, so
     // the ARM64 files must be aliased to those names by nativizer. The bundled
     // JRE is Zulu 8; Java 17 runs the Java-8 bytecode with a newer GC.
+    //
+    // Its steamworks4j is bundled (upstream 1.10.0, x86-only natives) inside
+    // the fat jar, so the version cannot be read from `lib/*.jar`; the payload
+    // pin below supplies the ARM64 pair from `payloads/steamworks4j/1.10.0`.
     ProfileSpec {
         appid: 979110,
         name: "Space Haven",
@@ -124,6 +160,7 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         buildid: Some("23680735"),
         lwjgl: None,
         steamworks4j: None,
+        steamworks4j_payload: Some("1.10.0"),
         main_jar: Some("spacehaven.jar"),
         main_class: Some("fi.bugbyte.spacehaven.steam.SpacehavenSteam"),
         launcher: LauncherKind::Packr,
@@ -131,6 +168,39 @@ pub(crate) const PROFILES: &[ProfileSpec] = &[
         framework: Framework::LibGdx,
         libgdx: Some("1.12.1"),
         libgdx_aliases: true,
+        vm_args: &[],
+        run_root: RunRoot::None,
+        payloads: &[payload::LIBGDX_DETECTED],
+    },
+    // Eden Crafters: a Windows-only depot whose custom launcher embeds a JVM.
+    // The jar is a LibGDX 1.12.1 / LWJGL 3.3.3 / steamworks4j 1.9.0 fat jar
+    // with two patches: `Matrix4` gains six natives (covered by the class-shadow
+    // payload) and `SteamNetworkingSockets` adds 17 natives (built as the
+    // `1.9.0-osaris` Steamworks payload). Steam natives are loaded from a
+    // cwd-relative `libs/`, hence the run root. See
+    // doc/plans/target-eden-crafters.md.
+    ProfileSpec {
+        appid: 2570210,
+        name: "Eden Crafters",
+        verified: true,
+        buildid: Some("26836948"),
+        lwjgl: None,
+        steamworks4j: None,
+        steamworks4j_payload: Some("1.9.0-osaris"),
+        main_jar: Some("AlchemistPGjar"),
+        main_class: Some("com.badlogic.gdx.backends.lwjgl.DesktopLauncher"),
+        launcher: LauncherKind::NativeJvm,
+        required_java: Some(17),
+        framework: Framework::LibGdx,
+        libgdx: Some("1.12.1"),
+        libgdx_aliases: true,
+        vm_args: &["-Xmx8G"],
+        run_root: RunRoot::ShadowDir,
+        payloads: &[
+            payload::LWJGL_3_3_3,
+            payload::LIBGDX_1_12_1,
+            payload::LIBGDX_MATRIX4_SHADOW,
+        ],
     },
 ];
 
@@ -174,6 +244,8 @@ struct Fingerprint {
     game_dir: Option<PathBuf>,
     jre_version: Option<String>,
     jre_arch: Option<String>,
+    /// `OS_NAME` from `jre/release` (a Windows depot has a JRE, but no ELF).
+    jre_os: Option<String>,
     lwjgl_version: Option<String>,
     lwjgl_bundled: bool,
     lwjgl_arm64_bundled: bool,
@@ -305,6 +377,9 @@ fn usage() {
     println!("                               copy .so files into the LWJGL extraction dir");
     println!("  NATIVIZER_LIBGDX_LIBS=<dir>  ARM64 LibGDX override dir (aliases gdx64)");
     println!("  NATIVIZER_LWJGL_LIBS=<dir>   ARM64 LWJGL override dir (liblwjgl/libglfw/...)");
+    println!(
+        "  NATIVIZER_PAYLOAD_DIR=<dir>  payload tree (payloads/<name>/<version>/linux-<arch>)"
+    );
     println!("  NATIVIZER_NO_FALLBACK=1      do not re-exec the original command on failure");
     println!("  NATIVIZER_EXTRACT_DIR=<dir>  override the LWJGL extraction dir");
     println!("  NATIVIZER_LWJGL_VERSION=<v>  extraction dir version (default 3.4.1+2)");
@@ -490,6 +565,7 @@ fn fingerprint_game_dir(
             .get("OS_ARCH")
             .cloned()
             .or_else(|| elf_arch(&game_dir.join("jre/bin/java")).map(str::to_string));
+        fingerprint.jre_os = release.get("OS_NAME").cloned();
     }
 
     // Packr-style native launchers describe their Java invocation here.
@@ -591,7 +667,9 @@ fn fingerprint_game_dir(
                         && entries.iter().any(|name| name == "libgdx-freetypearm64.so");
             }
             fingerprint.lwjgl_arm64_bundled |= entries.iter().any(|name| {
-                name.starts_with("linux/arm64/") || name.starts_with("META-INF/linux/arm64/")
+                name.ends_with(".so")
+                    && (name.starts_with("linux/arm64/")
+                        || name.starts_with("META-INF/linux/arm64/"))
             });
         }
     }
@@ -791,6 +869,10 @@ fn print_fingerprint(fingerprint: &Fingerprint) {
         fingerprint.jre_arch.as_deref().unwrap_or("<unknown>")
     );
     println!(
+        "jre_os={}",
+        fingerprint.jre_os.as_deref().unwrap_or("<unknown>")
+    );
+    println!(
         "lwjgl_version={}",
         fingerprint.lwjgl_version.as_deref().unwrap_or("<unknown>")
     );
@@ -900,6 +982,14 @@ impl Fingerprint {
 }
 
 fn classify_depot(fingerprint: &Fingerprint) -> Depot {
+    if fingerprint
+        .jre_os
+        .as_deref()
+        .map(|os| os.to_ascii_lowercase().contains("windows"))
+        .unwrap_or(false)
+    {
+        return Depot::WindowsOrUnknown;
+    }
     match fingerprint.jre_arch.as_deref().map(str::trim) {
         Some("x86_64") | Some("amd64") | Some("x64") | Some("x86-64") => Depot::LinuxX86_64,
         Some("aarch64") | Some("arm64") | Some("armv8") => Depot::LinuxAarch64,
@@ -914,7 +1004,13 @@ fn decision(fingerprint: &Fingerprint, depot: Depot, matched: bool) -> &'static 
         Depot::LinuxX86_64 => "fallback-version-mismatch",
         Depot::LinuxAarch64 => "already-native",
         Depot::WindowsOrUnknown => {
-            if fingerprint.jre_arch.is_none() {
+            let native_jvm = fingerprint
+                .profile
+                .map(|profile| profile.launcher == LauncherKind::NativeJvm)
+                .unwrap_or(false);
+            if native_jvm && matched && fingerprint.verified() {
+                "swap"
+            } else if fingerprint.jre_os.is_none() && fingerprint.jre_arch.is_none() {
                 "fallback-unhandled-depot"
             } else {
                 "fallback-unknown-arch"
@@ -1126,6 +1222,13 @@ mod tests {
             ..Fingerprint::default()
         };
         assert_eq!(classify_depot(&fingerprint), Depot::LinuxX86_64);
+        // A Windows JRE reports an x86_64 OS_ARCH but is not a Linux depot.
+        let fingerprint = Fingerprint {
+            jre_os: Some("Windows".into()),
+            jre_arch: Some("x86_64".into()),
+            ..Fingerprint::default()
+        };
+        assert_eq!(classify_depot(&fingerprint), Depot::WindowsOrUnknown);
         let fingerprint = Fingerprint::default();
         assert_eq!(classify_depot(&fingerprint), Depot::WindowsOrUnknown);
     }
@@ -1153,6 +1256,45 @@ mod tests {
             decision(&fingerprint, Depot::LinuxX86_64, false),
             "fallback-version-mismatch"
         );
+    }
+
+    #[test]
+    fn eden_is_a_verified_native_jvm_windows_target() {
+        let fingerprint = Fingerprint {
+            appid: 2570210,
+            profile: profile_for(2570210),
+            buildid: Some("26836948".into()),
+            jre_arch: Some("x86_64".into()),
+            jre_os: Some("Windows".into()),
+            main_jar: Some("AlchemistPGjar".into()),
+            main_class_present: Some(true),
+            libgdx: true,
+            libgdx_version: Some("1.12.1".into()),
+            steamworks4j_bundled: true,
+            ..Fingerprint::default()
+        };
+        assert!(fingerprint.matches_profile());
+        assert!(fingerprint.verified());
+        let depot = classify_depot(&fingerprint);
+        assert_eq!(depot, Depot::WindowsOrUnknown);
+        assert_eq!(decision(&fingerprint, depot, true), "swap");
+        let profile = profile_for(2570210).unwrap();
+        assert_eq!(profile.launcher, LauncherKind::NativeJvm);
+        assert_eq!(profile.run_root, RunRoot::ShadowDir);
+        assert_eq!(profile.vm_args, &["-Xmx8G"]);
+        assert_eq!(profile.steamworks4j_payload, Some("1.9.0-osaris"));
+        assert_eq!(profile.payloads.len(), 3);
+    }
+
+    #[test]
+    fn space_haven_pins_a_steamworks_payload_for_bundled_natives() {
+        let profile = profile_for(979110).unwrap();
+        assert_eq!(profile.steamworks4j_payload, Some("1.10.0"));
+        assert!(profile
+            .payloads
+            .iter()
+            .any(|payload| payload.name == "libgdx"
+                && payload.version == payload::VersionPin::FromLibGdx));
     }
 
     #[test]

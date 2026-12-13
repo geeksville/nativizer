@@ -69,12 +69,23 @@ Observation mode still runs the original launcher untouched.
 
 **LibGDX** profiles (Space Haven) get the same Packr treatment, plus a native
 override. Space Haven's `MainClass` disables LibGDX's arch-aware loader and asks
-LWJGL for `gdx64`/`gdx-freetype64` by name. Its jar already contains the matching
-LibGDX 1.12.1 ARM64 builds, so nativizer stages them (and any ARM64 Steamworks
-`.so` from `NATIVIZER_STEAMWORKS_LIB`) in a cache with those aliases and prepends
-it to `-cp`/`java.library.path`. The override payload lives at
-`swapper/native-overrides/libgdx/1.12.1/linux-arm64/`; set
-`NATIVIZER_LIBGDX_LIBS=<dir>` to use another matching build.
+LWJGL for `gdx64`/`gdx-freetype64` by name, so the staged payload is aliased to
+those names and prepended to `-cp`/`java.library.path`. Payloads now come from a
+versioned registry (`~/.local/share/nativizer/payloads/<name>/<version>/<arch>`)
+instead of per-library code: `bin/fetch-payloads.sh` downloads LibGDX 1.12.1's
+ARM64/x64 natives (from `gdx-platform:natives-desktop`), LWJGL 3.3.3/3.4.1 and
+the `Matrix4` class shadow, and `bin/install-native-overrides.sh` publishes them.
+`NATIVIZER_PAYLOAD_DIR` points at an alternative tree; the older
+`NATIVIZER_LIBGDX_LIBS`/`NATIVIZER_LWJGL_LIBS` still override one bundle.
+
+**Windows-only Java** games use a different path. Eden Crafters' launcher embeds
+its JVM and loads Steamworks from a cwd-relative `libs/`, so nativizer rebuilds
+`<java> <vmArgs> -cp <patch>:<libs>:<game jar> <mainClass>` in a **run root**
+(`~/.local/share/nativizer/run/<appid>/`, depot files symlinked, real `libs/`
+and `patch/`), backfills `-Duser.language`/`-Duser.country`, and stages the
+game's LibGDX 1.12.1/LWJGL 3.3.3/steamworks4j 1.9.0 payloads. The game's
+`Matrix4` patch is handled by a class-shadow bundle, and the 17 custom
+`SteamNetworkingSockets` natives by the `1.9.0-osaris` Steamworks build.
 
 ## Build it
 
@@ -306,8 +317,9 @@ These are for testing and debugging. Leave them unset in normal use.
 | `NATIVIZER_JAVA=<path>` | Use exactly this `bin/java` as the runtime. The architecture must match the host. |
 | `NATIVIZER_NO_FALLBACK=1` | Do not re-exec the original command when the swap fails; exit instead so the failure is visible. |
 | `NATIVIZER_STEAMWORKS_LIB=<dir>` | Copy the `.so` files from this directory into LWJGL's shared extraction directory before launch (Steamworks JNI shadowing experiment; takes precedence over `--steam-stub`). Best effort: a jar-aware loader may re-extract its own copy. On ARM64 the same directory is also staged into the LibGDX/LWJGL override dirs. |
-| `NATIVIZER_LIBGDX_LIBS=<dir>` | ARM64 LibGDX payload for the staged override (default: the repo's `native-overrides/libgdx/<version>/linux-arm64`). |
-| `NATIVIZER_LWJGL_LIBS=<dir>` | ARM64 LWJGL payload (`liblwjgl.so`, `libglfw.so`, `libopenal.so`, …) staged on `org.lwjgl.librarypath` when the depot jars carry only x64 natives. `bin/fetch-lwjgl-arm64.sh` fetches a payload from Maven. |
+| `NATIVIZER_PAYLOAD_DIR=<dir>` | Use this payload tree (`<name>/<version>/linux-<arch>`) instead of `~/.local/share/nativizer/payloads/`. |
+| `NATIVIZER_LIBGDX_LIBS=<dir>` | Legacy override: stage this directory as the LibGDX bundle (alias `gdx64`). |
+| `NATIVIZER_LWJGL_LIBS=<dir>` | Legacy override: stage this directory as the LWJGL bundle (`liblwjgl.so`, `libglfw.so`, `libopenal.so`, …) on `org.lwjgl.librarypath`. `bin/fetch-payloads.sh` fetches the versioned payloads. |
 | `NATIVIZER_STEAM_STUB=1` | Same as `--steam-stub`: stage the fake Steamworks JNI for this architecture. |
 | `NATIVIZER_STEAM_STUB_DIR=<dir>` | Explicit stub payload directory (contains `libsteamworks4j.so` + `libsteam_api.so`). |
 | `NATIVIZER_FEX_DEBUG=1` | Same as `--fex-debug`: force observation and capture FEX logs/metadata. |
@@ -332,12 +344,13 @@ For the verified ARM64 target the directory should hold a Temurin
 reports the wrong architecture, nativizer falls back to Steam's original
 command rather than risking the game.
 
-A game whose depot only carries x86 LWJGL natives additionally needs the ARM64
-payload staged: `bin/fetch-lwjgl-arm64.sh` downloads it and
-`bin/install-native-overrides.sh` publishes it into
-`~/.local/share/nativizer/native-overrides/` (or point
-`NATIVIZER_LWJGL_LIBS` at it). Without a payload the swap falls back with
-`lwjgl-natives-missing` instead of starting a game that cannot render.
+A game whose depot only carries x86 LWJGL/LibGDX natives additionally needs the
+matching payload staged: `bin/fetch-payloads.sh` downloads LWJGL 3.3.3/3.4.1 and
+LibGDX 1.12.1 (arm64 + x64) plus the Matrix4 shadow, and
+`bin/install-native-overrides.sh` publishes them into
+`~/.local/share/nativizer/payloads/` (or point `NATIVIZER_PAYLOAD_DIR` at it).
+Without a payload the swap falls back with `payload-missing:<name>` instead of
+starting a game that cannot render.
 
 ### Steamworks on ARM64
 
@@ -415,9 +428,29 @@ NATIVIZER_FORCE_SWAP=1 bin/run-steam-game.sh --appid 979110 --timeout 20 \
 ```
 
 `just run-spacehaven 30` / `just measure-spacehaven 60 5` wrap the same commands.
-On ARM the swap stages the LibGDX override; the bundled Steamworks4j is
-`1.10.0` **x86-only**, so supply an ARM64 pair through
-`NATIVIZER_STEAMWORKS_LIB` before expecting Steam features.
+On ARM the swap stages the LibGDX payload and, because the bundled Steamworks4j
+is `1.10.0` **x86-only**, the automatically built `1.10.0` ARM64 pair once
+`just build-steamworks-spacehaven` has run (or point `NATIVIZER_STEAMWORKS_LIB`
+at another pair).
+
+Eden Crafters is the first **Windows-only** depot. Its launcher embeds a JVM, so
+nativizer rebuilds the Java command and runs it in a staged working directory
+(see above); you only name the launcher and let the profile do the rest:
+
+```bash
+just fetch-payloads             # LWJGL 3.3.3 + LibGDX 1.12.1 + Matrix4 shadow
+just build-steamworks-osaris    # 1.9.0 + 17 networking natives (ARM64)
+just run-eden 60                # or: just measure-eden 90 20
+
+# equivalent, with any timeout/measurement flags:
+bin/run-steam-game.sh --appid 2570210 --command './EdenCrafters.exe' \
+  --timeout 60 --nativizer swapper/target/release/nativizer
+```
+
+The profile is verified, so it swaps without `NATIVIZER_FORCE_SWAP` on both
+x86_64 and aarch64. Saves and settings stay in `~/.edencrafters` (Proton uses
+`pfx/drive_c/users/steamuser/AppData/Roaming/.edencrafters`); the depot itself is
+never written to.
 
 ## Privacy
 

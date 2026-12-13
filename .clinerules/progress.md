@@ -21,7 +21,7 @@
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | Benchmarking (skill + `doc/benchmarks.md`) | 🟢 Procedure/scripts (`compare.py`, `fetch-report.sh`, `just compare-reports`) and the game→device results doc are in place; the first native-vs-FEX A/B pair is still to be captured |
 | Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
-| Eden Crafters (Windows-only Java, Phase 1.9) | 🟢 Investigated against the real Windows depot (`2570210`); native Linux x86_64 boot proven (LWJGL3 window, shaders, world, `Ready.`). Needs `LauncherKind::NativeJvm` + run-root staging, LWJGL 3.3.3 arm64 payload, and a steamworks4j 1.9.0 + 17 networking natives build for ARM co-op |
+| Eden Crafters (Windows-only Java, Phase 1.9) | 🟢 Investigated against the real Windows depot (`2570210`); native Linux boot proven. **E1/E2 implemented:** payload registry + run root + `NativeJvm` launcher, LWJGL 3.3.3/LibGDX 1.12.1/Matrix4 bundles, steamworks4j `1.9.0-osaris` (364 exports incl. 17 networking natives); Intel E1 run with the real pair (`Ready.`, 1.07 GB RSS) and qemu ARM fingerprint. On-device single-player (E3) and two-client co-op (E4) pending |
 | `steam-proxy/` (fallback only) | ❌ Not started; likely unnecessary on Armada's ARM64 Steam |
 | Manifests (`manifests/`, Armada `native-swap.json`) | ❌ Not started |
 | `mock-depot/` (CI fixture) | ❌ Not started |
@@ -173,13 +173,15 @@
       shadow, dev-only `SteamNetworkingSocketsNative` no-op, SDK 1.53 shim, and
       `-Duser.language/-Duser.country`. Depot untouched; saves land in
       `~/.edencrafters`. Record: `doc/plans/target-eden-crafters.md`.
-- [ ] E1: `LauncherKind::NativeJvm` + run-root staging + class shadow + locale
+- [x] E1: `LauncherKind::NativeJvm` + run-root staging + class shadow + locale
       backfill + 64-suffixed Steamworks names; payload-bundle registry
       (ver/arch/checksum as data, replacing the ad-hoc resolvers); Intel run
-      through `nativizer`.
-- [ ] E2: `lwjgl` 3.3.3 and `libgdx` 1.12.1 bundles (Maven `natives-desktop`),
+      through `nativizer` with the real `1.9.0-osaris` x86_64 pair.
+- [x] E2: `lwjgl` 3.3.3 and `libgdx` 1.12.1 bundles (Maven `natives-desktop`),
       Matrix4 shadow bundle, `steamworks4j-build --variant osaris-1.9.0`
-      (SDK 1.64, SONAME/NEEDED).
+      (SDK 1.64, 364 exports incl. the 17 networking natives), Space Haven's
+      upstream `1.10.0` pair; ARM64 payloads verified and qemu fingerprint
+      (`match=true`, `decision=swap`).
 - [ ] E3: on-device single-player + save bridge + measurement.
 - [ ] E4: the 17 networking natives + two-client Steam P2P co-op test.
 - [ ] E5: generalize the Windows-EXE + sibling-JAR layout in

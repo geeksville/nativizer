@@ -65,7 +65,8 @@ inside the 10 s window. `NATIVIZER_NO_FALLBACK=1` exits instead of re-executing.
 | `NATIVIZER_FEX_TEST=jit\|tso\|thunks` | FEX isolation override (implies the capture) |
 | `NATIVIZER_FEX_DIR=<dir>` | FEX capture root (default `<state>/fex`) |
 | `NATIVIZER_STEAMWORKS_LIB` | Stage `.so` files for LWJGL/Steamworks (and ARM64 aliases) |
-| `NATIVIZER_LIBGDX_LIBS` | ARM64 LibGDX native directory to stage with `gdx64` aliases |
+| `NATIVIZER_PAYLOAD_DIR=<dir>` | Alternative payload tree (`<name>/<version>/linux-<arch>`) |
+| `NATIVIZER_LIBGDX_LIBS` / `NATIVIZER_LWJGL_LIBS` | Legacy single-bundle overrides (staged with `gdx64` aliases) |
 | `NATIVIZER_EXTRACT_DIR` / `NATIVIZER_LWJGL_VERSION` | Override extraction dir |
 | `NATIVIZER_MEASURE` / `NATIVIZER_JSON` / `NATIVIZER_IGNORE_START` | Measurement on/off, JSON report, warm-up |
 | `NATIVIZER_FPS` / `NATIVIZER_FPS_MARKER` / `NATIVIZER_MANGOHUD_LIB` | FPS source controls |

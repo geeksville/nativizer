@@ -41,9 +41,10 @@ unsafe extern "C" {
 }
 
 use crate::measure;
+use crate::payload::{self, PayloadRef};
 use crate::{
     classify_depot, find_default_steam_root, fingerprint_game_dir, fingerprint_steam_root, Depot,
-    Fingerprint, PackrConfig, DEFAULT_APPID,
+    Fingerprint, LauncherKind, PackrConfig, RunRoot, DEFAULT_APPID,
 };
 
 pub(crate) const ENV_FORCE_SWAP: &str = "NATIVIZER_FORCE_SWAP";
@@ -232,8 +233,14 @@ fn choose_mode_opts(
     if observe {
         return Mode::Inspect;
     }
+    let native_jvm = fingerprint
+        .and_then(|fingerprint| fingerprint.profile)
+        .map(|profile| profile.launcher == LauncherKind::NativeJvm)
+        .unwrap_or(false);
     let supported = matches!(host_arch, "x86_64" | "aarch64");
-    let should_swap = force || host_arch == "aarch64";
+    // A Windows-only depot has no observable Linux command, so a verified
+    // `NativeJvm` profile swaps on x86_64 too (the Intel mechanism proof).
+    let should_swap = force || host_arch == "aarch64" || native_jvm;
     if !should_swap {
         return Mode::Inspect;
     }
@@ -246,6 +253,12 @@ fn choose_mode_opts(
     if let Some(fingerprint) = fingerprint {
         let depot = classify_depot(fingerprint);
         if depot == Depot::WindowsOrUnknown {
+            if native_jvm && fingerprint.verified() {
+                if scoped && !fingerprint.matches_profile() {
+                    return Mode::Fallback("version-mismatch");
+                }
+                return Mode::Swap;
+            }
             return Mode::Fallback("unhandled-depot");
         }
         if depot_arch(depot) == Some(host_arch) && !force {
@@ -324,31 +337,49 @@ fn shell_join(argv: &[String]) -> String {
 fn packr_args(config: &PackrConfig, plan: Option<&NativePlan>) -> Vec<OsString> {
     let mut args: Vec<OsString> = config.vm_args.iter().map(OsString::from).collect();
     if let Some(plan) = plan {
-        args.push(OsString::from(format!(
-            "-Djava.library.path={}",
-            plan.dir.display()
-        )));
-        args.push(OsString::from(format!(
-            "-Dorg.lwjgl.librarypath={}",
-            plan.dir.display()
-        )));
+        if let Some(libs) = &plan.libs {
+            args.push(OsString::from(format!(
+                "-Djava.library.path={}",
+                libs.display()
+            )));
+            args.push(OsString::from(format!(
+                "-Dorg.lwjgl.librarypath={}",
+                libs.display()
+            )));
+        }
     }
     args.push(OsString::from("-cp"));
-    let class_path = match plan {
-        Some(plan) => format!("{}:{}", plan.dir.display(), config.class_path.join(":")),
-        None => config.class_path.join(":"),
-    };
-    args.push(OsString::from(class_path));
+    let mut class_path: Vec<String> = Vec::new();
+    if let Some(plan) = plan {
+        if let Some(dir) = &plan.classpath {
+            class_path.push(dir.display().to_string());
+        }
+        if let Some(dir) = &plan.libs {
+            class_path.push(dir.display().to_string());
+        }
+    }
+    class_path.extend(config.class_path.iter().cloned());
+    args.push(OsString::from(class_path.join(":")));
     args.push(OsString::from(
         config.main_class.clone().unwrap_or_default(),
     ));
     args
 }
 
-/// Native files staged ahead of the game classpath on ARM64.
-#[derive(Debug, Clone)]
+/// Native files staged ahead of the game classpath.
+#[derive(Debug, Clone, Default)]
 struct NativePlan {
-    dir: PathBuf,
+    /// Libraries: `java.library.path`, `org.lwjgl.librarypath`, classpath.
+    libs: Option<PathBuf>,
+    /// Class shadows/resources prepended to `-cp`.
+    classpath: Option<PathBuf>,
+}
+
+/// A fully built child command (used by `NativeJvm` launches).
+struct Prepared {
+    program: OsString,
+    args: Vec<OsString>,
+    cwd: PathBuf,
 }
 
 /// LibGDX/Space Haven asks LWJGL for these unsuffixed names even on ARM64.
@@ -362,45 +393,37 @@ fn native_alias(name: &str) -> Option<&'static str> {
     }
 }
 
-fn find_libgdx_bundle(version: &str) -> Option<PathBuf> {
-    let relative = PathBuf::from("native-overrides/libgdx")
-        .join(version)
-        .join("linux-arm64");
-    let mut candidates = Vec::new();
-    if let Some(dir) = env::var_os(ENV_LIBGDX_LIBS) {
-        candidates.push(PathBuf::from(dir));
-    }
-    candidates.push(crate::xdg_path("XDG_DATA_HOME", ".local/share").join(&relative));
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("../../").join(&relative));
-        }
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative));
-    candidates.into_iter().find(|dir| dir.is_dir())
-}
-
-/// Copies the ARM64 payload into a cache with the `gdx64`/`steam_api64` aliases
-/// Space Haven's native loader asks for. Only ARM64 ELF files are accepted.
-fn stage_native_bundle(source: &Path, dest: &Path) -> Result<Vec<String>, &'static str> {
-    fs::create_dir_all(dest).map_err(|_| "libgdx-native-error")?;
+/// Copies a Steamworks (or other override) directory into the staged `libs`
+/// directory, creating the 64-suffixed aliases some forks ask for and
+/// accepting only binaries for `host_arch`.
+fn stage_native_bundle(
+    source: &Path,
+    dest: &Path,
+    host_arch: &str,
+) -> Result<Vec<String>, &'static str> {
+    let expected = match host_arch {
+        "aarch64" => "aarch64",
+        "x86_64" => "x86_64",
+        _ => return Err("unsupported-arch"),
+    };
+    fs::create_dir_all(dest).map_err(|_| "native-bundle-error")?;
     let mut staged = Vec::new();
-    for entry in fs::read_dir(source).map_err(|_| "libgdx-native-error")? {
-        let path = entry.map_err(|_| "libgdx-native-error")?.path();
+    for entry in fs::read_dir(source).map_err(|_| "native-bundle-error")? {
+        let path = entry.map_err(|_| "native-bundle-error")?.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("so") {
             continue;
         }
-        if crate::elf_arch(&path) != Some("aarch64") {
-            return Err("libgdx-native-wrong-arch");
+        if crate::elf_arch(&path) != Some(expected) {
+            return Err("native-bundle-wrong-arch");
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        fs::copy(&path, dest.join(name)).map_err(|_| "libgdx-native-error")?;
+        fs::copy(&path, dest.join(name)).map_err(|_| "native-bundle-error")?;
         staged.push(name.to_string());
         if let Some(alias) = native_alias(name) {
             if alias != name {
-                fs::copy(&path, dest.join(alias)).map_err(|_| "libgdx-native-error")?;
+                fs::copy(&path, dest.join(alias)).map_err(|_| "native-bundle-error")?;
                 staged.push(alias.to_string());
             }
         }
@@ -408,26 +431,6 @@ fn stage_native_bundle(source: &Path, dest: &Path) -> Result<Vec<String>, &'stat
     staged.sort();
     staged.dedup();
     Ok(staged)
-}
-
-/// LWJGL's own natives for a game whose depot jars only carry the x86 copies.
-/// `NATIVIZER_LWJGL_LIBS` overrides the payload directory.
-fn find_lwjgl_bundle(version: &str) -> Option<PathBuf> {
-    let relative = PathBuf::from("native-overrides/lwjgl")
-        .join(version)
-        .join("linux-arm64");
-    let mut candidates = Vec::new();
-    if let Some(dir) = env::var_os(ENV_LWJGL_LIBS) {
-        candidates.push(PathBuf::from(dir));
-    }
-    candidates.push(crate::xdg_path("XDG_DATA_HOME", ".local/share").join(&relative));
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("../../").join(&relative));
-        }
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative));
-    candidates.into_iter().find(|dir| dir.is_dir())
 }
 
 /// The `--steam-stub` payload for this architecture (see `steam-stub/`).
@@ -451,35 +454,11 @@ fn find_steam_stub(host_arch: &str) -> Option<PathBuf> {
         .find(|dir| dir.join("libsteamworks4j.so").is_file())
 }
 
-/// An installed ARM64 Steamworks pair for the game's `steamworks4j` version
-/// (`native-overrides/steamworks4j/<version>/<arch>`), built by
-/// `steamworks4j-build/build.sh`. Lets a device work without
-/// `NATIVIZER_STEAMWORKS_LIB` once `bin/install-native-overrides.sh` has run.
+/// An installed Steamworks pair for the game's `steamworks4j` version, resolved
+/// from the payload registry (or a legacy `native-overrides` tree).
 fn find_steamworks4j_pair(host_arch: &str, version: Option<&str>) -> Option<PathBuf> {
     let version = version?;
-    let mut versions = vec![version.to_string()];
-    if let Some((base, _)) = version.split_once('-') {
-        versions.push(base.to_string());
-    }
-    let mut bases = vec![crate::xdg_path("XDG_DATA_HOME", ".local/share")];
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            bases.push(dir.join("../../"));
-        }
-    }
-    bases.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-    for base in bases {
-        for version in &versions {
-            let dir = base
-                .join("native-overrides/steamworks4j")
-                .join(version)
-                .join(host_arch);
-            if dir.join("libsteamworks4j.so").is_file() && dir.join("libsteam_api.so").is_file() {
-                return Some(dir);
-            }
-        }
-    }
-    None
+    payload::find_steamworks_pair(version, host_arch)
 }
 
 /// Native Steamworks libraries to stage before the JVM starts, in order:
@@ -519,101 +498,130 @@ fn steam_libs_dir(
     Ok(None)
 }
 
-/// LWJGL finds natives by bare name (`liblwjgl.so`, `libglfw.so`, ...) on
-/// `org.lwjgl.librarypath`, so the staged directory needs no aliases.
-fn prepare_lwjgl_plan(
-    fingerprint: &Fingerprint,
-    steam_libs: Option<&Path>,
-    report: &mut Report,
-) -> Result<Option<NativePlan>, &'static str> {
-    let Some(version) = fingerprint.lwjgl_version.as_deref() else {
-        return Ok(None);
-    };
-    report.set("framework", "lwjgl");
-    report.set("lwjgl_version", version);
-    report.set(
-        "lwjgl_arm64_bundled",
-        fingerprint.lwjgl_arm64_bundled.to_string(),
-    );
-    if fingerprint.lwjgl_arm64_bundled {
-        report.set("lwjgl_natives", "bundled-arm64");
-        return Ok(None);
-    }
-    let Some(source) = find_lwjgl_bundle(version) else {
-        return Err("lwjgl-natives-missing");
-    };
-    let dest = crate::xdg_path("XDG_DATA_HOME", ".local/share")
-        .join("native-overrides/lwjgl")
-        .join(version)
-        .join("aarch64");
-    let mut staged = stage_native_bundle(&source, &dest)?;
-    if let Some(dir) = steam_libs {
-        let mut steam = stage_native_bundle(dir, &dest)?;
-        staged.append(&mut steam);
-        staged.sort();
-        staged.dedup();
-    }
-    if !staged.iter().any(|name| name.starts_with("liblwjgl")) {
-        return Err("lwjgl-natives-missing");
-    }
-    report.set("lwjgl_natives", source.display().to_string());
-    report.set("lwjgl_override", dest.display().to_string());
-    report.set("lwjgl_staged", staged.join(","));
-    Ok(Some(NativePlan { dir: dest }))
-}
-
+/// Stages the profile's payload bundles plus the Steamworks pair into `dest`.
+///
+/// The Steamworks pair is passed separately because it can come from
+/// `NATIVIZER_STEAMWORKS_LIB`, `--steam-stub`, or the payload registry (see
+/// `steam_libs_dir`); it is merged into the same `libs` directory so the JVM
+/// finds both the game's libraries and the Steam shim on one path.
 fn prepare_native_plan(
     fingerprint: &Fingerprint,
     host_arch: &str,
     steam_libs: Option<&Path>,
+    dest: &Path,
     report: &mut Report,
-) -> Result<Option<NativePlan>, &'static str> {
-    if host_arch != "aarch64" {
+) -> Result<Option<NativePlan>, String> {
+    let native_jvm = fingerprint
+        .profile
+        .map(|profile| profile.launcher == LauncherKind::NativeJvm)
+        .unwrap_or(false);
+    if host_arch != "aarch64" && !native_jvm {
         return Ok(None);
     }
-    if !fingerprint.libgdx {
-        return prepare_lwjgl_plan(fingerprint, steam_libs, report);
-    }
-    report.set("framework", "libgdx");
-    report.set("libgdx", "true");
-    report.set(
-        "libgdx_version",
-        fingerprint.libgdx_version.as_deref().unwrap_or("<unknown>"),
-    );
-    report.set(
-        "libgdx_arm64_bundled",
-        fingerprint.libgdx_arm64_bundled.to_string(),
-    );
-    let needs_aliases = fingerprint
-        .profile
-        .map(|profile| profile.libgdx_aliases)
-        .unwrap_or(false);
-    let version = fingerprint.libgdx_version.as_deref().unwrap_or("unknown");
-    let Some(source) = find_libgdx_bundle(version) else {
-        if !needs_aliases && fingerprint.libgdx_arm64_bundled {
-            report.set("libgdx_natives", "bundled-arm64");
-            return Ok(None);
+    let mut refs: Vec<PayloadRef> = Vec::new();
+    if let Some(profile) = fingerprint.profile {
+        for payload in profile.payloads {
+            match payload.name {
+                "lwjgl" if fingerprint.lwjgl_arm64_bundled => {
+                    report.set("lwjgl_natives", "bundled-arm64");
+                    continue;
+                }
+                "libgdx" if fingerprint.libgdx_arm64_bundled && !profile.libgdx_aliases => {
+                    report.set("libgdx_natives", "bundled-arm64");
+                    continue;
+                }
+                _ => {}
+            }
+            refs.push(*payload);
         }
-        return Err("libgdx-natives-missing");
-    };
-    let dest = crate::xdg_path("XDG_DATA_HOME", ".local/share")
-        .join("native-overrides/libgdx")
-        .join(version)
-        .join("aarch64");
-    let mut staged = stage_native_bundle(&source, &dest)?;
+    }
+    let plan = payload::stage(&refs, fingerprint, host_arch, dest)?;
+    for (key, value) in &plan.facts {
+        report.set(key, value.clone());
+    }
+    let mut libs = plan.libs;
+    for (env_name, label) in [(ENV_LIBGDX_LIBS, "libgdx"), (ENV_LWJGL_LIBS, "lwjgl")] {
+        if let Some(dir) = env::var_os(env_name) {
+            let target = dest.join("libs");
+            fs::create_dir_all(&target).map_err(|err| format!("{label}-override-error:{err}"))?;
+            let staged = stage_native_bundle(Path::new(&dir), &target, host_arch)
+                .map_err(|reason| format!("{label}-override-{reason}"))?;
+            report.set(
+                &format!("{label}_override"),
+                dir.to_string_lossy().to_string(),
+            );
+            report.set(&format!("{label}_override_staged"), staged.join(","));
+            libs = Some(target);
+        }
+    }
     if let Some(dir) = steam_libs {
-        let mut steam = stage_native_bundle(dir, &dest)?;
-        staged.append(&mut steam);
-        staged.sort();
-        staged.dedup();
+        let target = dest.join("libs");
+        fs::create_dir_all(&target).map_err(|err| format!("steamworks-lib-error:{err}"))?;
+        let staged =
+            stage_native_bundle(dir, &target, host_arch).map_err(|reason| reason.to_string())?;
+        report.set("steamworks_staged", staged.join(","));
+        libs = Some(target);
     }
-    if !staged.iter().any(|name| name.starts_with("libgdx")) {
-        return Err("libgdx-natives-missing");
+    if libs.is_none() && plan.classpath.is_none() {
+        return Ok(None);
     }
-    report.set("libgdx_natives", source.display().to_string());
-    report.set("libgdx_override", dest.display().to_string());
-    report.set("libgdx_staged", staged.join(","));
-    Ok(Some(NativePlan { dir: dest }))
+    Ok(Some(NativePlan {
+        libs,
+        classpath: plan.classpath,
+    }))
+}
+
+/// Rebuilds the Java command for a launcher that embeds its own JVM.
+fn prepare_native_jvm(
+    fingerprint: &Fingerprint,
+    java: &Path,
+    plan: Option<&NativePlan>,
+    run_root: &Path,
+    report: &mut Report,
+) -> Result<Prepared, String> {
+    let profile = fingerprint
+        .profile
+        .ok_or_else(|| "native-jvm-profile-missing".to_string())?;
+    let main_jar = profile
+        .main_jar
+        .ok_or_else(|| "native-jvm-main-jar-missing".to_string())?;
+    let main_class = profile
+        .main_class
+        .ok_or_else(|| "native-jvm-main-class-missing".to_string())?;
+    let mut args: Vec<OsString> = profile.vm_args.iter().map(OsString::from).collect();
+    for property in payload::locale_properties() {
+        args.push(OsString::from(property));
+    }
+    let mut classpath: Vec<String> = Vec::new();
+    if let Some(plan) = plan {
+        if let Some(dir) = &plan.classpath {
+            classpath.push(dir.display().to_string());
+        }
+        if let Some(libs) = &plan.libs {
+            args.push(OsString::from(format!(
+                "-Djava.library.path={}",
+                libs.display()
+            )));
+            args.push(OsString::from(format!(
+                "-Dorg.lwjgl.librarypath={}",
+                libs.display()
+            )));
+            classpath.push(libs.display().to_string());
+        }
+    }
+    classpath.push(run_root.join(main_jar).display().to_string());
+    args.push(OsString::from("-cp"));
+    args.push(OsString::from(classpath.join(":")));
+    args.push(OsString::from(main_class));
+    report.set("launcher", "native-jvm");
+    report.set("main_class", main_class.to_string());
+    report.set("classpath", classpath.join(":"));
+    report.set("vm_args", profile.vm_args.join(" "));
+    Ok(Prepared {
+        program: java.as_os_str().to_owned(),
+        args,
+        cwd: run_root.to_path_buf(),
+    })
 }
 
 fn apply_native_plan(
@@ -623,30 +631,48 @@ fn apply_native_plan(
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
     let insert_at = java_index.map(|index| index + 1).unwrap_or(0);
-    let prelude = [
-        OsString::from(format!("-Djava.library.path={}", plan.dir.display())),
-        OsString::from(format!("-Dorg.lwjgl.librarypath={}", plan.dir.display())),
-    ];
+    let mut prelude: Vec<OsString> = Vec::new();
+    if let Some(libs) = &plan.libs {
+        prelude.push(OsString::from(format!(
+            "-Djava.library.path={}",
+            libs.display()
+        )));
+        prelude.push(OsString::from(format!(
+            "-Dorg.lwjgl.librarypath={}",
+            libs.display()
+        )));
+    }
     for (offset, flag) in prelude.into_iter().enumerate() {
         args.insert(insert_at + offset, flag);
     }
-    let search_from = java_index.unwrap_or(0);
-    if let Some(index) = args
-        .iter()
-        .enumerate()
-        .skip(search_from)
-        .find(|(_, arg)| *arg == "-cp" || *arg == "-classpath")
-        .map(|(index, _)| index)
-    {
-        if let Some(value) = args.get(index + 1) {
-            args[index + 1] = OsString::from(format!(
-                "{}:{}",
-                plan.dir.display(),
-                value.to_string_lossy()
-            ));
+    let prefix = classpath_prefix(plan);
+    if !prefix.is_empty() {
+        let search_from = java_index.unwrap_or(0);
+        if let Some(index) = args
+            .iter()
+            .enumerate()
+            .skip(search_from)
+            .find(|(_, arg)| *arg == "-cp" || *arg == "-classpath")
+            .map(|(index, _)| index)
+        {
+            if let Some(value) = args.get(index + 1) {
+                args[index + 1] = OsString::from(format!("{prefix}:{}", value.to_string_lossy()));
+            }
         }
     }
     args
+}
+
+/// Classpath entries a native plan contributes, in precedence order.
+fn classpath_prefix(plan: &NativePlan) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(dir) = &plan.classpath {
+        parts.push(dir.display().to_string());
+    }
+    if let Some(dir) = &plan.libs {
+        parts.push(dir.display().to_string());
+    }
+    parts.join(":")
 }
 
 struct Probe {
@@ -760,6 +786,13 @@ fn add_fingerprint_facts(report: &mut Report, fingerprint: &Fingerprint) {
         "jre_arch",
         fingerprint
             .jre_arch
+            .clone()
+            .unwrap_or_else(|| "<unknown>".into()),
+    );
+    report.set(
+        "jre_os",
+        fingerprint
+            .jre_os
             .clone()
             .unwrap_or_else(|| "<unknown>".into()),
     );
@@ -1175,6 +1208,7 @@ fn spawn_supervised(
     java: Option<&Path>,
     packr: Option<&PackrConfig>,
     native_plan: Option<&NativePlan>,
+    prepared: Option<&Prepared>,
     steam_libs: Option<&Path>,
     fex_capture: Option<&crate::fex::Capture>,
     sanitise_env: bool,
@@ -1201,10 +1235,19 @@ fn spawn_supervised(
         report.set("launcher", "packr");
     }
     if let Some(plan) = native_plan {
-        report.set("native_classpath", plan.dir.display().to_string());
+        if let Some(libs) = &plan.libs {
+            report.set("native_libs", libs.display().to_string());
+        }
+        if let Some(classpath) = &plan.classpath {
+            report.set("native_classpath", classpath.display().to_string());
+        }
+    }
+    if let Some(prepared) = prepared {
+        report.set("launch_kind", "native-jvm");
+        report.set("cwd", prepared.cwd.display().to_string());
     }
 
-    if sanitise_env {
+    if sanitise_env && prepared.is_none() {
         if let Some(dir) = steam_libs {
             match shadow_natives(dir, host_arch) {
                 Ok((target, names)) => {
@@ -1300,27 +1343,31 @@ fn spawn_supervised(
         report.sync_to(&capture.dir().join("run.log"));
     }
 
-    let (program, args): (OsString, Vec<OsString>) =
-        if let (Some(java), Some(config)) = (java, packr) {
-            (java.as_os_str().to_owned(), packr_args(config, native_plan))
-        } else {
-            let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
+    let (program, args): (OsString, Vec<OsString>) = if let Some(prepared) = prepared {
+        (prepared.program.clone(), prepared.args.clone())
+    } else if let (Some(java), Some(config)) = (java, packr) {
+        (java.as_os_str().to_owned(), packr_args(config, native_plan))
+    } else {
+        let mut args: Vec<OsString> = argv.iter().map(OsString::from).collect();
+        if let (Some(index), Some(java)) = (java_index, java) {
+            args[index] = java.as_os_str().to_owned();
+        }
+        if let Some(plan) = native_plan {
+            args = apply_native_plan(argv, java_index, plan);
             if let (Some(index), Some(java)) = (java_index, java) {
                 args[index] = java.as_os_str().to_owned();
             }
-            if let Some(plan) = native_plan {
-                args = apply_native_plan(argv, java_index, plan);
-                if let (Some(index), Some(java)) = (java_index, java) {
-                    args[index] = java.as_os_str().to_owned();
-                }
-            }
-            (args.remove(0), args)
-        };
+        }
+        (args.remove(0), args)
+    };
     let mut command = Command::new(program);
     command
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(prepared) = prepared {
+        command.current_dir(&prepared.cwd);
+    }
     if sanitise_env {
         command
             .env_remove("LD_PRELOAD")
@@ -1583,7 +1630,19 @@ pub(crate) fn run_command(
     } else {
         None
     };
-    let launchable = java_index.is_some() || packr.is_some();
+    let native_jvm = probe
+        .fingerprint
+        .as_ref()
+        .and_then(|fingerprint| fingerprint.profile)
+        .map(|profile| profile.launcher == LauncherKind::NativeJvm)
+        .unwrap_or(false);
+    let shadow_root = probe
+        .fingerprint
+        .as_ref()
+        .and_then(|fingerprint| fingerprint.profile)
+        .map(|profile| profile.run_root == RunRoot::ShadowDir)
+        .unwrap_or(false);
+    let launchable = java_index.is_some() || packr.is_some() || native_jvm;
     let required_java = probe
         .fingerprint
         .as_ref()
@@ -1638,6 +1697,7 @@ pub(crate) fn run_command(
                     packr.as_ref(),
                     None,
                     None,
+                    None,
                     fex_capture.as_ref(),
                     false,
                     label,
@@ -1664,12 +1724,15 @@ pub(crate) fn run_command(
                 }
             };
             // Explicit NATIVIZER_STEAMWORKS_LIB pair, the local no-op stub
-            // (--steam-stub), or an installed ARM64 pair matching the game's
-            // steamworks4j version.
-            let steamworks4j = probe
-                .fingerprint
-                .as_ref()
-                .and_then(|fingerprint| fingerprint.steamworks4j.as_deref());
+            // (--steam-stub), or an installed pair matching the game's
+            // steamworks4j version (detected or curated in the profile).
+            let steamworks4j = probe.fingerprint.as_ref().and_then(|fingerprint| {
+                fingerprint.steamworks4j.as_deref().or_else(|| {
+                    fingerprint
+                        .profile
+                        .and_then(|profile| profile.steamworks4j_payload)
+                })
+            });
             let steam_libs =
                 match steam_libs_dir(host_arch, steamworks4j, measure_opts, &mut report) {
                     Ok(dir) => dir,
@@ -1678,22 +1741,102 @@ pub(crate) fn run_command(
                         return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
                     }
                 };
+            // A Windows launcher needs a writable working directory whose
+            // `libs/` is real; everything else stages outside the depot.
+            let dest = if shadow_root {
+                let Some(fingerprint) = probe.fingerprint.as_ref() else {
+                    report.set("decision", "fallback-fingerprint-failed");
+                    return fallback_or_exit(
+                        argv,
+                        "fingerprint-failed",
+                        no_fallback,
+                        &mut report,
+                        1,
+                    );
+                };
+                let Some(dir) = game_dir.as_deref() else {
+                    report.set("decision", "fallback-game-dir-missing");
+                    return fallback_or_exit(argv, "game-dir-missing", no_fallback, &mut report, 1);
+                };
+                let main_jar = fingerprint.profile.and_then(|profile| profile.main_jar);
+                match payload::prepare_run_root(appid, dir, main_jar) {
+                    Ok(root) => {
+                        report.set("run_root", root.display().to_string());
+                        root
+                    }
+                    Err(err) => {
+                        let reason = format!("run-root-error:{err}");
+                        report.set("decision", format!("fallback-{reason}"));
+                        return fallback_or_exit(
+                            argv,
+                            reason.as_str(),
+                            no_fallback,
+                            &mut report,
+                            1,
+                        );
+                    }
+                }
+            } else {
+                crate::xdg_path("XDG_DATA_HOME", ".local/share")
+                    .join("native-overrides/staged")
+                    .join(appid.to_string())
+            };
             let native_plan = match probe.fingerprint.as_ref() {
                 Some(fingerprint) => {
                     match prepare_native_plan(
                         fingerprint,
                         host_arch,
                         steam_libs.as_deref(),
+                        &dest,
                         &mut report,
                     ) {
                         Ok(plan) => plan,
                         Err(reason) => {
                             report.set("decision", format!("fallback-{reason}"));
-                            return fallback_or_exit(argv, reason, no_fallback, &mut report, 1);
+                            return fallback_or_exit(
+                                argv,
+                                reason.as_str(),
+                                no_fallback,
+                                &mut report,
+                                1,
+                            );
                         }
                     }
                 }
                 None => None,
+            };
+            let prepared = if native_jvm {
+                let Some(fingerprint) = probe.fingerprint.as_ref() else {
+                    report.set("decision", "fallback-fingerprint-failed");
+                    return fallback_or_exit(
+                        argv,
+                        "fingerprint-failed",
+                        no_fallback,
+                        &mut report,
+                        1,
+                    );
+                };
+                match prepare_native_jvm(
+                    fingerprint,
+                    &java,
+                    native_plan.as_ref(),
+                    &dest,
+                    &mut report,
+                ) {
+                    Ok(prepared) => Some(prepared),
+                    Err(reason) => {
+                        report.set("decision", format!("fallback-{reason}"));
+                        return fallback_or_exit(
+                            argv,
+                            reason.as_str(),
+                            no_fallback,
+                            &mut report,
+                            1,
+                        );
+                    }
+                }
+            } else {
+                None
             };
             report.set("decision", "swap");
             spawn_supervised(
@@ -1702,6 +1845,7 @@ pub(crate) fn run_command(
                 Some(&java),
                 packr.as_ref(),
                 native_plan.as_ref(),
+                prepared.as_ref(),
                 steam_libs.as_deref(),
                 None,
                 true,
@@ -1806,6 +1950,22 @@ mod tests {
         Fingerprint {
             buildid: Some("26678579".to_string()),
             ..matched(arch)
+        }
+    }
+
+    fn eden() -> Fingerprint {
+        Fingerprint {
+            appid: 2570210,
+            profile: crate::profile_for(2570210),
+            buildid: Some("26836948".to_string()),
+            jre_arch: Some("x86_64".to_string()),
+            jre_os: Some("Windows".to_string()),
+            main_jar: Some("AlchemistPGjar".to_string()),
+            main_class_present: Some(true),
+            libgdx: true,
+            libgdx_version: Some("1.12.1".to_string()),
+            steamworks4j_bundled: true,
+            ..Fingerprint::default()
         }
     }
 
@@ -2062,7 +2222,8 @@ mod tests {
             vm_args: vec!["-Xmx4G".to_string()],
         };
         let plan = NativePlan {
-            dir: PathBuf::from("/tmp/gdx-arm64"),
+            libs: Some(PathBuf::from("/tmp/gdx-arm64")),
+            classpath: None,
         };
         let args: Vec<String> = packr_args(&config, Some(&plan))
             .into_iter()
@@ -2113,7 +2274,7 @@ mod tests {
 
         let dest = env::temp_dir().join(format!("nativizer-lwjgl-dst-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dest);
-        let staged = stage_native_bundle(&source, &dest).unwrap();
+        let staged = stage_native_bundle(&source, &dest, "aarch64").unwrap();
         assert_eq!(staged, vec!["libglfw.so", "liblwjgl.so"]);
         assert_eq!(crate::elf_arch(&dest.join("liblwjgl.so")), Some("aarch64"));
         let _ = fs::remove_dir_all(&source);
@@ -2129,7 +2290,7 @@ mod tests {
         }
         let dest = env::temp_dir().join(format!("nativizer-gdx-stage-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dest);
-        let staged = stage_native_bundle(&source, &dest).unwrap();
+        let staged = stage_native_bundle(&source, &dest, "aarch64").unwrap();
         assert!(staged.contains(&"libgdxarm64.so".to_string()));
         assert!(staged.contains(&"libgdx64.so".to_string()));
         assert!(staged.contains(&"libgdx-freetypearm64.so".to_string()));
@@ -2173,5 +2334,67 @@ mod tests {
             choose_mode_opts("aarch64", false, true, true, Some(&syx), false),
             Mode::Swap
         );
+    }
+
+    #[test]
+    fn windows_native_jvm_swaps_without_force_on_both_arches() {
+        let fingerprint = eden();
+        assert_eq!(
+            choose_mode("x86_64", false, true, true, Some(&fingerprint)),
+            Mode::Swap
+        );
+        assert_eq!(
+            choose_mode("aarch64", false, true, true, Some(&fingerprint)),
+            Mode::Swap
+        );
+        let mut broken = eden();
+        broken.buildid = Some("1".to_string());
+        assert_eq!(
+            choose_mode("aarch64", false, true, true, Some(&broken)),
+            Mode::Fallback("version-mismatch")
+        );
+    }
+
+    #[test]
+    fn native_jvm_command_contains_runtime_locale_and_payload_paths() {
+        let root = env::temp_dir().join(format!("nativizer-native-jvm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let plan = NativePlan {
+            libs: Some(PathBuf::from("/tmp/payload/libs")),
+            classpath: Some(PathBuf::from("/tmp/payload/patch")),
+        };
+        let java = PathBuf::from("/opt/java/bin/java");
+        let mut report = Report::new();
+        let prepared = prepare_native_jvm(&eden(), &java, Some(&plan), &root, &mut report).unwrap();
+        let args: Vec<String> = prepared
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"-Xmx8G".to_string()));
+        assert!(args.iter().any(|arg| arg.starts_with("-Duser.language=")));
+        assert!(args.iter().any(|arg| arg.starts_with("-Duser.country=")));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "-Djava.library.path=/tmp/payload/libs"));
+        assert!(args
+            .iter()
+            .any(|arg| arg == "-Dorg.lwjgl.librarypath=/tmp/payload/libs"));
+        let cp = args.iter().position(|arg| arg == "-cp").unwrap();
+        assert_eq!(
+            args[cp + 1],
+            format!(
+                "/tmp/payload/patch:/tmp/payload/libs:{}",
+                root.join("AlchemistPGjar").display()
+            )
+        );
+        assert_eq!(
+            args.last().unwrap(),
+            "com.badlogic.gdx.backends.lwjgl.DesktopLauncher"
+        );
+        assert_eq!(prepared.program, java.as_os_str());
+        assert_eq!(prepared.cwd, root);
+        let _ = fs::remove_dir_all(&root);
     }
 }
