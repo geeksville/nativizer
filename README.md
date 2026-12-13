@@ -1,8 +1,7 @@
 # nativizer
 
 A lot of games on ARM64 gaming handhelds run through FEX-Emu, which translates
-x86 code to ARM while you play. That works, but for games written in Java (or
-Lua, or C#) we can possibly avoid that overheat. The game itself is just bytecode. 
+x86 code to ARM while you play. That works, but for games written in Java (or C#) we can possibly avoid that extra JIT. The game itself is just bytecode. 
 The only pieces that actually need translating are the VM and the native libraries 
 hanging off it, and those can be swapped for ARM64 builds.
 
