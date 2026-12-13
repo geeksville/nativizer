@@ -15,6 +15,20 @@ MangoHud FPS, the real depot (`fps=120.9`, RSS 2.10 GB/PSS 2.05 GB, 1.22 cores,
 temps/GPU watts, `steam=ok`, complete report on `--timeout`), and the ARM64
 cross-build under qemu. Plan/validation record: `doc/plans/measure.md`.
 
+**FEX-Emu debug capture (2026-12-13).** `swapper/src/fex.rs` +
+`--fex-debug[=none|jit|tso|thunks]` (env `NATIVIZER_FEX_DEBUG`/`NATIVIZER_FEX_TEST`,
+capture root override `NATIVIZER_FEX_DIR`). It forces observation (a FEX bug only
+exists on the FEX path), sets `FEX_SILENTLOG=0`/`FEX_OUTPUTLOG`/`PROTON_LOG=1`
+on the child only, applies the triage override (`FEX_MULTIBLOCK=0 FEX_O0=1`, the
+three TSO flags, or `FEX_THUNKCONFIG=""`), tees stdout/stderr, and writes
+`~/.local/state/nativizer/fex/<appid>-<epoch>/{fex.log,game-output.log,env.txt,run.log,README.txt}`
+with `fex/last` symlinked. `env.txt` carries `uname -rm`, page size, kernel,
+`FEXGetConfig --version`, `~/.fex-emu/RootFS` and `vulkaninfo --summary` (3 s
+cap). MangoHud is not injected unless `--fps=mangohud`; `--measure` stays
+optional (the capture supervises either way). `just target-fex-debug` drives it
+on the device; validated by 52 Rust tests + a live local `/usr/bin/env` run
+(child env and files checked), plus the aarch64 cross-build.
+
 **Second target generalization (2026-12-12, later): profile system + Songs of
 Syx demo.** The launcher is no longer Necesse-specific. It resolves the app id
 from `SteamAppId`/`SteamGameId` (or `--appid`), reads the appmanifest/JRE/jars,
@@ -71,6 +85,17 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 
 ## Recent Changes
+
+- 2026-12-13: **`--fex-debug` (FEX-Emu bug capture).** New `swapper/src/fex.rs`
+  plus CLI/env plumbing: forces observation (no swap), sets `FEX_SILENTLOG=0` /
+  `FEX_OUTPUTLOG` / `PROTON_LOG=1` on the child only, applies the
+  `jit`/`tso`/`thunks` isolation
+  overrides, tees stdout/stderr, and writes
+  `~/.local/state/nativizer/fex/<appid>-<epoch>/{fex.log,game-output.log,env.txt,run.log,README.txt}` (`fex/last`).
+  `env.txt` records kernel/page size/`FEXGetConfig --version`/RootFS/Vulkan;
+  MangoHud is suppressed unless `--fps=mangohud`; `NATIVIZER_FEX_DIR` moves the
+  root. Added `--fex-test MODE`, env equivalents, `just target-fex-debug`, docs
+  and tests (52 Rust tests; live local capture validated).
 
 - 2026-12-12: **Benchmarking skill + `doc/benchmarks.md`.** New
   `.clinerules/skills/benchmarking/`: `SKILL.md` (5 min default per run, 30 s

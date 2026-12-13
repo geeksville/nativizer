@@ -140,7 +140,12 @@ impl Report {
 
     /// Rewrites the per-launch log without reprinting.
     fn sync(&self) {
-        let Some(parent) = self.log_path.parent() else {
+        self.sync_to(&self.log_path);
+    }
+
+    /// Writes the same facts to an extra location (the FEX capture's `run.log`).
+    fn sync_to(&self, path: &Path) {
+        let Some(parent) = path.parent() else {
             return;
         };
         if fs::create_dir_all(parent).is_err() {
@@ -151,7 +156,7 @@ impl Report {
             .iter()
             .map(|(key, value)| format!("{key}={value}\n"))
             .collect();
-        let _ = fs::write(&self.log_path, text);
+        let _ = fs::write(path, text);
     }
 
     /// Records a fallback reason: prints facts, rewrites `last-run.log` and
@@ -1024,6 +1029,7 @@ fn pump_stream<R: Read + Send + 'static>(
     marker_seen: Arc<AtomicBool>,
     marker_name: Arc<Mutex<Option<String>>>,
     fps_feed: Option<Arc<Mutex<measure::MarkerFeed>>>,
+    tee: Option<Arc<Mutex<fs::File>>>,
 ) {
     let mut reader = BufReader::new(reader);
     let mut buffer = Vec::new();
@@ -1032,6 +1038,11 @@ fn pump_stream<R: Read + Send + 'static>(
         match reader.read_until(b'\n', &mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
+        }
+        if let Some(tee) = &tee {
+            if let Ok(mut file) = tee.lock() {
+                let _ = file.write_all(&buffer);
+            }
         }
         let line = String::from_utf8_lossy(&buffer);
         if let Some(found) = failure_marker(&line) {
@@ -1165,6 +1176,7 @@ fn spawn_supervised(
     packr: Option<&PackrConfig>,
     native_plan: Option<&NativePlan>,
     steam_libs: Option<&Path>,
+    fex_capture: Option<&crate::fex::Capture>,
     sanitise_env: bool,
     mode: &str,
     measure_opts: &measure::Options,
@@ -1215,7 +1227,10 @@ fn spawn_supervised(
         }
     }
 
-    let mh_plan = if measure_opts.enabled {
+    // A FEX repro should be clean: do not inject MangoHud unless the caller
+    // explicitly asked for it. Gamescope's stats pipe stays (it is passive).
+    let fex_clean = fex_capture.is_some() && measure_opts.fps == measure::FpsMode::Auto;
+    let mh_plan = if measure_opts.enabled && !fex_clean {
         match measure::mangohud_plan(measure_opts, host_arch, &report_dir, sanitise_env) {
             Ok(plan) => plan,
             Err(err) => {
@@ -1226,6 +1241,9 @@ fn spawn_supervised(
     } else {
         None
     };
+    if fex_clean && measure_opts.enabled {
+        report.set("mangohud_skipped", "fex-debug (--fps=mangohud injects it)");
+    }
     let gamescope_feed = if measure_opts.enabled
         && matches!(
             measure_opts.fps,
@@ -1278,6 +1296,9 @@ fn spawn_supervised(
     report.set("measure", measure_opts.enabled.to_string());
     report.set("measure_mode", mode);
     report.emit();
+    if let Some(capture) = fex_capture {
+        report.sync_to(&capture.dir().join("run.log"));
+    }
 
     let (program, args): (OsString, Vec<OsString>) =
         if let (Some(java), Some(config)) = (java, packr) {
@@ -1307,6 +1328,13 @@ fn spawn_supervised(
             .env("NATIVIZER_SWAPPED", "1");
         if let Some(java) = java {
             command.env("NATIVIZER_RUNTIME", java.as_os_str());
+        }
+    }
+    if let Some(capture) = fex_capture {
+        // FEX reads FEX_SILENTLOG/FEX_OUTPUTLOG when it starts; the isolation
+        // override travels with the same child only.
+        for (key, value) in capture.env_vars() {
+            command.env(key, value);
         }
     }
     if let Some(plan) = &mh_plan {
@@ -1367,23 +1395,41 @@ fn spawn_supervised(
             report.set(&key, value);
         }
         report.sync();
+        if let Some(capture) = fex_capture {
+            report.sync_to(&capture.dir().join("run.log"));
+        }
         Some(sampler)
     } else {
         None
     };
 
     let to_stderr = measure_opts.json;
+    let fex_tee = match fex_capture {
+        Some(capture) => match capture.output_tee() {
+            Ok(file) => Some(Arc::new(Mutex::new(file))),
+            Err(err) => {
+                eprintln!(
+                    "nativizer: fex-debug: cannot open {}: {err}",
+                    capture.output_log().display()
+                );
+                None
+            }
+        },
+        None => None,
+    };
     if let Some(stdout) = child.stdout.take() {
         let seen = Arc::clone(&marker_seen);
         let name = Arc::clone(&marker_name);
         let feed = fps_feed.clone();
-        thread::spawn(move || pump_stream(stdout, to_stderr, seen, name, feed));
+        let tee = fex_tee.clone();
+        thread::spawn(move || pump_stream(stdout, to_stderr, seen, name, feed, tee));
     }
     if let Some(stderr) = child.stderr.take() {
         let seen = Arc::clone(&marker_seen);
         let name = Arc::clone(&marker_name);
         let feed = fps_feed.clone();
-        thread::spawn(move || pump_stream(stderr, true, seen, name, feed));
+        let tee = fex_tee.clone();
+        thread::spawn(move || pump_stream(stderr, true, seen, name, feed, tee));
     }
 
     let outcome = supervise(
@@ -1454,6 +1500,9 @@ fn spawn_supervised(
         }
         report.sync();
     }
+    if let Some(capture) = fex_capture {
+        report.sync_to(&capture.dir().join("run.log"));
+    }
 
     if let Some(reason) = fallback_reason {
         let code = outcome.status.unwrap_or(1).clamp(1, 255) as u8;
@@ -1486,6 +1535,10 @@ pub(crate) fn run_command(
     report.set("appid", appid.to_string());
     report.set("force_swap", force.to_string());
     report.set("observe", measure_opts.observe.to_string());
+    report.set("fex_debug", measure_opts.fex_debug.to_string());
+    if measure_opts.fex_debug {
+        report.set("fex_test", measure_opts.fex_test.as_str());
+    }
     report.set("measure", measure_opts.enabled.to_string());
     report.set("command", shell_join(argv));
     let log_path = report.log_path.display().to_string();
@@ -1548,17 +1601,36 @@ pub(crate) fn run_command(
         launchable,
         probe.scoped,
         probe.fingerprint.as_ref(),
-        measure_opts.observe,
+        // A FEX bug only exists on the FEX path: never swap while debugging it.
+        measure_opts.observe || measure_opts.fex_debug,
     );
     match mode {
         Mode::Inspect | Mode::AlreadyNative => {
-            let label = if measure_opts.observe {
+            let fex_capture = if measure_opts.fex_debug {
+                match crate::fex::Capture::prepare(appid, measure_opts) {
+                    Ok(capture) => {
+                        for (key, value) in capture.facts() {
+                            report.set(&key, value);
+                        }
+                        Some(capture)
+                    }
+                    Err(err) => {
+                        eprintln!("nativizer: fex-debug: cannot prepare capture: {err}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let label = if measure_opts.fex_debug {
+                "fex-debug"
+            } else if measure_opts.observe {
                 "observe"
             } else {
                 mode.as_str()
             };
             report.set("decision", label);
-            if measure_opts.enabled {
+            if measure_opts.enabled || fex_capture.is_some() {
                 spawn_supervised(
                     argv,
                     None,
@@ -1566,6 +1638,7 @@ pub(crate) fn run_command(
                     packr.as_ref(),
                     None,
                     None,
+                    fex_capture.as_ref(),
                     false,
                     label,
                     measure_opts,
@@ -1630,6 +1703,7 @@ pub(crate) fn run_command(
                 packr.as_ref(),
                 native_plan.as_ref(),
                 steam_libs.as_deref(),
+                None,
                 true,
                 "swap",
                 measure_opts,

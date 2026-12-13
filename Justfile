@@ -206,6 +206,22 @@ target-game appid="1169040" timeout="120" *args: build-launcher-arm
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
     TARGET_TIMEOUT={{timeout}} tools/target/target.sh game-run --appid {{appid}} -- "$@"
 
+# Capture a suspected FEX-Emu bug on the target: FEX's own log, the game's
+# stdout/stderr and machine metadata land in ~/.local/state/nativizer/fex/ on
+# the device. Pass jit|tso|thunks as the third argument for the isolation test.
+#
+#   just target-fex-debug 1169040 120
+#   just target-fex-debug 1169040 120 tso
+[doc('Target: capture FEX debug logs (just target-fex-debug 1169040 120 [jit|tso|thunks])')]
+target-fex-debug appid="1169040" timeout="120" test="": build-launcher-arm
+    test="{{test}}"; \
+    if [[ -n "$test" && "$test" != "none" ]]; then \
+      export GAME_NATIVIZER_ARGS="--measure --fex-debug=$test"; \
+    else \
+      export GAME_NATIVIZER_ARGS="--measure --fex-debug"; \
+    fi; \
+    TARGET_TIMEOUT={{timeout}} tools/target/target.sh game-run --appid {{appid}}
+
 # Same, but with the fake Steamworks JNI (steam-stub/) so a game that insists
 # on Steamworks can be looked at/measured without the ARM64 pair. No Steam
 # features. `just build-steam-stub` must have run and the payload must be

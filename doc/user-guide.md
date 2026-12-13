@@ -216,6 +216,8 @@ Missing sensors become `note:` lines, never launch failures.
 | `--interval SECS` | sample period (default 1) |
 | `--fps auto\|gamescope\|mangohud\|marker\|off` | frame-rate source (default `auto`: gamescope → MangoHud → marker) |
 | `--steam-stub` | replace the game's Steamworks JNI with the local no-op stub (`steam-stub/`); dev/demo only |
+| `--fex-debug[=none\|jit\|tso\|thunks]` | force observation (never swap) and capture FEX-Emu's own log, the game's stdout/stderr and machine metadata under `<state>/fex/`; `jit`/`tso`/`thunks` add the FEX isolation override (see below) |
+| `--fex-test MODE` | same as `--fex-debug=MODE` (implies the capture) |
 | `--verbose` | one measurement line per sample on stderr |
 
 Files (under the report dir): `last.csv` (per-second series, overwritten each
@@ -239,6 +241,61 @@ Reports are runtime artifacts: `argv` may contain your `-datadir` path, and the
 game's own log has your Steam identity. Keep captured reports out of commits,
 issues and docs (`.clinerules/privacy-rules.md`).
 
+## Reporting a suspected FEX-Emu bug
+
+If the game misbehaves only under the FEX path (the swap either fixes it or is
+irrelevant), the bug is probably in FEX-Emu, not nativizer. `--fex-debug`
+produces the bundle a FEX maintainer will ask for:
+
+```bash
+nativizer --fex-debug %command%
+```
+
+It **forces observation mode** (no runtime swap, so the original x86 command
+stays on the FEX path), sets `FEX_SILENTLOG=0`, `FEX_OUTPUTLOG` and
+`PROTON_LOG=1` (child only — never for Steam itself), and tees the game's
+stdout/stderr. Everything lands in
+`~/.local/state/nativizer/fex/<appid>-<epoch>/` (symlinked as `fex/last`):
+
+| File | Contents |
+| --- | --- |
+| `fex.log` | FEX's own output (`FEX_SILENTLOG`/`FEX_OUTPUTLOG`) |
+| `game-output.log` | the game's stdout + stderr |
+| `env.txt` | app id, `uname -rm`, page size, kernel, `FEXGetConfig --version`, `~/.fex-emu/RootFS`, `vulkaninfo --summary` |
+| `run.log` | nativizer's launch facts (profile, game dir, decision, exit code) |
+| `README.txt` | the isolation commands and what to attach to an issue |
+
+MangoHud is **not** injected in this mode (`--fps=mangohud` opts back in), so
+the run stays clean for a reproducer. `NATIVIZER_FEX_DIR=<dir>` moves the
+capture root if the state dir is not writable from the FEX process. nativizer can
+only configure the command *it* starts; if your launch route wraps nativizer
+itself in FEX, put `FEX_SILENTLOG=0 FEX_OUTPUTLOG=<path>` in the surrounding
+launch options instead.
+
+### Isolate the FEX subsystem first
+
+Rerun the same game through the same launch route with one override at a time:
+
+| Test | Launch option | If the bug disappears |
+| --- | --- | --- |
+| JIT / block linking / regalloc | `nativizer --fex-debug=jit %command%` | JIT or register-allocation bug |
+| strict x86 TSO ordering | `nativizer --fex-debug=tso %command%` | the game relies on x86 memory ordering |
+| host-library thunks | `nativizer --fex-debug=thunks %command%` | bug in FEX's GL/Vulkan/ALSA thunk layer |
+
+`--fex-test MODE` is the same thing (`--fex-debug` is implied). The exact env
+sets are `FEX_MULTIBLOCK=0 FEX_O0=1`, `FEX_TSOENABLED=1
+FEX_VECTORTSOENABLED=1 FEX_MEMCPYSETTSOENABLED=1`, and `FEX_THUNKCONFIG=""`.
+
+Without nativizer the equivalent is `FEX_SILENTLOG=0
+FEX_OUTPUTLOG=/tmp/fex-game.log PROTON_LOG=1 %command%`. For a Proton title,
+also attach its log at `~/steam-<appid>.log`; native Linux launches simply
+ignore `PROTON_LOG`. Attach the capture files and the output of `uname -rm`,
+`getconf PAGESIZE`, `FEXGetConfig --version` and `vulkaninfo --summary`; note
+whether the binary is 32- or 64-bit and which engine it uses.
+
+FEX and game logs can contain account IDs, save paths and machine names. Check
+them before posting publicly (`.clinerules/privacy-rules.md`).
+
 ## Developer environment variables
 
 These are for testing and debugging. Leave them unset in normal use.
@@ -253,6 +310,9 @@ These are for testing and debugging. Leave them unset in normal use.
 | `NATIVIZER_LWJGL_LIBS=<dir>` | ARM64 LWJGL payload (`liblwjgl.so`, `libglfw.so`, `libopenal.so`, …) staged on `org.lwjgl.librarypath` when the depot jars carry only x64 natives. `bin/fetch-lwjgl-arm64.sh` fetches a payload from Maven. |
 | `NATIVIZER_STEAM_STUB=1` | Same as `--steam-stub`: stage the fake Steamworks JNI for this architecture. |
 | `NATIVIZER_STEAM_STUB_DIR=<dir>` | Explicit stub payload directory (contains `libsteamworks4j.so` + `libsteam_api.so`). |
+| `NATIVIZER_FEX_DEBUG=1` | Same as `--fex-debug`: force observation and capture FEX logs/metadata. |
+| `NATIVIZER_FEX_TEST=jit\|tso\|thunks` | Apply a FEX isolation override (implies `NATIVIZER_FEX_DEBUG=1`). |
+| `NATIVIZER_FEX_DIR=<dir>` | Capture root (default `<state>/fex`). |
 | `NATIVIZER_EXTRACT_DIR=<dir>` | Override the LWJGL extraction directory instead of `/tmp/lwjgl_<user>/<version>/<arch>`. |
 | `NATIVIZER_LWJGL_VERSION=<v>` | Version component of the extraction directory (default `3.4.1+2`). |
 

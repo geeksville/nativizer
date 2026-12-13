@@ -81,7 +81,11 @@ pub(crate) const ENV_MANGOHUD_INTERVAL: &str = "NATIVIZER_MANGOHUD_LOG_INTERVAL_
 pub(crate) const ENV_NO_MANGOHUD: &str = "NATIVIZER_NO_MANGOHUD";
 pub(crate) const ENV_GAMESCOPE_STATS: &str = "NATIVIZER_GAMESCOPE_STATS";
 pub(crate) const ENV_STEAM_STUB: &str = "NATIVIZER_STEAM_STUB";
+pub(crate) const ENV_FEX_DEBUG: &str = "NATIVIZER_FEX_DEBUG";
+pub(crate) const ENV_FEX_TEST: &str = "NATIVIZER_FEX_TEST";
 pub(crate) const ENV_VERBOSE: &str = "NATIVIZER_MEASURE_VERBOSE";
+
+use crate::fex::FexTest;
 
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -166,6 +170,10 @@ pub(crate) struct Options {
     pub(crate) verbose: bool,
     /// Replace the game's Steamworks JNI with the local no-op stub.
     pub(crate) steam_stub: bool,
+    /// Force FEX observation and capture FEX/game logs plus metadata.
+    pub(crate) fex_debug: bool,
+    /// Isolation override applied to that capture (none/jit/tso/thunks).
+    pub(crate) fex_test: FexTest,
 }
 
 impl Default for Options {
@@ -181,6 +189,8 @@ impl Default for Options {
             report_dir: None,
             verbose: false,
             steam_stub: false,
+            fex_debug: false,
+            fex_test: FexTest::None,
         }
     }
 }
@@ -203,6 +213,18 @@ impl Options {
         }
         if let Some(value) = env_bool(ENV_STEAM_STUB) {
             opts.steam_stub = value;
+        }
+        if let Some(value) = env_bool(ENV_FEX_DEBUG) {
+            opts.fex_debug = value;
+            if !value {
+                opts.fex_test = FexTest::None;
+            }
+        }
+        if let Ok(value) = env::var(ENV_FEX_TEST) {
+            if let Some(test) = FexTest::parse(&value) {
+                opts.fex_debug = true;
+                opts.fex_test = test;
+            }
         }
         if let Some(value) = env_secs(ENV_IGNORE_START) {
             opts.ignore_start = value;
@@ -288,6 +310,27 @@ pub(crate) fn parse_one(
         "--no-steam-stub" => {
             opts.steam_stub = false;
             Ok(Some(index + 1))
+        }
+        "--fex-debug" => {
+            opts.fex_debug = true;
+            if let Some(value) = inline {
+                opts.fex_test = FexTest::parse(value)
+                    .ok_or_else(|| invalid(format!("{name} expects none|jit|tso|thunks")))?;
+            }
+            Ok(Some(index + 1))
+        }
+        "--no-fex-debug" => {
+            opts.fex_debug = false;
+            opts.fex_test = FexTest::None;
+            Ok(Some(index + 1))
+        }
+        "--fex-test" => {
+            let (value, next) = take_value(args, index, inline, name)?;
+            opts.fex_test = FexTest::parse(&value)
+                .ok_or_else(|| invalid(format!("{name} expects none|jit|tso|thunks")))?;
+            // A triage override is pointless without the capture it narrows.
+            opts.fex_debug = true;
+            Ok(Some(next))
         }
         "--ignore-start" => {
             let (value, next) = take_value(args, index, inline, name)?;
@@ -3466,6 +3509,42 @@ mod tests {
             Some(1)
         );
         assert!(!opts.enabled);
+    }
+
+    #[test]
+    fn parses_fex_debug_and_triage_flags() {
+        let mut opts = Options::default();
+        assert_eq!(
+            parse_one(&mut opts, &args(&["--fex-debug"]), 0).unwrap(),
+            Some(1)
+        );
+        assert!(opts.fex_debug);
+        assert_eq!(opts.fex_test, FexTest::None);
+
+        assert_eq!(
+            parse_one(&mut opts, &args(&["--fex-debug=tso"]), 0).unwrap(),
+            Some(1)
+        );
+        assert!(opts.fex_debug);
+        assert_eq!(opts.fex_test, FexTest::Tso);
+
+        let mut opts = Options::default();
+        assert_eq!(
+            parse_one(&mut opts, &args(&["--fex-test", "jit"]), 0).unwrap(),
+            Some(2)
+        );
+        assert!(opts.fex_debug);
+        assert_eq!(opts.fex_test, FexTest::Jit);
+
+        assert!(parse_one(&mut opts, &args(&["--fex-debug=wat"]), 0).is_err());
+        assert!(parse_one(&mut opts, &args(&["--fex-test"]), 0).is_err());
+
+        assert_eq!(
+            parse_one(&mut opts, &args(&["--no-fex-debug"]), 0).unwrap(),
+            Some(1)
+        );
+        assert!(!opts.fex_debug);
+        assert_eq!(opts.fex_test, FexTest::None);
     }
 
     #[test]

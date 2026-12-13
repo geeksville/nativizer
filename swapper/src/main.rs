@@ -7,6 +7,7 @@
 //! Deliberately std-only: the launcher has a <15 ms startup budget and must be
 //! trivially cross-compilable for aarch64.
 
+mod fex;
 mod launch;
 mod measure;
 
@@ -290,6 +291,13 @@ fn usage() {
     println!("  --report DIR                report directory (default <state>/measure)");
     println!("  --verbose                   one measurement line per sample");
     println!();
+    println!("FEX diagnostics (a suspected FEX-Emu bug, not a nativizer one):");
+    println!("  --fex-debug[=none|jit|tso|thunks]");
+    println!("                              force observation (no swap) and capture FEX's");
+    println!("                              log, the game output and machine metadata under");
+    println!("                              <state>/fex/<appid>-<epoch>/ (latest: fex/last)");
+    println!("  --fex-test MODE             same, with the jit|tso|thunks isolation override");
+    println!();
     println!("environment:");
     println!("  NATIVIZER_FORCE_SWAP=1       x86_64 only: swap in a host JVM anyway");
     println!("  NATIVIZER_JAVA=<path>        pin the runtime's bin/java");
@@ -307,8 +315,12 @@ fn usage() {
     println!("                               gamescope-stats/stats.pipe)");
     println!("  NATIVIZER_STEAM_STUB=1       same as --steam-stub");
     println!("  NATIVIZER_STEAM_STUB_DIR=<dir>  explicit stub payload (arch directory)");
+    println!("  NATIVIZER_FEX_DEBUG=1        same as --fex-debug");
+    println!("  NATIVIZER_FEX_TEST=jit|tso|thunks  isolation override (implies --fex-debug)");
+    println!("  NATIVIZER_FEX_DIR=<dir>      capture root (default <state>/fex)");
     println!();
     println!("logs: ~/.local/state/nativizer/last-run.log, last-fallback.log");
+    println!("FEX captures: ~/.local/state/nativizer/fex/<appid>-<epoch>/ (latest: fex/last)");
     println!("measurements: ~/.local/state/nativizer/measure/last.csv, last-report.*");
     println!();
     println!("fingerprint prints key=value lines; 'match=true' means the install");

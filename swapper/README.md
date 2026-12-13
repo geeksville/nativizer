@@ -39,7 +39,10 @@ The launcher prints `nativizer: key=value` lines to stderr and writes
 | aarch64 | `swap` for verified profiles (Necesse, Songs of Syx Demo, Space Haven); unknown Java games fall back `unverified-profile` | `swap` even for unverified apps (mechanism proof) |
 
 `--observe` forces the observation path on aarch64 (the FEX baseline for A/B);
-`--no-measure` restores the old pure `exec` behaviour. The swap handles direct
+`--no-measure` restores the old pure `exec` behaviour. `--fex-debug[=jit|tso|thunks]`
+also forces observation and additionally captures FEX's own log, the game's
+stdout/stderr and machine metadata under `~/.local/state/nativizer/fex/` for a
+FEX-Emu bug report. The swap handles direct
 `java -jar` commands and native Packr launchers whose `config.json` names the
 main class/classpath (Songs of Syx, Space Haven), and requires the profile's Java
 major. LibGDX games on ARM64 also stage an alias directory so Space Haven's
@@ -58,6 +61,9 @@ inside the 10 s window. `NATIVIZER_NO_FALLBACK=1` exits instead of re-executing.
 | `NATIVIZER_FORCE_SWAP=1` | Swap even when the host already matches the depot |
 | `NATIVIZER_JAVA` | Pin the runtime's `bin/java` |
 | `NATIVIZER_NO_FALLBACK=1` | Do not re-exec the original command |
+| `NATIVIZER_FEX_DEBUG=1` | Same as `--fex-debug` |
+| `NATIVIZER_FEX_TEST=jit\|tso\|thunks` | FEX isolation override (implies the capture) |
+| `NATIVIZER_FEX_DIR=<dir>` | FEX capture root (default `<state>/fex`) |
 | `NATIVIZER_STEAMWORKS_LIB` | Stage `.so` files for LWJGL/Steamworks (and ARM64 aliases) |
 | `NATIVIZER_LIBGDX_LIBS` | ARM64 LibGDX native directory to stage with `gdx64` aliases |
 | `NATIVIZER_EXTRACT_DIR` / `NATIVIZER_LWJGL_VERSION` | Override extraction dir |
