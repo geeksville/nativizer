@@ -78,6 +78,7 @@ steam-proxy/               fallback bridge for x86-only Steam clients (maybe nev
 manifests/                 per-game compatibility profiles
 doc/plans/                 design doc, target spec, recon notes, measurement plan, build & test guide
 doc/user-guide.md          install, Steam launch option, profiles, logs, measurements, flags
+doc/benchmarks.md          native-vs-FEX results, grouped by game and device
 ```
 
 ## Trying the launcher
@@ -144,6 +145,10 @@ nativizer report --json   # re-print the last report
 `--json` emits the report on stdout, `--ignore-start SECS` skips the warm-up,
 and `--fps=off` gives an untouched baseline. Full details:
 `doc/plans/measure.md` and `doc/user-guide.md`.
+
+A/B results (native ARM64 vs. the legacy FEX path) live in `doc/benchmarks.md`.
+The run/validate/record procedure and `just compare-reports legacy.json
+native.json` are described in `.clinerules/skills/benchmarking/SKILL.md`.
 
 ## Building and testing
 

@@ -64,4 +64,6 @@
 - Git: single `main` branch, terse lowercase commit subjects (existing: `initial plan`).
 - Tasks: `just` (`Justfile` at the repo root). `just test` is the no-device gate; `just run-n-intel`, `just run-n-swapped` and `just run-n-arm` are the Necesse run recipes; `just games/status-game/install-game/run-game/measure-game/run-syx/measure-syx/run-spacehaven/measure-spacehaven` are the generic app-id recipes. Recipes stay thin — logic lives in `bin/`, `tools/target/` and `swapper/`.
 - No CI yet; Rust formatting/clippy are used manually in `swapper/` (48 unit tests).
-- Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`.
+- Memory bank + rules in `.clinerules/`; design/plan documents in `doc/plans/`;
+  native-vs-FEX results in `doc/benchmarks.md`, produced with the
+  `.clinerules/skills/benchmarking/` procedure (`just compare-reports`).

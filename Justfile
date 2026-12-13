@@ -62,7 +62,8 @@ test: build-sim build-launcher build-steam-stub
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
-    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/reverse-engineering/scripts/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/*/scripts/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    python3 -c 'import ast, pathlib, sys; [ast.parse(p.read_text()) for p in map(pathlib.Path, sys.argv[1:])]' .clinerules/skills/benchmarking/scripts/*.py
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
     swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \
@@ -152,6 +153,12 @@ measure-swapped timeout="90" java="": build-launcher
 [doc('Print the last measurement report (text; or use -- --json)')]
 report *args: build-launcher
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; {{launcher}} report "$@"
+
+# Markdown table of the significant differences between two measurement reports.
+# Usage: just compare-reports legacy.json native.json [--all]
+[doc('Compare two measurement reports (just compare-reports legacy.json native.json)')]
+compare-reports legacy native *args:
+    python3 .clinerules/skills/benchmarking/scripts/compare.py {{legacy}} {{native}} {{args}}
 
 # Launch the real depot through nativizer in observation mode (x86_64 default:
 # fingerprint, print facts, then exec Steam's original command untouched).

@@ -72,6 +72,16 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-12: **Benchmarking skill + `doc/benchmarks.md`.** New
+  `.clinerules/skills/benchmarking/`: `SKILL.md` (5 min default per run, 30 s
+  warm-up, native-first then legacy/FEX, same launch route for both, report
+  validation, significance thresholds), `scripts/compare.py` (Markdown table of
+  the significant deltas from two report JSONs; `--all` for everything) and
+  `scripts/fetch-report.sh` (pull the last report from a device after a
+  Steam-launched run). `just compare-reports legacy.json native.json [--all]`.
+  Seeded `doc/benchmarks.md` (method + thresholds + game→device→dated-entry
+  format; no A/B pair recorded yet) and linked it from the README.
+
 - 2026-12-12: **ARM64 Steamworks is real: `steamworks4j-build/` + validated
   native Steam.** Vendored upstream as a pinned submodule (`vendor/steamworks4j`
   @ tag 1.10.0, `84790ac`); `steamworks4j-build/build.sh` fetches SDK 1.64
@@ -236,16 +246,15 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
    `just measure-intel 90`) after any launch/jar/Steamworks change,
    `just measure-syx 20 5` for the second LWJGL target, and
    `just measure-spacehaven 20 5` for LibGDX (`doc/plans/build-and-test.md` §4).
-2. **Implement SteamNetworkingMessages in `fair-compat.cpp`** if Steam P2P
-   multiplayer is in scope: single-player, stats, achievements and Workshop
-   already work with the built pair. Port the 7 functions (session/channel
-   accept/close, send/receive, release) using `ISteamNetworkingMessages` and the
-   FAIR `SteamNetworkingMessage`/callback classes; then re-diff the 369 exports.
-3. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
+2. **Run the first native-vs-FEX A/B** with the `benchmarking` skill: launch
+   both modes through Steam (`nativizer --measure [--observe] %command%`) from
+   Game Mode so gamescope attributes FPS, then record the pair in
+   `doc/benchmarks.md`. Repeat for the Syx demo once a Java 21 ARM runtime
+   exists.
+3. Two-client Steam P2P play test on ARM64 (host/join with two devices) — the
+   last validation gap for the reconstructed `SteamNetworkingMessages`.
+4. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
    bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
-4. Wire the SSH-launched game into Steam itself (launch-option `nativizer
-   %command%`, or `steam://` + localconfig) to get the FEX baseline A/B and
-   gamescope `focus=<appid>` attribution for real.
 5. Add CI for the off-device parts (Rust tests, sim build, fingerprint against
    a `mock-depot/`); the devcontainer is in place for it.
 
@@ -291,6 +300,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `scripts/disas.sh`). Use it whenever a private/vendor native has to be
   reimplemented or a stub made faithful; `probes/NetworkingProbe.java` is the
   reference "targeted probe" pattern.
+- **Benchmarks are recorded, not remembered**: `.clinerules/skills/benchmarking/`
+  defines the native-vs-FEX procedure and `doc/benchmarks.md` is the single
+  record (game → device → dated entry). Use `just compare-reports` for the
+  tables; only deltas above the skill's thresholds count.
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
 - **Reproducer-first**: every risky subsystem (JNI, scanout, input, audio, saves, watchdog) must be proven in `necesse-sim` before touching real Necesse.
 - **Non-destructive by construction**: no writes into `steamapps/common/*`; runtime artifacts go to `~/.local/share/nativizer/runtimes/`, state/logs to `~/.local/state/nativizer/`, user config to `~/.config/nativizer/`.

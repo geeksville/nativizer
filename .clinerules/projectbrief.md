@@ -80,8 +80,9 @@ nativizer/                        # repo root
 ├── steam-proxy/                  # fallback only: x86_64 FEX-side daemon + ARM64 shim
 ├── manifests/                    # per-AppID / per-SoC compatibility profiles
 ├── doc/plans/                    # design, Target Spec, Steamworks ARM64 recon, build & test
+├── doc/benchmarks.md             # native-vs-FEX results (game → device → dated entry)
 └── .clinerules/                  # memory bank + Cline rules
-    └── skills/reverse-engineering/  # RE playbook + scripts/disas.sh
+    └── skills/                   # reverse-engineering (RE playbook) + benchmarking (A/B procedure)
 ```
 
 ## Success Criteria
