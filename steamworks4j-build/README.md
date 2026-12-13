@@ -3,7 +3,9 @@
 Builds the JNI wrapper the depot's Java expects (`steamworks4j-1.10.2-FAIR`),
 so `nativizer` can run Necesse with **real** Steamworks on ARM64.
 
-* `vendor/steamworks4j` — pinned upstream submodule (tag 1.10.0).
+* upstream `code-disaster/steamworks4j` tag **1.10.0** (commit `84790ac`) —
+  shallow-cloned into `artifacts/steamworks4j-src/` on demand, never committed;
+  the script verifies the commit and fails if the tag moved.
 * `fetch-sdk.sh` — downloads the Steamworks SDK 1.64 `linuxarm64` payload
   (build input only; never committed).
 * `build.sh` — copies upstream, patches the two FAIR SteamUGC signatures,
@@ -18,12 +20,14 @@ so `nativizer` can run Necesse with **real** Steamworks on ARM64.
 ## Build
 
 ```bash
-git submodule update --init vendor/steamworks4j
 steamworks4j-build/build.sh          # or: just build-steamworks4j
 ```
 
 Requires `aarch64-linux-gnu-g++`, a JDK (`javac`/`java`) and network access for
-the SDK + jnigen jars on the first run. Output:
+the SDK + jnigen jars on the first run. The upstream checkout is a shallow
+clone under `artifacts/steamworks4j-src/<tag>` (git-ignored; override with
+`STEAMWORKS4J_SRC_DIR`, the remote with `STEAMWORKS4J_URL`, the accepted commit
+with `STEAMWORKS4J_COMMIT`). Output:
 
 ```text
 swapper/native-overrides/steamworks4j/1.10.2/aarch64/

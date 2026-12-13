@@ -66,7 +66,8 @@
   `bin/fetch-lwjgl-arm64.sh`) and now fails only on the x86
   `libsteam_api.so`/`libsteamworks4j.so`.
 - **Real ARM64 Steamworks works on the Frame.** `steamworks4j-build/` builds
-  `libsteamworks4j.so` from the pinned submodule + FAIR compat code and pairs it
+  `libsteamworks4j.so` from the pinned upstream tag (cloned on demand into
+  `artifacts/`) plus FAIR compat code and pairs it
   with Valve's SDK 1.64 `linuxarm64` shim (369/369 exports; SDK SHA-256
   `179bfb24…`). With it installed under
   `~/.local/share/nativizer/native-overrides/steamworks4j/1.10.2/aarch64`,
@@ -269,7 +270,7 @@
 
 ## Immediate Next Actions
 
-1. Review/commit this batch: `steamworks4j-build/` + submodule, `steam-stub/`,
+1. Review/commit this batch: `steamworks4j-build/` (+ on-demand upstream clone), `steam-stub/`,
    `--steam-stub`, measurement/gamescope work, `tools/target`, docs and memory
    bank.
 2. Two-client Steam P2P play test on ARM64 (host/join with two devices) to

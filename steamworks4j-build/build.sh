@@ -4,7 +4,7 @@
 #   steamworks4j-build/build.sh [--variant fair-1.10.2] [--arch aarch64]
 #
 # Variants:
-#   fair-1.10.2      Necesse's FAIR jar (submodule tag 1.10.0 + FAIR compat).
+#   fair-1.10.2      Necesse's FAIR jar (upstream tag 1.10.0 + FAIR compat).
 #                    Output: native-overrides/steamworks4j/1.10.2/aarch64/
 #   upstream-1.10.0  Space Haven's bundled steamworks4j 1.10.0 (no patches).
 #                    Output: payloads/steamworks4j/1.10.0/linux-arm64/
@@ -13,12 +13,14 @@
 #                    Output: payloads/steamworks4j/1.9.0-osaris/linux-arm64/
 #                    (files are 64-suffixed, as the game's loader expects).
 #
-# Inputs: vendor/steamworks4j (submodule), SDK 1.64 (fetch-sdk.sh), and the
-# compat sources next to this script. Only build inputs are downloaded.
+# Inputs: a pinned upstream checkout (a shallow clone of the tag under
+# artifacts/, fetched on demand), SDK 1.64 (fetch-sdk.sh), and the compat
+# sources next to this script. Only build inputs are downloaded.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="$ROOT/vendor/steamworks4j"
+SRC_URL="${STEAMWORKS4J_URL:-https://github.com/code-disaster/steamworks4j}"
+SRC_ROOT="${STEAMWORKS4J_SRC_DIR:-$ROOT/artifacts/steamworks4j-src}"
 SDK="${STEAMWORKS_SDK_DIR:-$ROOT/artifacts/steamworks-sdk/1.64}"
 VARIANT="fair-1.10.2"
 ARCH="aarch64"
@@ -26,6 +28,27 @@ OUT=""
 
 say() { printf '== %s\n' "$*"; }
 die() { printf 'build-steamworks4j: %s\n' "$*" >&2; exit 1; }
+
+# Shallow-clone the pinned upstream tag into artifacts/ (git-ignored) and
+# verify the commit the pin names. A stale checkout is replaced.
+fetch_src() {
+    local head=""
+    if [[ -d "$SRC/.git" ]]; then
+        head="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
+    fi
+    if [[ "$head" != "$COMMIT" ]]; then
+        rm -rf "$SRC"
+        say "cloning steamworks4j $TAG ($COMMIT)"
+        mkdir -p "$SRC_ROOT"
+        git clone --quiet --depth 1 --branch "$TAG" "$SRC_URL" "$SRC" ||
+            die "git clone failed: $SRC_URL @ $TAG"
+        head="$(git -C "$SRC" rev-parse HEAD)"
+        [[ "$head" == "$COMMIT" ]] ||
+            die "tag $TAG is at $head, expected $COMMIT; pass STEAMWORKS4J_COMMIT=$head to accept it"
+    fi
+    [[ -f "$SRC/java-wrapper/src/main/java/com/codedisaster/steamworks/SteamAPI.java" ]] ||
+        die "$SRC does not look like a steamworks4j checkout"
+}
 
 while (($#)); do
     case "$1" in
@@ -39,13 +62,18 @@ done
 
 case "$VARIANT" in
     fair-1.10.2)
-        TAG=1.10.0; FAIR=1; COMPAT=fair-compat.cpp; VDIR=1.10.2; SUFFIX="" ;;
+        TAG=1.10.0; COMMIT=84790acfcb16f4ee25f25f5725bd0df39c527f6d
+        FAIR=1; COMPAT=fair-compat.cpp; VDIR=1.10.2; SUFFIX="" ;;
     upstream-1.10.0)
-        TAG=1.10.0; FAIR=0; COMPAT=""; VDIR=1.10.0; SUFFIX="" ;;
+        TAG=1.10.0; COMMIT=84790acfcb16f4ee25f25f5725bd0df39c527f6d
+        FAIR=0; COMPAT=""; VDIR=1.10.0; SUFFIX="" ;;
     osaris-1.9.0)
-        TAG=1.9.0; FAIR=0; COMPAT=osaris-compat.cpp; VDIR=1.9.0-osaris; SUFFIX=64 ;;
+        TAG=1.9.0; COMMIT=33ae54e87657afe8464eb01845e62b79403f5bfa
+        FAIR=0; COMPAT=osaris-compat.cpp; VDIR=1.9.0-osaris; SUFFIX=64 ;;
     *) die "unknown variant: $VARIANT" ;;
 esac
+COMMIT="${STEAMWORKS4J_COMMIT:-$COMMIT}"
+SRC="$SRC_ROOT/$TAG"
 
 case "$ARCH" in
     aarch64)
@@ -71,11 +99,11 @@ JAVA="${JAVA:-java}"
 JNI_NAME="libsteamworks4j${SUFFIX}.so"
 API_NAME="libsteam_api${SUFFIX}.so"
 
-[[ -d "$SRC/java-wrapper/src/main/java" ]] ||
-    die "missing submodule: run 'git submodule update --init vendor/steamworks4j'"
+command -v git >/dev/null 2>&1 || die "git not found"
 command -v "$CXX" >/dev/null 2>&1 || die "compiler not found: $CXX"
 command -v "$JAVAC" >/dev/null 2>&1 || die "javac not found"
 command -v "$JAVA" >/dev/null 2>&1 || die "java not found"
+fetch_src
 
 if [[ ! -f "$SDK/include/steam/steam_api.h" || ! -f "$SDK/lib/steam/libsteam_api.so" ]]; then
     "$ROOT/steamworks4j-build/fetch-sdk.sh" 1.64
@@ -88,15 +116,12 @@ case "$(file -b "$SDK/lib/steam/libsteam_api.so")" in
     *) die "unknown SDK architecture" ;;
 esac
 
-say "variant $VARIANT, arch $ARCH (tag $TAG)"
+say "variant $VARIANT, arch $ARCH (tag $TAG @ $COMMIT)"
+say "source: $SRC"
 say "work tree: $WORK"
 rm -rf "$WORK"
 mkdir -p "$WORK/src" "$WORK/classes" "$WORK/jnigen-classes" "$JARS"
-if (( FAIR )); then
-    cp -a "$SRC/." "$WORK/src/"
-else
-    git -C "$SRC" archive "$TAG" | tar -x -C "$WORK/src"
-fi
+git -C "$SRC" archive --format=tar HEAD | tar -x -C "$WORK/src"
 
 # steamworks4j 1.9.0 predates SDK 1.57: ISteamFriends::SetPersonaName and its
 # call result were removed from the SDK. Eden only reads persona names, but its

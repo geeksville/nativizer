@@ -355,8 +355,9 @@ starting a game that cannot render.
 ### Steamworks on ARM64
 
 Steamworks needs Valve's `libsteam_api.so` **and** the game's JNI wrapper.
-`steamworks4j-build/build.sh` builds an ARM64 `libsteamworks4j.so` from the
-pinned upstream submodule plus the extra functions the depot's FAIR build calls
+`steamworks4j-build/build.sh` builds an ARM64 `libsteamworks4j.so` from a
+pinned upstream checkout (cloned on demand into `artifacts/`) plus the extra
+functions the depot's FAIR build calls
 (see `doc/plans/steamworks4j.md`). Install the pair with
 `bin/install-native-overrides.sh`; nativizer then finds it automatically for a
 `steamworks4j=1.10.2-FAIR` fingerprint (`native-overrides/steamworks4j/1.10.2/

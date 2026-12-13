@@ -14,10 +14,13 @@ Two libraries are involved, and only one is Valve's:
 
 ## 1. Pinned dependency
 
-`vendor/steamworks4j` is a git submodule at upstream tag **1.10.0**
-(commit `84790ac`), the base the depot's private `1.10.2-FAIR` build derives
-from. Upstream master also has an ARM64 build script (`0161e4a`), but we compile
-directly so the exact native source is pinned and reproducible.
+`steamworks4j-build/build.sh` shallow-clones upstream tag **1.10.0**
+(commit `84790ac`) on demand into the git-ignored
+`artifacts/steamworks4j-src/1.10.0/` and refuses to build if the tag no longer
+resolves to that commit (override with `STEAMWORKS4J_COMMIT`). That tag is the
+base the depot's private `1.10.2-FAIR` build derives from. Upstream master also
+has an ARM64 build script (`0161e4a`), but we compile directly so the exact
+native source is pinned and reproducible.
 
 The FAIR jar differs from upstream 1.10.0 in two ways (verified with `javap`
 on both jars):
@@ -38,8 +41,8 @@ on both jars):
    `libsteam_api.so` SHA-256 is `179bfb24…`, exactly the build ID recorded in
    `doc/plans/recon/steamworks-sdk-linuxarm64.txt`. Only build inputs are
    downloaded; Valve's binaries are never committed.
-2. The upstream sources are copied to `artifacts/steamworks4j-build/src` and
-   the SteamUGC signatures are patched.
+2. The pinned upstream tag is extracted (`git archive`) to
+   `artifacts/steamworks4j-build/src` and the SteamUGC signatures are patched.
 3. Upstream generates its interface natives with libgdx **jnigen**
    (`gdx-jnigen 2.3.1` + `javaparser-core 3.14.14`, fetched from Maven Central).
 4. `steamworks4j-build/fair-compat.cpp` adds all 18 FAIR-only functions:

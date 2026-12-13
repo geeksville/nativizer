@@ -57,7 +57,7 @@ shows the recipes). It wraps the commands used below:
 | `just test` | PII guard, `cargo fmt --check`/`clippy`/`test`, sim `installDist` + a headless run, `shellcheck` |
 | `just build-sim` / `just build-launcher` / `just build-launcher-arm` | the three builds (section 3 and 5) |
 | `just build-steam-stub` | fake Steamworks JNI for `nativizer --steam-stub` (aarch64 + x86_64) |
-| `just build-steamworks4j` | real ARM64 pair (pinned submodule + SDK 1.64; needs network) |
+| `just build-steamworks4j` | real ARM64 pair (pinned upstream clone + SDK 1.64; needs network) |
 | `just build-steamworks-spacehaven` / `just build-steamworks-osaris` | upstream 1.10.0 pair / Eden's 1.9.0 + 17 networking natives |
 | `just fetch-payloads` | LWJGL 3.3.3/3.4.1 + LibGDX 1.12.1 + Matrix4 shadow (arm64 + x64) |
 | `just run-n-intel [SECS] [game args]` | the real depot through nativizer, observation mode (section 4) |

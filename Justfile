@@ -48,9 +48,9 @@ install-native-overrides:
 build-steam-stub:
     steam-stub/build.sh
 
-# Real ARM64 Steamworks pair: pinned submodule + Valve SDK 1.64 linuxarm64.
-# Needs network on the first run (SDK mirror + jnigen jars).
-[doc('Build the real ARM64 libsteamworks4j.so (FAIR 1.10.2; submodule + SDK)')]
+# Real ARM64 Steamworks pair: pinned upstream clone + Valve SDK 1.64 linuxarm64.
+# Needs network on the first run (upstream tag, SDK mirror + jnigen jars).
+[doc('Build the real ARM64 libsteamworks4j.so (FAIR 1.10.2; upstream tag + SDK)')]
 build-steamworks4j:
     steamworks4j-build/build.sh
 

@@ -41,7 +41,8 @@ passes headless and on-screen (zink/Turnip, OpenAL), and the measurement report
 has real ARM data: gamescope's own FPS, the hottest of 19 CPU thermal sensors,
 GPU clock from devfreq, and SoC power summed from the PMIC rails. The ARM64
 Steamworks gap is closed: `steamworks4j-build/` builds a real
-`libsteamworks4j.so` from the pinned upstream submodule plus the functions the
+`libsteamworks4j.so` from a pinned upstream checkout (shallow-cloned into the
+git-ignored `artifacts/` on demand) plus the functions the
 depot's FAIR build calls, paired with Valve's SDK 1.64 `linuxarm64` shim. On the
 Frame the unmodified game now authenticates through the ARM64 Steam client,
 loads its Workshop mods and runs natively; the Steam P2P networking surface is

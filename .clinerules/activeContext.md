@@ -86,6 +86,17 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-13: **`vendor/steamworks4j` submodule removed — build clones on
+  demand.** `steamworks4j-build/build.sh` now shallow-clones the pinned upstream
+  tag into git-ignored `artifacts/steamworks4j-src/<tag>/` and verifies the
+  commit (`1.10.0` → `84790ac`, `1.9.0` → `33ae54e`); the clone is reused on
+  later builds and replaced if it is at the wrong commit. All three variants
+  extract with `git archive`, so the FAIR/upstream/Osaris outputs are unchanged
+  (validated by rebuilding FAIR 1.10.2 aarch64 → 369 exports and Osaris 1.9.0
+  aarch64 → 364 exports, both rc=0); `STEAMWORKS4J_URL` /
+  `STEAMWORKS4J_SRC_DIR` / `STEAMWORKS4J_COMMIT` provide overrides. The
+  submodule, `.gitmodules` and `.git/modules` entry are gone.
+
 - 2026-12-13: **Eden Crafters (`2570210`) investigated — first Windows-only Java
   target; native Linux boot proven.** The Steam-installed Windows depot (build
   `26836948`, depot `2570211`, 4.95 GB, Oracle JDK 17.0.2 Windows, custom
@@ -152,8 +163,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   format; no A/B pair recorded yet) and linked it from the README.
 
 - 2026-12-12: **ARM64 Steamworks is real: `steamworks4j-build/` + validated
-  native Steam.** Vendored upstream as a pinned submodule (`vendor/steamworks4j`
-  @ tag 1.10.0, `84790ac`); `steamworks4j-build/build.sh` fetches SDK 1.64
+  native Steam.** Vendored upstream as a pinned clone (tag 1.10.0, commit
+  `84790ac`, shallow-cloned on demand into git-ignored `artifacts/`); `steamworks4j-build/build.sh` fetches SDK 1.64
   `linuxarm64` (CI mirror, `libsteam_api.so` SHA-256 `179bfb24…` as in recon),
   patches the two FAIR SteamUGC signatures, runs libgdx jnigen
   (gdx-jnigen 2.3.1 + javaparser) to generate the natives, links
@@ -346,7 +357,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 | Probe build tooling | **Resolved.** Committed Gradle wrapper **9.7.1** (`probes/necesse-sim/gradlew`); Temurin 17 in the devcontainer; output to `build/install/necesse-sim/`. `./gradlew printSteamworksJar` reports which FAIR jar was resolved. |
 | Pinned target versions | **Temurin 17.0.21.1+2 aarch64**, **LWJGL 3.4.1** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`), **steamworks4j 1.10.2-FAIR**, **Steamworks SDK 1.64 ARM64 `libsteam_api.so`**. Captured in `doc/plans/target-spec-necesse.md`; do not substitute "latest". |
 | Steamworks ARM64 availability | **Solved for ARM64 Steam clients.** SDK 1.63+ ships `linuxarm64`; SDK 1.64 (SHA `179bfb24…`, BuildID `08cecd5b…`) has exact interface parity with the game's x86 lib and exports all 14 JNI imports. Armada ships ARM64 Steam (`sdkarm64 -> linuxarm64`). |
-| Steamworks ARM64 pair (built) | **`steamworks4j-build/`**: submodule `vendor/steamworks4j` @ 1.10.0 + SDK 1.64 pair, `fair-compat.cpp` for the 18 FAIR natives (all implemented, behavior reconstructed from the Intel FAIR JNI), 369/369 export check. Installed under `native-overrides/steamworks4j/1.10.2/<arch>` and auto-discovered by fingerprint. Single-player/stats/achievements/Workshop validated on the Frame; networking passes a loopback probe, two-client play test pending. |
+| Steamworks ARM64 pair (built) | **`steamworks4j-build/`**: pinned upstream clone (tag 1.10.0, `84790ac`, fetched into `artifacts/`) + SDK 1.64 pair, `fair-compat.cpp` for the 18 FAIR natives (all implemented, behavior reconstructed from the Intel FAIR JNI), 369/369 export check. Installed under `native-overrides/steamworks4j/1.10.2/<arch>` and auto-discovered by fingerprint. Single-player/stats/achievements/Workshop validated on the Frame; networking passes a loopback probe, two-client play test pending. |
 | Steamworks failure mode | **No offline start / no `--nosteam`.** `SteamAPI.init()` false → `NoticeJFrame`, `Could not load platform`, NPE on dispose, process hangs. On ARM64 Steam use the official SDK 1.64 lib and verify init; keep the stub/proxy only for x86-only Steam fallback. |
 | GLFW/window backend | Depot `libglfw.so` is X11-only (live maps show libX11/libGLX, no libwayland). Plan XWayland for v0.1; Wayland-native build only if Game Mode scanout requires it. |
 | ARM64 cross-compilation strategy | **Resolved.** `aarch64-unknown-linux-gnu` target + `aarch64-linux-gnu-gcc` from the devcontainer image; linker pinned in `swapper/.cargo/config.toml`; smoke test via `qemu-aarch64-static -L /usr/aarch64-linux-gnu`; real validation on-device. `cross`/zig not needed. |
@@ -423,7 +434,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - **Steamworks is two libraries, and only one is Valve's:** `libsteam_api.so`
   (SDK shim, `linuxarm64` since 1.63) vs `libsteamworks4j.so` (third-party JNI
   from `code-disaster/steamworks4j`). Upstream ships no ARM64 binary, so we
-  build it: pinned submodule at tag 1.10.0, libgdx **jnigen** (gdx-jnigen +
+  build it: pinned upstream tag 1.10.0 (shallow-cloned on demand into
+  `artifacts/`), libgdx **jnigen** (gdx-jnigen +
   javaparser) generates the interface natives from the Java `/*JNI*/` blocks,
   and `steamworks4j-build/fair-compat.cpp` supplies the 18 FAIR-only functions.
   Two FAIR ABI deltas had to be patched in the copied sources:

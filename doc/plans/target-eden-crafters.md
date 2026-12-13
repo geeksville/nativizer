@@ -202,7 +202,7 @@ Proton prefix before switching.
 | `PROFILES` + inspection + required-Java | Reuse; add an Eden profile and Windows-depot fields |
 | LWJGL/LibGDX ARM64 staging (`NATIVIZER_*_LIBS`, `-Dorg.lwjgl.librarypath`) | Reuse the mechanism; move it onto the payload-bundle registry (§5) and add LWJGL **3.3.3** + the extra modules |
 | LibGDX ARM64 payload | Upstream ships `libgdxarm64.so` in `gdx-platform:natives-desktop`; fetch it as a `libgdx` bundle instead of borrowing Space Haven's copy |
-| `steamworks4j-build/` (submodule + jnigen + SDK 1.64 + export check) | Reuse the pipeline, add a **1.9.0 + Osaris networking** variant (the FAIR variant stays for Necesse) |
+| `steamworks4j-build/` (pinned upstream clone + jnigen + SDK 1.64 + export check) | Reuse the pipeline, add a **1.9.0 + Osaris networking** variant (the FAIR variant stays for Necesse) |
 | Fallback/markers/watchdog, measurement, FEX capture, `just`, `tools/target`, `bin/run-steam-game.sh` | Reuse unchanged |
 
 ## 4. Launcher design delta (Rust)
@@ -397,8 +397,9 @@ remains a development fallback; the payload cache is the source of truth.
 `steamworks4j-build --variant osaris-1.9.0` (implemented; also `--arch x86_64`
 with `STEAMWORKS_SDK_DIR` pointing at an x86_64 SDK for Intel runs):
 
-* source tag `1.9.0` from the existing submodule (already fetched); the game's
-  own Java classes supply the runtime contract, so no Java is shipped.
+* source tag `1.9.0` cloned on demand into `artifacts/` (pinned commit
+  `33ae54e`); the game's own Java classes supply the runtime contract, so no
+  Java is shipped.
 * the 17 natives live in `steamworks4j-build/osaris-compat.cpp`
   (`ISteamNetworkingSockets`/`ISteamNetworkingUtils` + the
   `SteamNetConnectionStatusChanged_t` callback bridged to
@@ -547,7 +548,9 @@ curl -fsSL -o /tmp/gdxplat.jar \
 unzip -o -j /tmp/gdxplat.jar 'libgdx64.so' -d "$ROOT/libs"
 
 # Intel stop-gap pair: 1.9.0 prebuilt JNI + SDK 1.53 shim (see §2.3)
-git -C vendor/steamworks4j show \
+git clone --quiet --depth 1 --branch 1.9.0 \
+  https://github.com/code-disaster/steamworks4j artifacts/steamworks4j-src/1.9.0
+git -C artifacts/steamworks4j-src/1.9.0 show \
   1.9.0:java-wrapper/src/main/resources/libsteamworks4j.so \
   > "$ROOT/libs/libsteamworks4j64.so"
 curl -fsSL -o /tmp/sdk53.zip \
