@@ -86,6 +86,36 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-13: **Eden Crafters (`2570210`) investigated — first Windows-only Java
+  target; native Linux boot proven.** The Steam-installed Windows depot (build
+  `26836948`, depot `2570211`, 4.95 GB, Oracle JDK 17.0.2 Windows, custom
+  `AlchemistLauncher` EXE with `-Xmx8G`, game jar `AlchemistPGjar`) turned out to
+  be LibGDX **1.12.1 + LWJGL 3.3.3 + steamworks4j 1.9.0**, all patched:
+  `Matrix4` gains six natives, and a custom `SteamNetworkingSockets` adds 17
+  natives that are constructed on the first render frame (so even single-player
+  needs them). Ran the unmodified jar as a native Linux JVM in the devcontainer:
+  LWJGL3 window 2560×1440, all shaders compiled, GL 4.6 (Radeon 8060S), world
+  generated, `Ready.` — with a stock `Matrix4` class shadow, a dev-only no-op
+  `SteamNetworkingSocketsNative` shadow, an SDK 1.53 shim (1.64 made
+  `SteamAPI_Init` inline; rebuilding 1.9.0 against 1.64 is the production fix),
+  and `-Duser.country` (the game NPEs in `new Locale(user.language,
+  user.country)` when it is missing). Constraints found: `SteamAPI.loadLibraries
+  ("libs")` is cwd-relative → a run root (symlink farm + real `libs/`) is
+  mandatory; Linux names are `libsteam_api64.so`/`libsteamworks4j64.so`; saves
+  live in `~/.edencrafters` (Proton: `pfx/.../AppData/Roaming/.edencrafters`),
+  logs/lock in cwd, depot untouched. Plan: `doc/plans/target-eden-crafters.md`
+  (replaces the second-hand note): new `LauncherKind::NativeJvm` + run-root
+  staging + class-shadow mechanism, LWJGL 3.3.3 arm64 payload, steamworks4j
+  1.9.0+Osaris networking build, then on-device single-player, then co-op.
+  Plan refined after review: per-target **payload bundles** (name/version/arch
+  + SHA-256 manifest, staged from Maven/built artifacts) replace the ad-hoc
+  per-library resolvers, so future games pin their own versions as data;
+  upstream libGDX *does* publish `libgdxarm64.so` in
+  `gdx-platform:natives-desktop` (verified 1.12.1/1.14.2), but its `Matrix4`
+  declares only the three strided natives — the `mul/inv/det` natives are
+  Osaris's patch, so the class shadow (or a source-built `libgdx` variant)
+  is still required.
+
 - 2026-12-13: **`--fex-debug` (FEX-Emu bug capture).** New `swapper/src/fex.rs`
   plus CLI/env plumbing: forces observation (no swap), sets `FEX_SILENTLOG=0` /
   `FEX_OUTPUTLOG` / `PROTON_LOG=1` on the child only, applies the
@@ -267,21 +297,29 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Next Steps (ordered)
 
-1. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
+1. **Eden Crafters (Windows-only Java):** implement E1 of
+   `doc/plans/target-eden-crafters.md` — `LauncherKind::NativeJvm`, the run-root
+   staging (symlink farm + `libs/`) and class-shadow support, then the LWJGL
+   3.3.3 arm64 payload and the steamworks4j 1.9.0 + 17 networking natives build;
+   the Intel boot is already proven (see Recent Changes).
+2. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
    `just measure-intel 90`) after any launch/jar/Steamworks change,
    `just measure-syx 20 5` for the second LWJGL target, and
    `just measure-spacehaven 20 5` for LibGDX (`doc/plans/build-and-test.md` §4).
-2. **Run the first native-vs-FEX A/B** with the `benchmarking` skill: launch
+3. **Run the first native-vs-FEX A/B** with the `benchmarking` skill: launch
    both modes through Steam (`nativizer --measure [--observe] %command%`) from
    Game Mode so gamescope attributes FPS, then record the pair in
    `doc/benchmarks.md`. Repeat for the Syx demo once a Java 21 ARM runtime
    exists.
-3. Two-client Steam P2P play test on ARM64 (host/join with two devices) — the
+4. Two-client Steam P2P play test on ARM64 (host/join with two devices) — the
    last validation gap for the reconstructed `SteamNetworkingMessages`.
-4. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
+5. Add a Java 21 ARM runtime for the Syx profile and check whether the demo's
    bundled Steamworks JNI initializes on ARM (shadow the ARM64 pair if so).
-5. Add CI for the off-device parts (Rust tests, sim build, fingerprint against
+6. Add CI for the off-device parts (Rust tests, sim build, fingerprint against
    a `mock-depot/`); the devcontainer is in place for it.
+7. Add the Eden high-level facts to the `.clinerules` tables when E1 lands:
+   new launcher kind, run-root paths (`~/.local/share/nativizer/run/<appid>/`),
+   `steam_lib_names`, and the `~/.edencrafters` save bridge source.
 
 ## Active Decisions & Open Questions
 

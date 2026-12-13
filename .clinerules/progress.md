@@ -21,6 +21,7 @@
 | Measurement & reporting (Phase 1.6) | ✅ `/proc`//`/sys` sampler, MangoHud/marker FPS, RAM RSS/PSS/%, text/JSON/CSV reports, `nativizer report`, `just measure-*` recipes; validated on the real depot and under qemu |
 | Benchmarking (skill + `doc/benchmarks.md`) | 🟢 Procedure/scripts (`compare.py`, `fetch-report.sh`, `just compare-reports`) and the game→device results doc are in place; the first native-vs-FEX A/B pair is still to be captured |
 | Second target / profiles (Phase 1.7) | ✅ Profile-driven fingerprinting (Necesse, Songs of Syx Demo, Space Haven), generic app id, Packr `config.json` launches, fat-jar LWJGL/LibGDX detection, required-Java checks; demo + Space Haven observation/forced Packr swap validated |
+| Eden Crafters (Windows-only Java, Phase 1.9) | 🟢 Investigated against the real Windows depot (`2570210`); native Linux x86_64 boot proven (LWJGL3 window, shaders, world, `Ready.`). Needs `LauncherKind::NativeJvm` + run-root staging, LWJGL 3.3.3 arm64 payload, and a steamworks4j 1.9.0 + 17 networking natives build for ARM co-op |
 | `steam-proxy/` (fallback only) | ❌ Not started; likely unnecessary on Armada's ARM64 Steam |
 | Manifests (`manifests/`, Armada `native-swap.json`) | ❌ Not started |
 | `mock-depot/` (CI fixture) | ❌ Not started |
@@ -160,6 +161,29 @@
       clients).
 - [ ] Steam launch-option wiring for the FEX baseline A/B and gamescope
       `focus=<appid>` FPS attribution on real games.
+
+### Phase 1.9 — Windows-only Java: Eden Crafters (investigated 2026-12-13)
+- [x] Inspect the real Windows depot (`2570210`, build `26836948`): custom
+      `AlchemistLauncher` EXE (`-Xmx8G`), `AlchemistPGjar`, Oracle JDK 17.0.2
+      Windows, libs/*.dll; LibGDX **1.12.1** (patched `Matrix4`), LWJGL
+      **3.3.3**, steamworks4j **1.9.0** (patched `SteamNetworkingSockets` with
+      17 natives, needed on the first render frame).
+- [x] Native Linux x86_64 proof: LWJGL3 window, GL 4.6, shaders, world, `Ready.`
+      with a run root (cwd symlink farm + real `libs/`), stock `Matrix4` class
+      shadow, dev-only `SteamNetworkingSocketsNative` no-op, SDK 1.53 shim, and
+      `-Duser.language/-Duser.country`. Depot untouched; saves land in
+      `~/.edencrafters`. Record: `doc/plans/target-eden-crafters.md`.
+- [ ] E1: `LauncherKind::NativeJvm` + run-root staging + class shadow + locale
+      backfill + 64-suffixed Steamworks names; payload-bundle registry
+      (ver/arch/checksum as data, replacing the ad-hoc resolvers); Intel run
+      through `nativizer`.
+- [ ] E2: `lwjgl` 3.3.3 and `libgdx` 1.12.1 bundles (Maven `natives-desktop`),
+      Matrix4 shadow bundle, `steamworks4j-build --variant osaris-1.9.0`
+      (SDK 1.64, SONAME/NEEDED).
+- [ ] E3: on-device single-player + save bridge + measurement.
+- [ ] E4: the 17 networking natives + two-client Steam P2P co-op test.
+- [ ] E5: generalize the Windows-EXE + sibling-JAR layout in
+      `bin/run-steam-game.sh`; demo (`2973900`) / prologue (`2811830`) profiles.
 
 ### Phase 2 — Manual native run of real Necesse (Week 2)
 - [x] Intel baseline for the real game: `bin/run-necesse.sh` installs the depot on demand and launches it in the devcontainer (validated: GL 4.6, Steamworks auth, Workshop mods, 90 s soak).
