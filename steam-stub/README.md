@@ -3,8 +3,7 @@
 `nativizer --steam-stub` replaces the game's `steamworks4j` JNI with an ARM64
 (or x86_64) **no-op stub** so a Java game that insists on Steamworks can start
 without it. It exists to look at/inspect the native runtime before the real
-ARM64 Steamworks pair is available, and for UI/rendering work that does not need
-Steam features.
+ARM64 Steamworks pair is available.
 
 It is **not** a Steam implementation. There are no achievements, no Workshop
 items, no friends, no networking, no overlay, and the SteamID is synthetic.
