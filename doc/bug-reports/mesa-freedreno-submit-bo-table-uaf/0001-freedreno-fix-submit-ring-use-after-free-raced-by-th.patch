@@ -1,9 +1,15 @@
 From f97e74eef94b2532b59b6bdb3464816f9d7ad4aa Mon Sep 17 00:00:00 2001
-From: <identity redacted - see make-patch.sh>
+From: kevinh <kevinh@geeksville.com>
 Date: Tue, 15 Dec 2026 15:15:53 -0800
 Subject: [PATCH] freedreno: fix submit/ring use-after-free raced by the
  threaded context
 
+ Note:this patch was ai written (deepseek-v4.1-flash) but I'm a 'real' sw-eng and
+ I oversaw/directed this investigation over a period of hours today.  By day I'm
+ a kernel/firmware geek - not a mesa expert so please review with care.  I did read
+ the code carefully and LGTM.  It also definitely fixes the bug I saw on my test game.
+ I'm happy to engage with any feedback and iterate or send as a PR if that is useful.
+ 
 A batch's ringbuffers and its submit - which owns the two BO hash tables and
 the ring slab pool - are torn down from __fd_batch_destroy_locked(), but that
 can run on the application thread while the threaded-context worker is still

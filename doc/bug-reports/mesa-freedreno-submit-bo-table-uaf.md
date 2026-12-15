@@ -3,6 +3,13 @@
 *SIGSEGV inside `hash_table_search()`, reached from `fd_ringbuffer_sp_attach_bo_nonobj()`,
 on the `gdrv0` threaded-context worker; `GALLIUM_THREAD=0` avoids the crash.*
 
+ Note:this bug was investigated and proposed fix was substantially aided by AI (deepseek-v4.1-flash) 
+ but I'm a 'real' sw-eng and oversaw/directed this investigation over a period of hours today.  
+ 
+ By day I'm a kernel/firmware geek - not a mesa expert so please review with care.  I did read
+ the code carefully and LGTM.  It also definitely fixes the bug I saw on my test game.
+ I'm happy to engage with any feedback and iterate or send as a PR (instead of a .patch)if that is useful.
+ 
 ## Environment
 
 | | |
