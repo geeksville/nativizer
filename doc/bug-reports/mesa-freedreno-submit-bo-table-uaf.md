@@ -262,10 +262,16 @@ The two diagnostic leaks remain the A/B control
   `tools/mesa-fix-teardown-defer.py` + `tools/mesa-fix-submit-pin.py`.
 * **Reproducer + MR draft + patch**:
   `doc/bug-reports/mesa-freedreno-submit-bo-table-uaf/` — `repro.c`, `build.sh`,
-  `run.sh`, `README.md`, `MR-description.md`, `0001-*.patch`. The stress test
-  compiles clean (`gcc -Wall -Wextra -fsyntax-only`, Ubuntu 24.04 container) but
-  is *not yet verified* to trigger the fault on device: the game remains the
-  verified reproduction.
+  `run.sh`, `README.md`, `MR-description.md`, `0001-*.patch`. The harness builds
+  (Fedora 44 container: `gcc + mesa-libEGL-devel + mesa-libGLES-devel`) and runs on
+  the device, and it provably reaches the driver (`GL_VENDOR=freedreno`,
+  `GL_RENDERER=Adreno (TM) 830`, `OpenGL ES 3.2 Mesa 26.3.1`), but it does **not**
+  reproduce this crash: plain render-target churn survived 16.3M iterations, and
+  adding real texture uploads + stream-buffer churn trips a
+  `malloc(): unaligned tcache chunk detected` abort (`exit=134`) that *also* happens
+  with `GALLIUM_THREAD=0` and *not* on llvmpipe - i.e. a different (freedreno)
+  symptom, recorded as a second observation. The verified reproduction remains the
+  game plus the leak diagnostics below.
 * **Where to file** (verified): issues and merge requests both live on
   freedesktop GitLab — `https://gitlab.freedesktop.org/mesa/mesa/-/issues` and
   `https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests`; the repo answers

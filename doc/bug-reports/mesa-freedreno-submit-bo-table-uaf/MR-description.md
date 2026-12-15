@@ -44,8 +44,13 @@ primary/suballoc rings to break the resulting reference cycle.
 Bracketing: `GALLIUM_THREAD=0` (no worker) or `MESA_GLTHREAD=false` (no threaded
 context) also avoid the crash, which is why the threaded path is the suspect.
 
-A standalone stress reproducer is attached (`submit-uaf` / `repro.c`); the
-verified reproduction is the game, so please treat the harness as best-effort.
+A standalone stress reproducer is attached (`repro.c`). It provably reaches the
+driver on the reporter's device - it prints `freedreno` / `Adreno (TM) 830` - but it
+does **not** reproduce this crash: plain render-target churn survives, and adding
+real texture uploads + stream-buffer churn trips an unrelated
+`malloc(): unaligned tcache chunk detected` abort that also occurs with
+`GALLIUM_THREAD=0`. The reproduction here is therefore the game (Eden Crafters)
+together with the leak/AB diagnostics described above, not the harness.
 
 **Disclosure:** the crash analysis and the first draft of this change came out of
 a session with an AI coding assistant; I reviewed, built and tested every line on

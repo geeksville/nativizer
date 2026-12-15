@@ -5,10 +5,24 @@ The verified reproduction is the game (Eden Crafters, Steam app `2570210`, on an
 Adreno 830 device running OpenGL through the threaded context); this harness
 targets the *same* race so a reviewer can A/B a Mesa build without the game.
 
-**Status: not yet verified to trigger the fault on device.** The stress pattern
-matches the crash trace (batch eviction on one thread + reloc emission on the tc
-worker), but a reproducer that fires on demand has not been isolated yet - treat
-this as a best-effort harness, and the game trace as the evidence.
+**Status: does not reproduce this crash on device (measured 2026-12-15).** On the
+Odin 3 (Adreno 830, Armada OS, Mesa 26.3.1):
+
+| run | renderer | config | result |
+| --- | --- | --- | --- |
+| render-target churn only, 1 thread, 60 s | Adreno 830 (freedreno) | tc on | survived 16.3M iterations, `exit=0` |
+| + real texture uploads & stream-buffer churn, 2 threads | Adreno 830 (freedreno) | tc on | `malloc(): unaligned tcache chunk detected`, `exit=134` |
+| same | Adreno 830 (freedreno) | `GALLIUM_THREAD=0` | same abort, `exit=134` |
+| same | llvmpipe (LLVM 22) | software | survived, `exit=0` |
+
+So the harness *does* reach the driver - it now prints `EGL_VERSION`, `GL_VENDOR`,
+`GL_RENDERER` and `GL_VERSION` at startup precisely so this can be checked - but the
+abort it trips is **not** the reported tc-worker `hash_table_search()` SEGV: it also
+happens with the threaded context disabled (`GALLIUM_THREAD=0`, which the reported
+bug requires) and it does not happen on llvmpipe. It looks like a *separate*
+freedreno heap-corruption symptom (a candidate for a second report). **The verified
+reproduction remains the game** (Eden Crafters, Steam `2570210`) together with the
+leak/AB diagnostics in the linked report.
 
 ## The race, in three lines
 
@@ -38,6 +52,15 @@ Run it on the device with the Mesa build under test:
 ./run.sh --seconds 300
 # or a patched libgallium, e.g. the one built for the ARM64 handset:
 LD_LIBRARY_PATH=$HOME/mesa-fix ./run.sh --seconds 300
+```
+
+Headless on a handset (the recipe used for the status table above).
+`EGL_PLATFORM=surfaceless` needs no display; the driver is printed at startup, so a
+silent software fallback cannot be mistaken for a pass:
+
+```sh
+EGL_PLATFORM=surfaceless MESA_GLTHREAD=true GALLIUM_THREAD=1 ./repro \
+    --seconds 60 --fbos 32 --threads 2
 ```
 
 Expected: with the bug, a crash (exit 139) in `hash_table_search()` on `gdrv0`;
