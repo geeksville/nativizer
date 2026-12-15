@@ -167,27 +167,31 @@ submit-vs-rings ordering bug:
   leaking only the tables still crashes — i.e. the worker reads `ring->u.submit`
   from freed slab memory and then `submit->bo_table` from freed heap.
 
-### Option A (preferred): defer/fence the teardown
+### Option A (verified): defer the batch teardown + pin the submit from its rings
 
-`freedreno` already has the primitive: a driver can hold a
-`struct tc_unflushed_batch_token` and call the public `threaded_context_flush()`
-("This is called from the gallium frontend / application thread",
-`u_threaded_context.c`) to make the worker execute the recorded calls of that batch
-before it proceeds — that is exactly what `fd_fence_finish()` does today
-(`freedreno_fence.c:48`, with the token handed to the driver through the
-`create_fence(pipe, token)` hook).
+Two changes, both needed (see the "Tested on device" section, and
+`doc/plans/eden-fex-crash.md` §17.4/§17.5):
 
-Sketch: capture/hold a token per batch or submit and, in the last-unref path
-(`fd_batch_reference()` → `__fd_batch_destroy()`, or directly in `fd_submit_del()`),
-call `threaded_context_flush(pctx, token, false)` (or wait on a fence created for it)
-before freeing anything. At context destroy the queue is already drained by tc, so
-whatever is still outstanding can simply be released there.
+1. **Defer the batch teardown to the next driver flush** — `fd_batch_defer_cleanup()`
+   queues the batch on `ctx->deferred_batches`, and `fd_batch_flush_deferred()`,
+   called at the top of `fd_context_flush()`, runs the `cleanup_submit()` tail. At
+   that point every recorded driver call that could still reference the batch has been
+   executed: in order on the tc worker, or by `tc_sync()` on the synchronous flush
+   path. (Draining via the *frontend* flush from the teardown itself is not an option:
+   that path is re-entrant with batch maintenance - `fd_context_flush()` itself drops
+   a batch reference - and crashed instantly on device.)
+2. **Pin the submit from its rings** — `fd_submit_ref()` in
+   `fd_submit_sp_new_ringbuffer()`, dropped in `fd_ringbuffer_sp_destroy()`. This is
+   required because `fd_submit_sp_destroy()` runs on *any* last-unref of the submit,
+   not only from the batch's `cleanup_submit()`. The submit's own `primary` and
+   `suballoc_ring` are unpinned just before it releases them, which breaks the
+   reference cycle.
 
-Pros: fixes the whole class (rings, BO arrays, slab pool, tables), no new tc API,
-in-tree precedent, keeps the "one batch per submit" ownership model.
-Cons: an app-thread teardown may briefly block on the *worker* queue (CPU-side, not
-the GPU fence); it touches a hot ownership path, so the existing
-`screen->lock`/`_locked()` variants and the deferred-submit list need care.
+Pros: covers the whole class (rings, BO arrays, ring slab pool, both hash tables), uses
+no tc token/fence machinery, and is exactly what the device A/B validated (each half
+alone was verified insufficient).
+Cons: a batch's rings/submit are held until the next flush (bounded, one frame), and it
+touches a hot ownership path.
 
 ### Option B (hardening, not a cure): refcount the submit for its rings
 
@@ -247,6 +251,28 @@ freed while the worker is using them. The fix therefore needs **both**:
 
 The two diagnostic leaks remain the A/B control
 (`doc/plans/eden-fex-crash.md` §17.2/§17.4).
+
+## Artifacts for the report / MR
+
+* **Fix, as a commit**: `artifacts/mesa` — a `--depth 1` clone of
+  `https://gitlab.freedesktop.org/mesa/mesa.git` (default branch `main`,
+  git-ignored), branch `freedreno/defer-submit-teardown`, commit `f97e74e`
+  ("freedreno: fix submit/ring use-after-free raced by the threaded context",
+  7 files, +135/-26). Regenerate from a pristine tree with
+  `tools/mesa-fix-teardown-defer.py` + `tools/mesa-fix-submit-pin.py`.
+* **Reproducer + MR draft + patch**:
+  `doc/bug-reports/mesa-freedreno-submit-bo-table-uaf/` — `repro.c`, `build.sh`,
+  `run.sh`, `README.md`, `MR-description.md`, `0001-*.patch`. The stress test
+  compiles clean (`gcc -Wall -Wextra -fsyntax-only`, Ubuntu 24.04 container) but
+  is *not yet verified* to trigger the fault on device: the game remains the
+  verified reproduction.
+* **Where to file** (verified): issues and merge requests both live on
+  freedesktop GitLab — `https://gitlab.freedesktop.org/mesa/mesa/-/issues` and
+  `https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests`; the repo answers
+  `git ls-remote` with `refs/heads/main`. Mesa's patch rules
+  (`docs.mesa3d.org/submittingpatches.html`) require human-authored text and
+  disclosure when AI tooling was involved, plus the `Closes:` / `Part-of:`
+  trailers.
 
 The two diagnostic patches are kept in this repo as the A/B control
 (`doc/plans/eden-fex-crash.md` §17.2) together with the build recipe

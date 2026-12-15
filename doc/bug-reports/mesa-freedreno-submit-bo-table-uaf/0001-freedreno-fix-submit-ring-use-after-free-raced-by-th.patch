@@ -1,0 +1,351 @@
+From f97e74eef94b2532b59b6bdb3464816f9d7ad4aa Mon Sep 17 00:00:00 2001
+From: <identity redacted - see make-patch.sh>
+Date: Tue, 15 Dec 2026 15:15:53 -0800
+Subject: [PATCH] freedreno: fix submit/ring use-after-free raced by the
+ threaded context
+
+A batch's ringbuffers and its submit - which owns the two BO hash tables and
+the ring slab pool - are torn down from __fd_batch_destroy_locked(), but that
+can run on the application thread while the threaded-context worker is still
+executing recorded driver calls that emit relocations through those rings:
+
+   fd_ringbuffer_sp_attach_bo_nonobj()
+     -> check_append_bo(submit->bo_table)
+       -> _mesa_hash_table_search_pre_hashed() -> hash_table_search()
+
+hash_table_search() then walks a hash table whose array was already freed,
+faulting on the "gdrv0" worker thread.  Reproduced with Eden Crafters (Steam
+app 2570210) on an Adreno 830 device running OpenGL through the threaded
+context.
+
+Fix it in two complementary parts:
+
+1. Defer the batch teardown to the next driver flush: fd_batch_defer_cleanup()
+   queues the batch, and fd_batch_flush_deferred() - called at the top of
+   fd_context_flush() - releases it.  At that point every recorded driver call
+   that can still reference the batch has been executed: in order on the tc
+   worker, or by tc_sync() on the synchronous flush path.
+
+2. Make every ringbuffer hold a reference on its submit, taken in
+   fd_submit_sp_new_ringbuffer() and dropped in fd_ringbuffer_sp_destroy().
+   fd_submit_sp_destroy() - which frees both hash tables and the ring slab
+   pool - runs on any last-unref of the submit, not only on the batch cleanup,
+   so pinning the submit from its rings is the only way to guarantee it stays
+   alive while a ring is still reachable.  The submit's own primary and
+   suballoc rings are unpinned just before it releases them, which breaks the
+   reference cycle.
+
+Both parts were verified to be necessary on the device: leaking only the hash
+tables still crashed, deferring only the batch teardown still crashed, while
+never freeing the submit - or applying this commit - gives 127 measurement
+samples (~2 minutes) of gameplay with no crash and no new core dump.
+
+Tested on: Adreno 830 (Snapdragon 8 Elite, Armada OS), Mesa 26.3.1 and main.
+---
+ src/freedreno/drm/freedreno_ringbuffer.c      |  6 +-
+ src/freedreno/drm/freedreno_ringbuffer_sp.c   | 31 ++++++-
+ src/freedreno/drm/freedreno_ringbuffer_sp.h   | 13 +++
+ .../drivers/freedreno/freedreno_batch.c       | 92 ++++++++++++++-----
+ .../drivers/freedreno/freedreno_batch.h       |  6 ++
+ .../drivers/freedreno/freedreno_context.c     |  9 +-
+ .../drivers/freedreno/freedreno_context.h     |  4 +
+ 7 files changed, 135 insertions(+), 26 deletions(-)
+
+diff --git a/src/freedreno/drm/freedreno_ringbuffer.c b/src/freedreno/drm/freedreno_ringbuffer.c
+index 418172b..2d76ae9 100644
+--- a/src/freedreno/drm/freedreno_ringbuffer.c
++++ b/src/freedreno/drm/freedreno_ringbuffer.c
+@@ -10,6 +10,7 @@
+ 
+ #include "freedreno_drmif.h"
+ #include "freedreno_priv.h"
++#include "freedreno_ringbuffer_sp.h"
+ #include "freedreno_ringbuffer.h"
+ 
+ struct fd_submit *
+@@ -28,8 +29,11 @@ fd_submit_del(struct fd_submit *submit)
+    if (!unref(&submit->refcnt))
+       return;
+ 
+-   if (submit->primary)
++   if (submit->primary) {
++      /* Break the submit <-> ring reference cycle: the ring pins the submit. */
++      fd_ringbuffer_sp_unpin_submit(submit->primary);
+       fd_ringbuffer_del(submit->primary);
++   }
+ 
+    struct fd_pipe *pipe = submit->pipe;
+    struct fd_device *dev = submit->dev;
+diff --git a/src/freedreno/drm/freedreno_ringbuffer_sp.c b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+index f18294c..dcd9d37 100644
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.c
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.c
+@@ -170,6 +170,14 @@ fd_submit_sp_new_ringbuffer(struct fd_submit *submit, uint32_t size,
+     */
+    fd_ring->base.refcnt = 1;
+ 
++      /* Pin the submit for the lifetime of this ring: the submit owns the BO hash
++       * tables and the ring pool, and it can be destroyed from any last-unref -
++       * e.g. by another thread - while the threaded-context worker is still
++       * using this ring.
++       */
++      fd_ring->pins_submit = true;
++      fd_submit_ref(submit);
++
+    if (flags & FD_RINGBUFFER_STREAMING) {
+       fd_submit_suballoc_ring_bo(submit, fd_ring, size);
+    } else {
+@@ -180,8 +188,13 @@ fd_submit_sp_new_ringbuffer(struct fd_submit *submit, uint32_t size,
+       fd_ring->ring_bo = fd_bo_new_ring(submit->pipe->dev, size);
+    }
+ 
+-   if (!fd_ringbuffer_sp_init(fd_ring, size, flags))
++   if (!fd_ringbuffer_sp_init(fd_ring, size, flags)) {
++      if (fd_ring->pins_submit) {
++         fd_ring->pins_submit = false;
++         fd_submit_del(submit);
++      }
+       return NULL;
++   }
+ 
+    return &fd_ring->base;
+ }
+@@ -432,8 +445,13 @@ fd_submit_sp_destroy(struct fd_submit *submit)
+ {
+    struct fd_submit_sp *fd_submit = to_fd_submit_sp(submit);
+ 
+-   if (fd_submit->suballoc_ring)
++   if (fd_submit->suballoc_ring) {
++      /* break the submit <-> ring reference cycle (the ring
++       * pins the submit; see fd_submit_sp_new_ringbuffer).
++       */
++      fd_ringbuffer_sp_unpin_submit(fd_submit->suballoc_ring);
+       fd_ringbuffer_del(fd_submit->suballoc_ring);
++   }
+ 
+    _mesa_hash_table_destroy(fd_submit->bo_table, NULL);
+    _mesa_hash_table_destroy(fd_submit->suballoc_bo_table, NULL);
+@@ -743,6 +761,15 @@ fd_ringbuffer_sp_destroy(struct fd_ringbuffer *ring)
+       free(fd_ring->u.cmds);
+ 
+       slab_free(&to_fd_submit_sp(submit)->ring_pool, fd_ring);
++
++      /* Release the pin taken in fd_submit_sp_new_ringbuffer(); this may be
++       * the submit's last reference, so it has to happen after the ring was
++       * given back to the pool above.
++       */
++      if (fd_ring->pins_submit) {
++         fd_ring->pins_submit = false;
++         fd_submit_del(submit);
++      }
+    }
+ }
+ 
+diff --git a/src/freedreno/drm/freedreno_ringbuffer_sp.h b/src/freedreno/drm/freedreno_ringbuffer_sp.h
+index 27d1873..77616fa 100644
+--- a/src/freedreno/drm/freedreno_ringbuffer_sp.h
++++ b/src/freedreno/drm/freedreno_ringbuffer_sp.h
+@@ -116,9 +116,22 @@ struct fd_ringbuffer_sp {
+    } u;
+ 
+    struct fd_bo *ring_bo;
++
++   /* This ring holds a reference on u.submit (see
++    * fd_submit_sp_new_ringbuffer); pins_submit=false means the submit is
++    * destroying this ring itself, which breaks the reference cycle.
++    */
++   bool pins_submit;
+ };
+ FD_DEFINE_CAST(fd_ringbuffer, fd_ringbuffer_sp);
+ 
++/* Clear the pin on a ring the submit is destroying itself. */
++static inline void
++fd_ringbuffer_sp_unpin_submit(struct fd_ringbuffer *ring)
++{
++   to_fd_ringbuffer_sp(ring)->pins_submit = false;
++}
++
+ void fd_pipe_sp_flush(struct fd_pipe *pipe, uint32_t fence);
+ uint32_t fd_submit_append_bo(struct fd_submit_sp *submit, struct fd_bo *bo);
+ struct fd_submit *fd_submit_sp_new(struct fd_pipe *pipe,
+diff --git a/src/gallium/drivers/freedreno/freedreno_batch.c b/src/gallium/drivers/freedreno/freedreno_batch.c
+index 0c3c39e..4b471b6 100644
+--- a/src/gallium/drivers/freedreno/freedreno_batch.c
++++ b/src/gallium/drivers/freedreno/freedreno_batch.c
+@@ -255,6 +255,69 @@ batch_reset_resources(struct fd_batch *batch)
+    }
+ }
+ 
++static void __fd_batch_destroy_tail(struct fd_batch *batch);
++
++/* Queue this batch's teardown for the next driver flush: freeing its rings and
++ * its submit here races the threaded-context worker, which may still be
++ * emitting relocations through them. */
++void
++fd_batch_defer_cleanup(struct fd_context *ctx, struct fd_batch *batch)
++{
++   simple_mtx_lock(&ctx->deferred_lock);
++   list_addtail(&batch->deferred_node, &ctx->deferred_batches);
++   simple_mtx_unlock(&ctx->deferred_lock);
++}
++
++/* Free the batches queued by fd_batch_defer_cleanup(): at this point every
++ * recorded driver call that could reference them has been executed. */
++void
++fd_batch_flush_deferred(struct fd_context *ctx)
++{
++   struct list_head list;
++
++   if (list_is_empty(&ctx->deferred_batches))
++      return;
++
++   simple_mtx_lock(&ctx->deferred_lock);
++   list_replace(&ctx->deferred_batches, &list);
++   list_inithead(&ctx->deferred_batches);
++   simple_mtx_unlock(&ctx->deferred_lock);
++
++   list_for_each_entry_safe (struct fd_batch, batch, &list, deferred_node) {
++      list_del(&batch->deferred_node);
++      __fd_batch_destroy_tail(batch);
++   }
++}
++
++static void
++__fd_batch_destroy_tail(struct fd_batch *batch)
++{
++   cleanup_submit(batch);
++
++   util_dynarray_fini(&batch->draw_patches);
++   util_dynarray_fini(&(batch->fb_read_patches));
++
++   if (is_a2xx(batch->ctx->screen)) {
++      util_dynarray_fini(&batch->shader_patches);
++      util_dynarray_fini(&batch->gmem_patches);
++   }
++
++   if (is_a3xx(batch->ctx->screen))
++      util_dynarray_fini(&batch->rbrc_patches);
++
++   while (batch->samples.size > 0) {
++      struct fd_hw_sample *samp =
++         util_dynarray_pop(&batch->samples, struct fd_hw_sample *);
++      fd_hw_sample_reference(batch->ctx, &samp, NULL);
++   }
++   util_dynarray_fini(&batch->samples);
++
++   u_trace_fini(&batch->trace);
++
++   free(batch->key);
++   free(batch);
++}
++
+ void
+ __fd_batch_destroy_locked(struct fd_batch *batch)
+ {
+@@ -287,30 +350,15 @@ __fd_batch_destroy_locked(struct fd_batch *batch)
+ 
+    fd_pipe_fence_ref(&batch->fence, NULL);
+ 
+-   cleanup_submit(batch);
+-
+-   util_dynarray_fini(&batch->draw_patches);
+-   util_dynarray_fini(&(batch->fb_read_patches));
+-
+-   if (is_a2xx(batch->ctx->screen)) {
+-      util_dynarray_fini(&batch->shader_patches);
+-      util_dynarray_fini(&batch->gmem_patches);
+-   }
+-
+-   if (is_a3xx(batch->ctx->screen))
+-      util_dynarray_fini(&batch->rbrc_patches);
+-
+-   while (batch->samples.size > 0) {
+-      struct fd_hw_sample *samp =
+-         util_dynarray_pop(&batch->samples, struct fd_hw_sample *);
+-      fd_hw_sample_reference(batch->ctx, &samp, NULL);
++   if (ctx->tc) {
++      /* The threaded-context worker may still be emitting relocations through
++       * this batch's rings; free them on the next driver flush instead. */
++      fd_batch_defer_cleanup(ctx, batch);
++      fd_screen_lock(ctx->screen);
++      return;
+    }
+-   util_dynarray_fini(&batch->samples);
+ 
+-   u_trace_fini(&batch->trace);
+-
+-   free(batch->key);
+-   free(batch);
++   __fd_batch_destroy_tail(batch);
+    fd_screen_lock(ctx->screen);
+ }
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_batch.h b/src/gallium/drivers/freedreno/freedreno_batch.h
+index 5ac8149..c4e2e32 100644
+--- a/src/gallium/drivers/freedreno/freedreno_batch.h
++++ b/src/gallium/drivers/freedreno/freedreno_batch.h
+@@ -82,6 +82,9 @@ struct fd_batch {
+    unsigned seqno;
+    unsigned idx; /* index into cache->batches[] */
+ 
++   /* batches whose teardown is deferred to a driver flush. */
++   struct list_head deferred_node;
++
+    struct u_trace trace;
+ 
+    /* To detect cases where we can skip cmdstream to record timestamp: */
+@@ -333,6 +336,9 @@ struct fd_batch_key *fd_batch_key_clone(void *mem_ctx,
+ 
+ /* not called directly: */
+ void __fd_batch_describe(char *buf, const struct fd_batch *batch) assert_dt;
++void fd_batch_defer_cleanup(struct fd_context *ctx, struct fd_batch *batch);
++void fd_batch_flush_deferred(struct fd_context *ctx);
++
+ void __fd_batch_destroy_locked(struct fd_batch *batch);
+ void __fd_batch_destroy(struct fd_batch *batch);
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_context.c b/src/gallium/drivers/freedreno/freedreno_context.c
+index e642299..d4d4f71 100644
+--- a/src/gallium/drivers/freedreno/freedreno_context.c
++++ b/src/gallium/drivers/freedreno/freedreno_context.c
+@@ -29,7 +29,12 @@ fd_context_flush(struct pipe_context *pctx, struct pipe_fence_handle **fencep,
+ {
+    struct fd_context *ctx = fd_context(pctx);
+    struct pipe_fence_handle *fence = NULL;
+-   struct fd_batch *batch = fd_bc_last_batch(ctx);
++   struct fd_batch *batch;
++
++   /* Release batches whose teardown was deferred (see fd_batch_defer_cleanup). */
++   fd_batch_flush_deferred(ctx);
++
++   batch = fd_bc_last_batch(ctx);
+ 
+    DBG("%p: %p: flush: flags=%x, fencep=%p", ctx, batch, flags, fencep);
+ 
+@@ -718,6 +723,8 @@ fd_context_init(struct fd_context *ctx, struct pipe_screen *pscreen,
+       goto fail;
+ 
+    list_inithead(&ctx->hw_active_queries);
++   list_inithead(&ctx->deferred_batches);
++   simple_mtx_init(&ctx->deferred_lock, "fd_batch_defer");
+    list_inithead(&ctx->acc_active_queries);
+ 
+    fd_screen_lock(ctx->screen);
+diff --git a/src/gallium/drivers/freedreno/freedreno_context.h b/src/gallium/drivers/freedreno/freedreno_context.h
+index 79529aa..918998b 100644
+--- a/src/gallium/drivers/freedreno/freedreno_context.h
++++ b/src/gallium/drivers/freedreno/freedreno_context.h
+@@ -255,6 +255,10 @@ struct fd_context {
+ 
+    struct threaded_context *tc;
+ 
++   /* "fix 1": batches freed on the next driver flush. */
++   struct list_head deferred_batches;
++   simple_mtx_t deferred_lock;
++
+    struct list_head node; /* node in screen->context_list */
+ 
+    /* We currently need to serialize emitting GMEM batches, because of
+-- 
+2.56.1
+

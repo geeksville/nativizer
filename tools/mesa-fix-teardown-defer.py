@@ -22,8 +22,9 @@ Usage:  tools/mesa-fix-teardown-defer.py /path/to/mesa-26.3.1 [--revert]
 
 import sys
 
-DEFER = '''/* nativizer "fix 1": queue this batch's teardown for the next driver flush.
- * Freeing the rings + submit here would race the tc worker. */
+DEFER = '''/* Queue this batch's teardown for the next driver flush: freeing its rings and
+ * its submit here races the threaded-context worker, which may still be
+ * emitting relocations through them. */
 void
 fd_batch_defer_cleanup(struct fd_context *ctx, struct fd_batch *batch)
 {
@@ -32,8 +33,8 @@ fd_batch_defer_cleanup(struct fd_context *ctx, struct fd_batch *batch)
    simple_mtx_unlock(&ctx->deferred_lock);
 }
 
-/* nativizer "fix 1": free the batches queued above (all recorded calls that
- * could reference them have been executed by now). */
+/* Free the batches queued by fd_batch_defer_cleanup(): at this point every
+ * recorded driver call that could reference them has been executed. */
 void
 fd_batch_flush_deferred(struct fd_context *ctx)
 {
@@ -56,8 +57,8 @@ fd_batch_flush_deferred(struct fd_context *ctx)
 '''
 
 DEFER_CALL = """   if (ctx->tc) {
-      /* nativizer "fix 1": the tc worker may still be emitting relocations
-       * through this batch's rings - free them on the next driver flush. */
+      /* The threaded-context worker may still be emitting relocations through
+       * this batch's rings; free them on the next driver flush instead. */
       fd_batch_defer_cleanup(ctx, batch);
       fd_screen_lock(ctx->screen);
       return;
@@ -111,8 +112,9 @@ def split_destroy(bc):
     if not (i_fn < i_clean < i_free):
         print("ERROR: unexpected layout")
         return False
-    tail = [l[3:] if l.startswith("   ") else l for l in lines[i_clean:i_free + 1]]
-    helper = DEFER + "static void\n__fd_batch_destroy_tail(struct fd_batch *batch)\n{\n" + "\n".join(tail) + "\n}\n"
+    tail = lines[i_clean:i_free + 1]
+    helper = ("static void __fd_batch_destroy_tail(struct fd_batch *batch);\n\n" + DEFER +
+              "static void\n__fd_batch_destroy_tail(struct fd_batch *batch)\n{\n" + "\n".join(tail) + "\n}\n")
     lines[i_clean:i_free + 1] = DEFER_CALL.split("\n")[:-1]
     lines.insert(i_fn - 1, helper)
     open(bc, "w").write("\n".join(lines))
@@ -139,23 +141,36 @@ def main():
     strip_old_attempt(bc)
     if not split_destroy(bc):
         return 1
-    ok = edit(bh, "void\n__fd_batch_destroy_locked",
+    ok = edit(bh, "void __fd_batch_destroy_locked(struct fd_batch *batch);",
               "void fd_batch_defer_cleanup(struct fd_context *ctx, struct fd_batch *batch);\n"
-              "void fd_batch_flush_deferred(struct fd_context *ctx);\n\nvoid\n__fd_batch_destroy_locked")
+              "void fd_batch_flush_deferred(struct fd_context *ctx);\n\n"
+              "void __fd_batch_destroy_locked(struct fd_batch *batch);")
+    ok &= edit(bh, "   unsigned idx; /* index into cache->batches[] */",
+               "   unsigned idx; /* index into cache->batches[] */\n\n"
+               "   /* batches whose teardown is deferred to a driver flush. */\n"
+               "   struct list_head deferred_node;")
     ok &= edit(ch, "   struct threaded_context *tc;",
                "   struct threaded_context *tc;\n\n"
-               "   /* nativizer \"fix 1\": batches freed on the next driver flush. */\n"
+               "   /* \"fix 1\": batches freed on the next driver flush. */\n"
                "   struct list_head deferred_batches;\n"
                "   simple_mtx_t deferred_lock;")
     ok &= edit(cc, "   list_inithead(&ctx->hw_active_queries);",
                "   list_inithead(&ctx->hw_active_queries);\n"
                "   list_inithead(&ctx->deferred_batches);\n"
                '   simple_mtx_init(&ctx->deferred_lock, "fd_batch_defer");')
-    ok &= edit(cc, "   struct fd_batch *batch = fd_bc_last_batch(ctx);",
-               "   struct fd_batch *batch;\n\n"
-               "   /* nativizer \"fix 1\": release batches whose teardown was deferred. */\n"
-               "   fd_batch_flush_deferred(ctx);\n\n"
-               "   batch = fd_bc_last_batch(ctx);")
+    # fd_bc_last_batch(ctx) also appears elsewhere, so locate the flush function first
+    lines = open(cc).read().split("\n")
+    i0 = next(k for k, l in enumerate(lines) if l.startswith("fd_context_flush(struct pipe_context"))
+    j = next(k for k in range(i0, i0 + 40)
+             if lines[k].strip() == "struct fd_batch *batch = fd_bc_last_batch(ctx);")
+    lines[j:j + 1] = ["   struct fd_batch *batch;",
+                      "",
+                      "   /* Release batches whose teardown was deferred (see fd_batch_defer_cleanup). */",
+                      "   fd_batch_flush_deferred(ctx);",
+                      "",
+                      "   batch = fd_bc_last_batch(ctx);"]
+    open(cc, "w").write("\n".join(lines))
+    print("ok: freedreno_context.c (flush drain)")
     if not ok:
         return 1
     print("applied deferred-teardown fix to", root)

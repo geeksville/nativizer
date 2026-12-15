@@ -33,10 +33,10 @@ EDITS = [
 """,
      """   fd_ring->base.refcnt = 1;
 
-      /* nativizer fix: pin the submit for the lifetime of this ring, so a
-       * submit (with the BO hash tables and ring pool it owns) cannot be
-       * destroyed while another thread - e.g. the threaded-context worker
-       * emitting relocations - can still reach it through this ring.
+      /* Pin the submit for the lifetime of this ring: the submit owns the BO hash
+       * tables and the ring pool, and it can be destroyed from any last-unref -
+       * e.g. by another thread - while the threaded-context worker is still
+       * using this ring.
        */
       fd_ring->pins_submit = true;
       fd_submit_ref(submit);
@@ -60,9 +60,9 @@ EDITS = [
 """,
      """      slab_free(&to_fd_submit_sp(submit)->ring_pool, fd_ring);
 
-      /* nativizer fix: release the pin taken in fd_submit_sp_new_ringbuffer();
-       * this may be the submit's last reference, so it has to happen after the
-       * ring was given back to the pool above.
+      /* Release the pin taken in fd_submit_sp_new_ringbuffer(); this may be
+       * the submit's last reference, so it has to happen after the ring was
+       * given back to the pool above.
        */
       if (fd_ring->pins_submit) {
          fd_ring->pins_submit = false;
@@ -74,7 +74,7 @@ EDITS = [
       fd_ringbuffer_del(fd_submit->suballoc_ring);
 """,
      """   if (fd_submit->suballoc_ring) {
-      /* nativizer fix: break the submit <-> ring reference cycle (the ring
+      /* break the submit <-> ring reference cycle (the ring
        * pins the submit; see fd_submit_sp_new_ringbuffer).
        */
       fd_ringbuffer_sp_unpin_submit(fd_submit->suballoc_ring);
@@ -89,15 +89,15 @@ FD_DEFINE_CAST(fd_ringbuffer, fd_ringbuffer_sp);
 """,
              """   struct fd_bo *ring_bo;
 
-   /* nativizer fix: this ring holds a reference on u.submit (see
-    * fd_submit_sp_new_ringbuffer); pinned=false means the submit is destroying
-    * this ring itself, which breaks the reference cycle.
+   /* This ring holds a reference on u.submit (see
+    * fd_submit_sp_new_ringbuffer); pins_submit=false means the submit is
+    * destroying this ring itself, which breaks the reference cycle.
     */
    bool pins_submit;
 };
 FD_DEFINE_CAST(fd_ringbuffer, fd_ringbuffer_sp);
 
-/* nativizer fix: clear the pin on a ring the submit is destroying itself. */
+/* Clear the pin on a ring the submit is destroying itself. */
 static inline void
 fd_ringbuffer_sp_unpin_submit(struct fd_ringbuffer *ring)
 {
@@ -110,7 +110,7 @@ PRIMARY = ("""   if (submit->primary)
       fd_ringbuffer_del(submit->primary);
 """,
            """   if (submit->primary) {
-      /* nativizer fix: break the submit <-> primary-ring reference cycle. */
+      /* Break the submit <-> ring reference cycle: the ring pins the submit. */
       fd_ringbuffer_sp_unpin_submit(submit->primary);
       fd_ringbuffer_del(submit->primary);
    }
