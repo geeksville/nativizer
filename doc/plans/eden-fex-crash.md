@@ -359,6 +359,13 @@ tools/redact-fex-capture.py artifacts/eden-fex-debug/run2/publish \
 ```
 ## 9. Issue draft (armada-os/armada — the FEX patch series lives there)
 
+> **Superseded (2026-12-15):** this draft was written while the failure was
+> believed to be in FEX's SMC-invalidation path. The root cause is now known
+> to be in **wine's host-side `ntdll.so` `segv_handler`** (Armada's wine
+> patch) - see **section 15** for the core-dump evidence and the issue draft
+> that should be filed instead.
+
+
 > **armada-proton: JVM game still faults in SMC-invalidated code with the FEX
 > patches up to 0024**
 >
@@ -507,6 +514,9 @@ The instrumentation itself is kept: `tools/fex-trace-instrument.py` +
 `tools/fex-rebuild.sh` turn a FEX hypothesis into a ~1-2 minute rebuild, and the
 ## 12. The exit is a deliberate game quit (exit hook)
 
+> **Corrected by section 15:** there is no Java-level exit at all; the process is killed by a SIGSEGV inside wine's host `ntdll.so` `segv_handler`.
+
+
 Adding an `SMC-TERM` hook on `ProcessTerm` (i.e. `NtTerminateProcess`) settles
 what the "crash" is:
 
@@ -578,6 +588,9 @@ guest dump (rip, `test [r10]`, registers, opcode bytes) is the tool that
 resolved this one.
 
 ## 13. The JVM's own crash log: DEP violation into a Java object (SIMD hypothesis)
+
+> **Corrected by sections 14/15:** FEX emulates HotSpot's code faithfully (section 14), and the real kill is in wine's host signal handler (section 15).
+
 
 While resetting the game's append-only logs, `hs_err_pid324.log` (55 KB, written
 11:08 by the upstream-FEX run) turned up in the depot. It is the JVM's own
@@ -708,3 +721,242 @@ game directory.
    guest under FEX (file output, no clicks) - and the same class can be run on
    the native ARM64 JVM for the A/B. That is the next experiment (§15).
 
+
+## 15. Root cause: wine's `segv_handler` crashes while dispatching a guest exception (2026-12-15)
+
+`coredumpctl` (the device has no strace/gdb, but `systemd-coredump` is enabled)
+turned five silent failures into five identical SIGSEGV cores:
+
+| pid | command | result |
+| --- | --- | --- |
+| 575239 | `EdenCrafters.exe` (stock launcher path) | SIGSEGV |
+| 576360 / 577462 / 578278 / 579854 | `jre/bin/java.exe … DesktopLauncher` | SIGSEGV |
+
+All five: `#0 = <ntdll.so base>+0x41c4c` — the **same code offset**, the base
+varying only with ASLR (`0xffff8cac1c4c`, `0xffffaa071c4c`, `0xffff88e31c4c`,
+`0xfffface71c4c`, `0xffff917c1c4c`). Mapping the last one in its core
+(`tools/core-dump-map.py core.579854 0xffff917c1c4c`):
+
+```
+PC 0xffff917c1c4c -> …/armada-proton/files/lib/wine/aarch64-unix/ntdll.so+0x41c4c
+registers: x24 = 0x00000000c0000005    (STATUS_ACCESS_VIOLATION being dispatched)
+           x30 == pc, x8 = 0x0000ffff91875000, x27 = 0x00000000aa858fc6
+```
+
+Symbolising the installed `ntdll.so` (`aarch64-linux-gnu-nm -S`):
+
+```
+0x41b20 +0x424  t segv_handler
+0x66020 +0x5f0  t virtual_handle_emulated_code_write
+```
+
+and disassembling `0x41c20..0x41c70`:
+
+```
+41c3c:  bl   virtual_handle_emulated_code_write   <-- Armada's FEX SMC write-support patch
+41c40:  cbnz w0, 41f28                            ; "handled?" -> branch away
+41c44:  ldr  x22, [x19, #432]
+41c48:  bl   NtCurrentTeb
+41c4c:  ldr  x8, [x0, #936]                       <-- SIGSEGV, x0 (TEB) unusable
+```
+
+The fault is therefore **inside wine's host-side signal handler**
+(`aarch64-unix/ntdll.so`), on the *not-handled* branch just after
+`virtual_handle_emulated_code_write` returns 0, while wine was dispatching a
+guest `c0000005`. `virtual_handle_emulated_code_write` is a **static function
+upstream wine does not have** — it belongs to Armada's FEX/SMC wine patch (the
+emulated-code-write / `BTCpu64NotifyMemoryWrite` work that `armada-os/armada`
+carries alongside FEX 0011/0027).
+
+**This explains every symptom chased in §10–§14.** The JVM is never terminated
+*by Java* — the *host* process dies inside a signal handler:
+
+| observation | explanation |
+| --- | --- |
+| `checkExit` never fires; no uncaught handler; no shutdown hook | no Java-level exit was ever called |
+| JFR `dumponexit` gives a 0-byte file and no chunks anywhere | there was no JVM shutdown or managed exit |
+| no `hs_err_pid*.log` | HotSpot's own handler never ran |
+| the wrapper reports a "clean" end (rc=0, FEX `SMC-TERM status: 0`) | the host died by signal; wine's teardown looks orderly |
+| the game "restarts" after the failure | Steam / the launcher relaunches after the crash |
+| FEX-side signals are all benign (19–38 pass-throughs, no `SMC-WRITE`) | ordinary JIT work; the faults are safepoint polls |
+| identical depot + Proton on x86-64 works | no arm64ec wine, no `segv_handler` SMC path |
+
+The last Java stack an instrumented agent saw (200 ms before the crash) was the
+render thread in `GL43C.glMultiDrawElementsIndirect` ← `InstancedCloudRenderer` ←
+`InGame.render` — what a *host*-side crash looks like from inside the JVM: it only
+says what the renderer was doing, not what faulted.
+
+### 15.1 What is still missing, and the next experiment
+
+The guest exception that *triggered* the dispatch is not yet identified. The
+instrumented FEX already logs it when `FEX_TRACE_SMC=1`:
+`Passing through exception fault: <addr> host_pc: <pc> guest_rip: <rip>` — the
+last such line before the core dump is the trigger, and `guest_rip` can be
+attributed to a module from FEX's own `Load module <name> (<hash>): <base>` lines
+in the same log. (In the crash run those detail lines were off because the run
+did not export `FEX_TRACE_SMC=1`; note the last JNI library loaded before death
+was `liblz4-java<…>.so`, and the interaction is co-op/networking.)
+
+For upstream the actionable part is the patch itself: `segv_handler+0x12c`
+(`0x41c4c`) runs after `virtual_handle_emulated_code_write` reports "not handled"
+and dereferences `NtCurrentTeb()`'s result; the fault means the handler ran on a
+thread whose TEB pointer was unusable (or the patch left state it later relies on
+inconsistent).
+
+### 15.2 Harness pitfalls worth remembering (these cost hours)
+
+1. **The guest's stdout/stderr never reach the caller** through Proton/wine (even
+   `java.exe -version` yields zero bytes while exiting 0). Write to a *file*
+   (`-Dprobe.out=Z:/…`), appending per step so a crash keeps the earlier output.
+2. **`-javaagent` cannot load when the launcher creates the JVM.** `EdenCrafters.exe`
+   uses `JNI_CreateJavaVM`; when the JVM then loads `jre\bin\instrument.dll`
+   dynamically, wine cannot resolve its `java.dll`/`jli.dll` imports
+   (`err:module:import_dll … not found`) and the JVM aborts before the game's
+   first log line. Running the same jar with `jre/bin/java.exe` preloads
+   `java.dll`, and the agent loads.
+3. **The game only tees stderr to `edencraftersErrorLogs.txt` if that file already
+   exists at launch** (`DesktopLauncher.main`). Delete it and exceptions vanish.
+4. **`edencraftersLogs.txt` is truncated per session** (`new PrintStream(...)`), so
+   the failure state is erased ~10 s later by the restart. A 1 Hz md5-based
+   sniffer of both logs preserves it.
+5. `JAVA_TOOL_OPTIONS` *is* honoured by the launcher's JVM, but `-Xlog:…:file=Z:/…`
+   is not (the `-Xlog` parser splits on `:`); `-XX:` options with `Z:/` paths are fine.
+6. JFR is useless for this class of bug — but `-XX:StartFlightRecording` did prove
+   that *no* JVM shutdown happened.
+7. **`coredumpctl` is the high-value tool on this device** (no strace/ltrace/perf/gdb),
+   and `tools/core-dump-map.py` maps a crash PC to its module without a debugger.
+
+### 15.3 Tooling added (reusable)
+
+| tool | purpose |
+| --- | --- |
+| `probes/fex-cpu-probe/CpuProbe.java` | differential CPU/JIT conformance probe, 13 sections (§14) |
+| `probes/fex-cpu-probe/SteamProbe.java` | headless JNI/native-boundary probe: loads the depot's Steamworks JNI, `runCallbacks` loop, zip/IO/mmap/threads/GC/stack-overflow |
+| `probes/fex-cpu-probe/ExitDumpAgent.java` (+ `exitdump.jar`) | `-javaagent` hooking `SecurityManager.checkExit`, uncaught exceptions, shutdown, and periodic all-thread snapshots |
+| `probes/fex-cpu-probe/{ExitProbe,HelloProbe}.java` | agent/probe self-tests |
+| `probes/fex-cpu-probe/{probe-guest,probe-matrix,eden-agentjava,eden-agentjava-errlog,eden-jfr,eden-exitdump}.sh` | run any Java (or the game) through the stock Steam chain, with file output |
+| `tools/core-dump-map.py` | core-dump PC → module+offset, faulting registers, stack scan |
+| `tools/run-under-pty.py`, `tools/fex-trace-instrument.py`, `tools/fex-rebuild.sh`, `tools/armada-proton-build.sh` | console/pty, FEX instrumentation, FEX/Proton rebuilds |
+| `artifacts/eden-fex-debug/wine-crash-evidence.txt` | the five `coredumpctl info` summaries + the core mapping |
+
+### 15.4 Issue draft (armada-os/armada — the wine patch / armada-proton)
+
+> **Title:** `armada-proton: wine aarch64-unix ntdll.so segv_handler faults while
+> dispatching a guest exception (Eden Crafters 2570210 co-op)`
+>
+> **Environment:** Odin 3, Armada `20261214.f3f57ca`, kernel 7.2.6, SM8750;
+> `armada-proton 11.0-20261203-6` *and* a self-built `-7` from `main` (FEX patches
+> 0001–0024 enabled). Game: Eden Crafters `2570210` (Windows depot, Oracle JDK
+> 17.0.2, LibGDX 1.12.1, steamworks4j 1.9.0) launched through the stock Steam
+> chain (`armada-game-launch → steam-launch-wrapper → reaper → SLR4 → proton`).
+>
+> **Symptom:** a few seconds after a co-op interaction the game disappears with
+> no message. No Java-level exit (`SecurityManager.checkExit` hooked and never
+> fired), no uncaught exception, no JVM shutdown hook, no JFR recording (0-byte
+> file even with `dumponexit`), no `hs_err_pid*.log`. The process "exits 0"
+> from the wrapper's point of view. Steam relaunches the app afterwards. The same
+> depot + Proton on x86-64 works, so the game and its DLLs are not implicated.
+>
+> **Root cause (core dumps):** `coredumpctl` holds a SIGSEGV core for every
+> failure, all with an identical crash site:
+>
+> ```
+> PID 579854 (java.exe)  Signal: 11 (SEGV)
+> Stack trace of thread 579988:  #0 = #1 = 0x0000ffff917c1c4c
+> ```
+>
+> which maps to `…/armada-proton/files/lib/wine/aarch64-unix/ntdll.so+0x41c4c`
+> (`tools/core-dump-map.py`), i.e. **inside `segv_handler`** (symbol table:
+> `segv_handler` = `0x41b20..0x41f44`, crash at `segv_handler+0x12c`). The five
+> cores differ only by ASLR base (`…8cac1c4c`, `…aa071c4c`, `…88e31c4c`,
+> `…ace71c4c`, `…917c1c4c`) — a deterministic fault. Registers at the fault:
+>
+> ```
+> x24 = 0x00000000c0000005   (the guest STATUS_ACCESS_VIOLATION being dispatched)
+> x30 == pc, x8 = 0x0000ffff91875000, sp = 0x0000fffd19dabfb0
+> ```
+>
+> Disassembly of the crash path:
+>
+> ```
+> 41c3c:  bl   virtual_handle_emulated_code_write    <- static; not in upstream wine
+> 41c40:  cbnz w0, 41f28                             ; "handled?" -> branch away
+> 41c44:  ldr  x22, [x19, #432]
+> 41c48:  bl   NtCurrentTeb
+> 41c4c:  ldr  x8, [x0, #936]                        <- fault: x0 (TEB) unusable
+> ```
+>
+> **Ask (with the source):** `dlls/ntdll/unix/signal_arm64.c:1182` calls
+> `virtual_handle_emulated_code_write()` (`dlls/ntdll/unix/virtual.c:5258`) and,
+> when it declines, continues into `handle_syscall_fault()`/`setup_exception()`,
+> which use `NtCurrentTeb()` - and on this crash the core shows `x0 = 0` (NULL
+> TEB) at the dereference, with `x18 = 0x711` (a *guest* value) in the platform
+> register. Can that path run on an emulated (FEX/arm64ec) thread context where
+> the TEB register no longer holds a TEB, and should it fall back to the thread
+> data / pass the exception through instead? Separately,
+> `virtual_handle_emulated_code_write()` takes `virtual_mutex` inside a signal
+> handler, which is unsafe if the interrupted thread holds it.
+>
+> **Attachments:** `artifacts/eden-fex-debug/wine-crash-evidence.txt` (the five
+> `coredumpctl info` summaries + the core mapping), `tools/core-dump-map.py`,
+> and a `FEX_TRACE_SMC=1` capture showing the triggering guest exception.
+
+### 15.5 The exact defect (source level)
+
+The patched tree is still on the device (`~/armada-build/tmp/proton-build/src-wine`),
+so both halves of Armada's change can be read:
+
+```c
+/* dlls/ntdll/unix/virtual.c:5258  (new function, arm64ec-only) */
+BOOL virtual_handle_emulated_code_write( void *addr )
+{
+    if (!is_arm64ec()) return FALSE;
+    mutex_lock( &virtual_mutex );   /* comment claims this is safe in a signal handler */
+    if ((view = find_view( page, host_page_size )) && …)
+    { … set_page_vprot_bits( page, host_page_size, VPROT_WRITE, 0 );
+      ret = !mprotect_range( page, host_page_size, 0, 0 ); }
+    mutex_unlock( &virtual_mutex );
+    if (ret) queue_emulated_code_write( page, host_page_size );
+    return ret;
+}
+
+/* dlls/ntdll/unix/signal_arm64.c:1182  (call site, inside segv_handler) */
+    if (rec.ExceptionCode == STATUS_ACCESS_VIOLATION &&
+        rec.ExceptionInformation[0] == EXCEPTION_WRITE_FAULT &&
+        is_inside_syscall( SP_sig(context) ) &&
+        virtual_handle_emulated_code_write( siginfo->si_addr ))
+        return;
+    if (handle_syscall_fault( context, &rec )) return;   /* <-- crash is in here */
+    setup_exception( context, &rec );
+```
+
+which is exactly the disassembly already quoted: `bl virtual_handle_emulated_code_write`
+→ `cbnz w0, …` (taken only when it *handled* the write) → fall through to the
+`handle_syscall_fault`/`setup_exception` path → `bl NtCurrentTeb` → fault.
+
+Re-reading the real registers out of the core (`coredumpctl dump` + a
+registers-only variant of the mapper):
+
+```
+x0 = 0x0            <-- what NtCurrentTeb() returned inside the signal handler
+x18 = 0x711         <-- the ARM64 platform/TEB register holding a *guest* value
+x8 = 0xffff91875000, x19..x21 = stack-ish pointers, sp = 0xfffd19dabfb0
+pc = 0xffff917c1c4c  (ldr x8, [x0, #936])   pstate = 0x80001000
+```
+
+So the handler dereferenced a **NULL TEB** (`ldr x8, [x0,#936]` with `x0 == 0`).
+`x18 = 0x711` is the guest's (FEX-emulated x86-64) value, i.e. the handler ran in a
+context where the register wine uses for the TEB no longer holds one — the classic
+arm64ec/FEX hazard. Nothing in the *guest* is at fault: wine's own exception
+dispatch is what dies, which is why the JVM never sees an exit path.
+
+Two things for upstream to review:
+
+1. `segv_handler`'s new branch runs `NtCurrentTeb()` on the *decline* path — i.e.
+   the handler continues into `handle_syscall_fault()`/`setup_exception()` with
+   whatever the emulated context left in the TEB register. A guard that falls back
+   to the thread data (or passes the exception through) when the TEB is unusable
+   would turn a hard kill into a diagnosable path.
+2. `virtual_handle_emulated_code_write()` takes `virtual_mutex` **inside a signal
+   handler**; if the interrupted (or another) thread already holds it, that is
+   deadlock/undefined behaviour even on the success path.

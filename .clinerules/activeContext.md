@@ -86,6 +86,36 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-15 (later): **Eden Crafters root cause found - it is wine, not FEX.**
+  `coredumpctl` (no strace/gdb on the device, but systemd-coredump is on) held a
+  SIGSEGV core for every failure; all five share one crash offset,
+  `files/lib/wine/aarch64-unix/ntdll.so+0x41c4c` = `segv_handler+0x12c`
+  (`segv_handler` = 0x41b20..0x41f44), with `x24 = 0xc0000005` (the guest AV
+  being dispatched) and `pc == lr`. The instruction before the fault is
+  `bl virtual_handle_emulated_code_write` (0x66020, a *static* function upstream
+  wine lacks = Armada's FEX/SMC wine patch); after it returns "not handled",
+  `bl NtCurrentTeb` + `ldr x8,[x0,#936]` faults with **`x0 = 0` (NtCurrentTeb
+  returned NULL) and `x18 = 0x711` (a *guest* value)** - i.e. wine's handler ran
+  in an emulated arm64ec/FEX context where the platform register holds no TEB.
+  Sources in the patched tree: `dlls/ntdll/unix/virtual.c:5258`
+  (`virtual_handle_emulated_code_write`, takes `virtual_mutex` inside the
+  handler) and `dlls/ntdll/unix/signal_arm64.c:1182` (the call site in
+  `segv_handler`). That single crash explains every symptom: no `checkExit` / uncaught
+  handler / shutdown hook (no Java exit API at all), 0-byte JFR `dumponexit`, no
+  `hs_err`, the wrapper's "clean rc=0", the game's self-restart, and why the
+  same depot + Proton on x86-64 is unaffected. New tooling:
+  `probes/fex-cpu-probe/` (`CpuProbe` differential probe, `SteamProbe`
+  JNI/native-boundary probe, `ExitDumpAgent` `-javaagent`, `ExitProbe`, run
+  scripts) and `tools/core-dump-map.py`. Harness lessons: the guest's
+  stdout/stderr never reach the caller (write files on `Z:`); `-javaagent`
+  cannot load when `EdenCrafters.exe` creates the JVM (wine cannot resolve
+  `instrument.dll`'s `java.dll`/`jli.dll`) but works with `jre/bin/java.exe`;
+  the game tees stderr to `edencraftersErrorLogs.txt` only when that file
+  pre-exists; it truncates `edencraftersLogs.txt` every session (a 1 Hz sniffer
+  preserves the failure region); `JAVA_TOOL_OPTIONS` is honoured but
+  `-Xlog:...:file=Z:/...` is not. Write-up: `doc/plans/eden-fex-crash.md`
+  §14 (FEX exonerated for JIT semantics), §15 (+ §15.4 issue draft).
+
 - 2026-12-15: **First Odin 3 session + Eden Crafters FEX crash capture, and
   `--fex-debug` grew teeth for Proton/arm64ec.** AYN Odin 3 (`armada@odin3`,
   Armada `20261214.f3f57ca`, kernel 7.2.6, 8 CPUs/14.9 GB, Adreno 830, Game
@@ -470,9 +500,11 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
    the Odin 3 the stock FEX+Proton path reproduces the reported crash
    (`SteamException: Couldn't retrieve callback method` from the depot's
    `libs/steamworks4j64.dll` in `SteamAPI_runCallbacks`), and `--fex-debug` now
-   captures that path properly (see the 2026-12-15 entry). Next: finish that bug
-   report, then E3 on the device (native JVM single-player, save bridge,
-   measurement) and E4's two-client co-op test. See
+   captures that path properly (see the 2026-12-15 entry). Root cause is now known (latest 2026-12-15 entry): **wine's host
+   `ntdll.so` `segv_handler` segfaults while dispatching a guest exception**, in
+   Armada's FEX/SMC wine patch path. Next: file the §15.4 report, capture the
+   triggering guest exception with `FEX_TRACE_SMC=1`, then E3 (native single-player,
+   save bridge, measurement) and E4's two-client co-op test. See
    `doc/plans/target-eden-crafters.md`.
 2. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
    `just measure-intel 90`) after any launch/jar/Steamworks change,

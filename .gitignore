@@ -44,3 +44,5 @@ swapper/target/
 
 # fex-cpu-probe compiled classes
 probes/fex-cpu-probe/out/
+# fex-cpu-probe built agent jar
+probes/fex-cpu-probe/exitdump.jar
