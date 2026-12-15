@@ -86,6 +86,94 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-15: **First Odin 3 session + Eden Crafters FEX crash capture, and
+  `--fex-debug` grew teeth for Proton/arm64ec.** AYN Odin 3 (`armada@odin3`,
+  Armada `20261214.f3f57ca`, kernel 7.2.6, 8 CPUs/14.9 GB, Adreno 830, Game
+  Mode) now has a `nativizer` build; Eden Crafters (`2570210`, SD-card library,
+  Proton `armada-proton` 11.0-20261203-6, `STEAM_COMPAT_DATA_PATH=…/compatdata/2570210`)
+  reproduces its crash under the stock FEX+Proton path:
+  `com.codedisaster.steamworks.SteamException: Couldn't retrieve callback method`
+  at `SteamAPI.runCallbacks` (game's `libs/steamworks4j64.dll`) after the user
+  clicks a few co-op-related buttons. nativizer drove the *exact* Steam launch
+  chain (`armada-game-launch → steam-launch-wrapper → reaper SteamLaunch → SLR4
+  `_v2-entry-point` → proton waitforexitandrun → EdenCrafters.exe`) in observation
+  mode: `gamescope_focus=2570210` for 100% of samples, 30.3 fps avg, 2.11 cores,
+  2.18 GB RSS, 181 samples, `child_exit=0`.
+  **Platform finding that changes the tool:** Proton's ARM64 x86 emulator is
+  `libarm64ecfex`/`libwow64fex` *inside* Wine and it ignores `FEX_*` env vars and
+  the on-disk `share/fex-emu/Config.json`; Armada documents `FEX_APP_CONFIG` as
+  the only channel it reads, and even that is not used to open `OutputLog` (no
+  process held the file; `fex.log` stayed 0 bytes). So `--fex-debug` now merges
+  `SilentLog`/`OutputLog` + the isolation keys into `FEX_APP_CONFIG` when present
+  (restoring the launcher's copy at exit), records `fex_app_config_patched`,
+  `fex_log_bytes`/`fex_log_note`, and only logs `fex.log` when the build honours
+  it. `env.txt` gained `FEXGetConfig --all-emu-info`, cwd, an allowlisted
+  FEX/Proton/Steam environment (never `SteamUser`/`SteamAppUser`), and the compat
+  tool version + `lib*arm64ecfex.dll` SHA-256 (the FEX build a report must name).
+  `finish()` now also collects `PROTON_LOG`'s `~/steam-<appid>.log`, a fresh
+  `FEX_APP_CONFIG`, and `hs_err_pid*.log` from the game cwd.
+  **New tool:** `tools/redact-fex-capture.py` (SteamID shapes, persona
+  `name (7656…)`, `SteamUser=`/`SteamAppUser=`, e-mails, home paths; reports what
+  it changed) because a raw capture contains personal data.
+  Also found: Eden already runs Armada's **`compatible` FEX profile**
+  (`fexProfile: compatible` in `/etc/armada/game-tweaks.json`: `Multiblock=0`,
+  full vector/memcpy TSO, precise x87) and still crashes — so the failure is
+  probably *not* a JIT/TSO emulation bug. 70 Rust tests, clippy clean, aarch64
+  cross-built via the devcontainer image in podman (the host has no cross gcc).
+  Raw captures: `artifacts/eden-fex-debug/run1/` (git-ignored).
+  **Second run (same day, after the config merge):** the FEX log is real —
+  `SilentLog` via `FEX_APP_CONFIG` produced **139,330** `D <tid> …` FEX lines
+  in `proton.log` (8 MB extracted as `fex-from-proton.log`): 63,411 "Handled
+  self-modifying code" (normal for HotSpot), **6,032 "Call-ret stack
+  inbalance"**, 21 dispatched guest AVs, and a final `Passing through
+  exception` for a guest AV at `rip=0x112B4ADD` reading `0x092E0000` in a
+  region Wine calls "unknown module" (anonymous → JVM code cache) with bogus
+  unwind metadata; the process then shut down cleanly with **no**
+  `hs_err_pid*`, no new `edencraftersErrorLogs.txt` entry and no `.mdmp`.
+  `tools/redact-fex-capture.py` on the publish bundle reported persona ×3,
+  SteamID64 ×1 and home paths ×29 with clean residual checks. Write-up:
+  `doc/plans/eden-fex-crash.md`.
+  **O0 isolation fails on this build:** with `--fex-debug=jit`
+  (`Multiblock=0,O0=1` merged into `FEX_APP_CONFIG`) the launcher exits after
+  5.6 s and FEX logs `C000001D` (STATUS_ILLEGAL_INSTRUCTION) at guest
+  `0x1400024D0` (`steam.exe+0x24D0`), then a `C0000005` in `ntdll.dll`
+  (`artifacts/eden-fex-debug/run3-o0/`) — so the JIT cannot be disabled to
+  bisect. (First attempt showed the same but with a duplicate `Multiblock` key;
+  the merge now *replaces* existing keys — fixed + unit-tested — and the
+  result was unchanged.)
+  **SMC isolation matrix (new `--fex-debug=mtrack|nosmc|mprotect|nol2|nodisk|
+  validate` modes):** plain = silent exit after ~178 s with the final guest AV
+  `0x112B4ADD` inside an FEX SMC interval; `mtrack` = same regime (142 s);
+  `nosmc` = **dies in 16.7 s** (AV at `0x9304CCF`, JVM stub region) — so SMC
+  invalidation is required *and* is where the corruption happens.
+  **The linked Armada commit is already installed:** `armada-os/armada@67826dd`
+  adds FEX 0011 + wine 0027, and `armada-proton 11.0-20261203-6` already exports
+  `BTCpu64NotifyMemoryWrite` (libarm64ecfex.dll, ntdll.dll) and
+  `BTCpuNotifyMemoryWrite` (libwow64fex.dll, wow64.dll). So it is a *remaining*
+  hole; patches 0012–0024 (JIT-context locking around the self-write
+  notification, abandoned compile maps, breakpoints) are NOT in `-6`
+  (`RELEASE.env` says `-7`). Armada's own build path is running natively on the
+  Odin 3 (`git clone armada-os/armada` + `packages/build-local.sh
+  armada-proton` in Valve's `steamrt4/sdk/arm64-llvm` image, 5.5 GB, ~2.6 GB of
+  Proton submodules fetched, then one `make all`); output
+  `packages/armada-proton/out/armada-proton/`, install by moving `-6` to
+  `armada-proton-11.0-20261203-6.bak`. Write-up:
+  `doc/plans/eden-fex-crash.md` (§6a/§6b/§7.1).
+  **`-7` built and installed on the device; still fails.** Built
+  `experimental-11.0-20261203b-armada-11.0-20261203-7` from `main` (FEX patches
+  0001–0024) with Armada's own `build-local.sh` in Valve's SDK image (native
+  arm64 podman; ~40 min once the tree existed), installed over `-6` (backup:
+  `compatibilitytool.d/armada-proton-11.0-20261203-6.bak`); `libarm64ecfex.dll`
+  9c69adce… → f700623a…. Eden fails the same way (108 s, 15 pass-throughs, last
+  rip `0x111B9AC2` inside SMC interval `0x111B0000–0x111C0000`) ⇒ the 0011/0027
+  fix *and* the 0012–0024 series are insufficient. Sharpest signal: **13/15
+  (33/35 with `DisableL2Cache=1`) faults read the same unmapped `0x092E0000`**
+  (0x20000 below the first SMC interval base `0x09300000`) from different JVM
+  code sites. `nol2` dies in 78 s (no help). Added
+  `tools/armada-proton-build.sh` (persistent tree at `~/armada-build/tmp`,
+  `KEEP_SRC` guard) because upstream builds in the ephemeral `--rm` container.
+  Issue draft for armada-os/armada is §9 of `doc/plans/eden-fex-crash.md`.
+
 - 2026-12-13: **Licensing READMEs for the native-override bundles.** Added
   `README.md` to each library root under `swapper/native-overrides/`
   (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub`), summarizing the licenses
@@ -333,10 +421,14 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 ## Next Steps (ordered)
 
 1. **Eden Crafters (Windows-only Java):** E1 (launcher/payload registry/run
-   root) and E2 (ARM64 LWJGL/LibGDX/Matrix4/steamworks4j payloads) are done; the
-   next step is E3 on the Steam Frame (single-player, save bridge, measurement),
-   then E4's two-client co-op test with the new `SteamNetworkingSockets`
-   natives. See `doc/plans/target-eden-crafters.md`.
+   root) and E2 (ARM64 LWJGL/LibGDX/Matrix4/steamworks4j payloads) are done. On
+   the Odin 3 the stock FEX+Proton path reproduces the reported crash
+   (`SteamException: Couldn't retrieve callback method` from the depot's
+   `libs/steamworks4j64.dll` in `SteamAPI_runCallbacks`), and `--fex-debug` now
+   captures that path properly (see the 2026-12-15 entry). Next: finish that bug
+   report, then E3 on the device (native JVM single-player, save bridge,
+   measurement) and E4's two-client co-op test. See
+   `doc/plans/target-eden-crafters.md`.
 2. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
    `just measure-intel 90`) after any launch/jar/Steamworks change,
    `just measure-syx 20 5` for the second LWJGL target, and

@@ -104,7 +104,17 @@ fallback reasons and developer variables: `doc/user-guide.md`.
 If the suspicion is a **FEX-Emu bug** rather than a swap failure, add
 `--fex-debug` (`--fex-debug=jit|tso|thunks` for the isolation tests): it keeps
 the original FEX path and writes FEX's own log, the game output and the machine
-metadata a FEX maintainer asks for under `~/.local/state/nativizer/fex/`.
+metadata a FEX maintainer asks for under `~/.local/state/nativizer/fex/`
+(including Proton's log, Armada's per-launch FEX config and any `hs_err` file).
+
+On ARM64 SteamOS the x86 emulator is **inside** Proton (wow64/arm64ec
+`libarm64ecfex`), and that FEX ignores `FEX_*` environment variables and the
+on-disk `share/fex-emu/Config.json`; it only reads `FEX_APP_CONFIG`. nativizer
+therefore merges `SilentLog`/`OutputLog` and the isolation keys into that file
+when a launcher provides one (and restores it afterwards). `FEX_OUTPUTLOG`
+alone is a no-op there — pass the launcher itself as the `%command%`, not a
+wrapper in front of it. Redact with `tools/redact-fex-capture.py` before
+publishing a capture.
 
 ## More than one game
 

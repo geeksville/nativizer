@@ -1512,6 +1512,15 @@ fn spawn_supervised(
     }
     report.sync();
 
+    // The side logs (Proton's, a JVM hs_err, Armada's FEX config) can only be
+    // collected once the child has stopped writing them.
+    if let Some(capture) = fex_capture {
+        for (key, value) in capture.finish() {
+            report.set(&key, value);
+        }
+        report.sync_to(&capture.dir().join("run.log"));
+    }
+
     let fallback_reason = if allow_fallback {
         if let Some(marker) = &outcome.marker {
             Some(format!("failure-marker:{marker}"))

@@ -364,7 +364,7 @@ fn usage() {
     println!("  --verbose                   one measurement line per sample");
     println!();
     println!("FEX diagnostics (a suspected FEX-Emu bug, not a nativizer one):");
-    println!("  --fex-debug[=none|jit|tso|thunks]");
+    println!("  --fex-debug[=none|jit|tso|thunks|mtrack|nosmc|mprotect|nol2|nodisk|validate]");
     println!("                              force observation (no swap) and capture FEX's");
     println!("                              log, the game output and machine metadata under");
     println!("                              <state>/fex/<appid>-<epoch>/ (latest: fex/last)");

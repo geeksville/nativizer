@@ -272,9 +272,17 @@ stdout/stderr. Everything lands in
 | --- | --- |
 | `fex.log` | FEX's own output (`FEX_SILENTLOG`/`FEX_OUTPUTLOG`) |
 | `game-output.log` | the game's stdout + stderr |
-| `env.txt` | app id, `uname -rm`, page size, kernel, `FEXGetConfig --version`, `~/.fex-emu/RootFS`, `vulkaninfo --summary` |
+| `env.txt` | app id, `uname -rm`, page size, kernel, `FEXGetConfig --version` and `--all-emu-info`, cwd, the FEX/Proton/Steam/`STEAM_COMPAT_*` environment (allowlisted), `~/.fex-emu/RootFS`, `vulkaninfo --summary` |
+| `proton.log` | `~/steam-<appid>.log` when `PROTON_LOG=1` wrote a fresh one |
+| `fex-app-config.json` | the per-launch `FEX_APP_CONFIG` (Armada OS writes one per run) |
+| `hs_err_pid*.log` | JVM hard-crash files written in the game's cwd during the run |
 | `run.log` | nativizer's launch facts (profile, game dir, decision, exit code) |
 | `README.txt` | the isolation commands and what to attach to an issue |
+
+The capture is raw runtime output: a game's own stdout can contain the Steam
+persona and account id. Run `tools/redact-fex-capture.py <dir> <out>` before
+attaching anything to a public issue (it redacts SteamID forms, the persona,
+e-mail addresses and home paths, and reports what it changed).
 
 MangoHud is **not** injected in this mode (`--fps=mangohud` opts back in), so
 the run stays clean for a reproducer. `NATIVIZER_FEX_DIR=<dir>` moves the
@@ -282,6 +290,25 @@ capture root if the state dir is not writable from the FEX process. nativizer ca
 only configure the command *it* starts; if your launch route wraps nativizer
 itself in FEX, put `FEX_SILENTLOG=0 FEX_OUTPUTLOG=<path>` in the surrounding
 launch options instead.
+
+### Proton / ARM64 SteamOS (the emulator lives inside Proton)
+
+On ARM64 SteamOS the x86 emulator is not `/usr/bin/FEX`: Proton runs x86 code
+through the wow64/arm64ec FEX **DLLs** (`libarm64ecfex`/`libwow64fex`). That
+FEX ignores `FEX_*` environment variables *and* the on-disk
+`share/fex-emu/Config.json`; Armada OS documents `FEX_APP_CONFIG` as the only
+channel it reads. So:
+
+- run nativizer **as the thing `armada-game-launch` execs**, not in front of it
+  (`armada-game-launch <nativizer> --fex-debug --measure <steam-launch-wrapper>
+  …`), so it starts with `FEX_APP_CONFIG` in its environment;
+- when that file exists, `--fex-debug` merges `SilentLog`, `OutputLog` and the
+  isolation keys into it, keeps a copy in the capture as `fex-app-config.json`
+  and restores the launcher's version at exit;
+- a `fex.log` that stays empty (`fex_log_bytes=0`, `fex_log_note`) means this
+  FEX build does not open `OutputLog` at all. Its handful of startup lines then
+  live in `proton.log`; `env.txt` still has the emulation info and the compat
+  tool/FEX library hashes a maintainer needs.
 
 ### Isolate the FEX subsystem first
 
@@ -292,6 +319,18 @@ Rerun the same game through the same launch route with one override at a time:
 | JIT / block linking / regalloc | `nativizer --fex-debug=jit %command%` | JIT or register-allocation bug |
 | strict x86 TSO ordering | `nativizer --fex-debug=tso %command%` | the game relies on x86 memory ordering |
 | host-library thunks | `nativizer --fex-debug=thunks %command%` | bug in FEX's GL/Vulkan/ALSA thunk layer |
+| SMC detection, MTrack | `nativizer --fex-debug=mtrack %command%` | mprotect-based self-modifying-code handling |
+| SMC detection, mprotect | `nativizer --fex-debug=mprotect %command%` | MTrack-based SMC handling is the default |
+| shared L2 code cache | `nativizer --fex-debug=nol2 %command%` | stale host blocks served across cores |
+| on-disk host cache | `nativizer --fex-debug=nodisk %command%` | stale translations from an earlier run |
+| disk-cache validation | `nativizer --fex-debug=validate %command%` | cache entries need validating before use |
+
+The SMC/L2/disk-cache tests matter most for **JVMs**: HotSpot rewrites generated
+code constantly (inline caches, nmethods), so FEX's invalidation path
+(write-protect the guest page, discard the host translation, re-translate) is
+exercised thousands of times per minute. See `doc/plans/eden-fex-crash.md` for a
+worked example where the faulting guest `rip` sits inside one of FEX's own SMC
+intervals.
 
 `--fex-test MODE` is the same thing (`--fex-debug` is implied). The exact env
 sets are `FEX_MULTIBLOCK=0 FEX_O0=1`, `FEX_TSOENABLED=1
