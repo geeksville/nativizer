@@ -1268,3 +1268,163 @@ megadriver come from the same build* (LD_LIBRARY_PATH order supplies both).
 Artifacts on the device: `~/mesa-fix/` (both libraries; the last test used main's
 `libGL` + megadriver), `~/mesa-build/` (both source trees + objects, incremental
 rebuilds ~1 min). Bug drafts: `doc/bug-reports/`.
+
+### 17.2 Proof by diagnostic builds: it is a use-after-free of the submit (2026-12-15)
+
+Three env-gated diagnostic patches in the 26.3.1 tree (leaks, on purpose; each used
+only to answer "is this state still in use?"), each tested with one in-game action:
+
+```c
+/* src/freedreno/drm/freedreno_ringbuffer_sp.c — fd_submit_sp_destroy() */
+   if (getenv("FD_KEEP_BO_TABLE")) {
+      /* leak on purpose */
+   } else {
+      _mesa_hash_table_destroy(fd_submit->bo_table, NULL);
+      _mesa_hash_table_destroy(fd_submit->suballoc_bo_table, NULL);
+   }
+
+/* src/gallium/drivers/freedreno/freedreno_batch.c:208 */
+   if (!getenv("FD_KEEP_SUBMIT"))
+      fd_submit_del(batch->submit);
+
+/* src/util/hash_table.c — hash_table_search(), placed before any deref of ht */
+   if (!ht->table)
+      return NULL;
+```
+
+| build (installed into `~/mesa-fix/`) | result |
+| --- | --- |
+| 26.3.1 as shipped | SIGSEGV `hash_table_search+0x84` ← `fd_ringbuffer_sp_attach_bo_nonobj+0x94` |
+| Mesa main (27.0.0-devel) | identical (same two functions, same `fd_bo` hash) |
+| correctly-placed `hash_table_search` guard, diagnostics off | crashes **earlier** (the guard reads a freed `ht`) |
+| `FD_KEEP_BO_TABLE=1` | **reaches real gameplay** (a couple of seconds) then dies |
+| `FD_KEEP_BO_TABLE=1 FD_KEEP_SUBMIT=1` | **plays properly, no crash at all** |
+
+So the batch teardown (`freedreno_batch.c:208 fd_submit_del`) frees the submit and
+its two hash tables while the threaded-context worker still has queued driver calls
+that emit relocations through that batch's rings; keeping them alive removes every
+crash. **The fix is a deferral/fence of the submit teardown relative to the tc
+worker** (proposal in `doc/bug-reports/mesa-freedreno-submit-bo-table-uaf.md`).
+
+Note the guard result is worth keeping in the record: it shows the *first* deref of
+`ht` is already on freed memory, so no guard inside `hash_table_search()` can help -
+the earlier §16.2 idea was a dead end (its mis-anchoring in the tree is also why the
+first guard test looked like a plain negative).
+
+State on the device: `~/mesa-fix/libgallium-26.3.1.so` = the 26.3.1 build with all
+three diagnostics compiled in (both env gates verified by `grep -a`), the game runs
+crash-free with `FD_KEEP_BO_TABLE=1 FD_KEEP_SUBMIT=1`; `~/mesa-build/` holds the
+26.3.1 and main trees, so a real fix can be coded and A/B'd in minutes.
+
+### 17.3 Fix option 1 (defer/fence) vs option 2 (submit refcount): the two compared
+
+Read out of the tree at `/tmp/msrc/mesa-26.3.1` (26.3.1) before choosing:
+
+| | **1. defer/fence the teardown** | **2. refcount the submit for its rings** |
+| --- | --- | --- |
+| what it changes | *when* the batch/submit is freed relative to the tc worker | *who* keeps the submit alive (rings hold a ref) |
+| cures this crash? | **yes** | **no** (see below) |
+| covers | rings, submit, BO arrays, slab pool, tables | only the submit struct + its tables |
+| size | ~20-40 lines across `freedreno_batch.c` / `drm/` | ~5 lines in `src/freedreno/drm/` |
+| new tc API | none - public `tc_unflushed_batch_token` + `threaded_context_flush()` already exist and are used by `freedreno_fence.c:48` | none |
+| risk | touches a hot ownership path; app-thread teardown may block on the *worker* queue (CPU-side, not the GPU fence); needs care with `screen->lock`/`_locked()` and the deferred-submit list | cycle: `fd_submit->suballoc_ring` refs its own submit (`freedreno_ringbuffer_sp.c:151`) so that ring must be carved out; refcount is atomic already (`fd_submit_ref`/`fd_submit_del`) |
+| upstream fit | the shape a Mesa reviewer is likely to want (matches tc's deferred-destroy model) | useful hardening; would likely be asked to come *with* option 1 |
+
+**Why 2 alone cannot work** (the part that is easy to miss): the batch frees its own
+rings *before* the submit (`freedreno_batch.c:188-206` then `:208`), and
+`fd_ringbuffer_sp_attach_bo_nonobj()` asserts the ring is non-object - non-object
+rings are only ever created from a submit (`fd_submit_sp_new_ringbuffer()`), so the
+ring the worker is walking is freed in the same teardown. Refcounting the submit
+from its rings would drop that ref in the very same `fd_ringbuffer_del()` calls, so
+the submit still dies at the same instant; the stale read of `ring->u.submit` (freed
+slab memory) then still reads a dead submit. Only *deferring* the teardown makes
+both the ring memory and the submit live while the worker finishes - which is
+exactly the state our leaked-submit diagnostic created (and why it ran clean).
+
+**Chosen path:** implement option 1 (token per batch/submit + `threaded_context_flush()`
+before freeing, everything still outstanding released at context destroy where tc has
+already drained), and carry option 2 only if the reviewer asks for the invariant to
+be enforced; keep the env-gated leak as the A/B control. The `tools/mesa-fix-build.sh`
+incremental loop (~1-2 min) plus the one-click in-game trigger is the test harness:
+crash -> fix -> crash-free *and* stable RSS (the leak control must grow RSS, the real
+fix must not).
+
+### 17.4 Fix-1 attempts on the device: what was rejected and what is still missing (2026-12-15)
+
+**Attempt A - drain via the frontend flush at teardown (rejected).**
+`fd_batch_tc_barrier()` called `tc->base.flush(&tc->base, NULL, 0)` (a non-async flush,
+which makes threaded_context `tc_sync()` the queue and then runs the driver flush
+inline) from the unlocked window in `__fd_batch_destroy_locked()`. Result on device:
+immediate GLFW/GL "failed to clear current context" + early crash. Cause: the
+batch-teardown path is re-entrant with batch maintenance (`fd_context_flush()` itself
+drops a batch reference via `fd_batch_reference(&batch, NULL)`), so calling the
+frontend flush from there runs driver work at an arbitrary point. Dead end - the
+frontend flush is not a legal drain primitive here.
+
+**Attempt B - defer `cleanup_submit()` to the next driver flush (built, tested, not
+sufficient).** `tools/mesa-fix-teardown-defer.py` splits `__fd_batch_destroy_locked()`
+into a locked prelude plus `__fd_batch_destroy_tail()` (rings + subpasses + submit +
+free), and when the context is threaded queues the batch on `ctx->deferred_batches`
+(mutex-protected, new `struct fd_batch::deferred_node`). The queue drains at the top of
+`fd_context_flush()`, which is safe by construction: on the tc worker all earlier
+recorded calls have already executed, and in the synchronous path `tc_sync()` has just
+executed every recorded call (queued *and* unflushed). Build was clean and installed
+(`libgallium-26.3.1.so` 24,665,232 B / 14:45), diagnostics off - **the game still
+crashes exactly like the stock driver at the co-op action.**
+
+**Why B is not enough (the remaining gap).** Deferring the *batch's* teardown only
+postpones the explicit `fd_ringbuffer_del()`/`fd_submit_del()` calls. The submit is
+reference-counted, and `fd_submit_sp_destroy()` - which frees the submit's ring slab
+pool and **both BO hash tables** - runs on *any* last-unref, not only from
+`cleanup_submit()`. So while the worker is still emitting relocations the submit can
+still be destroyed by another ref drop, which also recycles the ring objects out from
+under it. That matches the earlier diagnostics: leaking `bo_table` alone still crashed;
+leaking the *submit* (i.e. preventing every free of it, not just the batch's) removed
+every crash.
+
+**Conclusion: the fix is deferral plus submit lifetime coverage.**
+1. keep the deferred `cleanup_submit()` (Attempt B's shape: frees at the next driver
+   flush - a point where no recorded call can still reference the batch), and
+2. give the *rings* a reference on their submit, taken in
+   `fd_submit_sp_new_ringbuffer()` and dropped in `fd_ringbuffer_sp_destroy()`, so a
+   live ring pins the submit (and therefore its tables and ring pool). Carve out
+   `FD_RINGBUFFER_STREAMING` (the submit's own suballoc ring already refs back through
+   `fd_submit->suballoc_ring`, which `fd_submit_suballoc_ring_bo()` sets from an
+   `fd_ringbuffer_ref()` - otherwise the pair is a reference cycle and the submit is
+   never freed).
+Fix 2 alone is not a cure (the ring is freed in the same teardown), and Fix 1 alone is
+not a cure either (tested above) - together they cover both orderings.
+
+Device state: `~/mesa-build/mesa-26.3.1` has Attempt B applied (with by-hand placement
+fixes: the helper must precede the function's `void`, `struct fd_batch::deferred_node`
+must exist, and `__fd_batch_destroy_tail()` needs a forward declaration - the repo
+script still needs those three fixes) and builds clean; the env-gated leak diagnostics
+are still compiled in, so `FD_KEEP_BO_TABLE=1 FD_KEEP_SUBMIT=1` (what the game is
+running with now) remains the playable control.
+
+### 17.5 RESOLVED on device: fix 1 + fix 2 together (2026-12-15)
+
+The crash is fixed by the *combination*:
+
+* **fix 1** (`tools/mesa-fix-teardown-defer.py`) - the batch's `cleanup_submit()` (rings,
+  subpasses, submit, free) is queued on `ctx->deferred_batches` and released at the top
+  of the next driver flush, so the frees happen after every recorded call that could
+  still reference the batch (worker order, or `tc_sync()` in the synchronous path);
+* **fix 2** (`tools/mesa-fix-submit-pin.py`) - every ringbuffer pins its submit
+  (`fd_submit_ref()` in `fd_submit_sp_new_ringbuffer()`, dropped in
+  `fd_ringbuffer_sp_destroy()`), so **no** last-unref path (`fd_submit_sp_destroy()`
+  frees both BO hash tables *and* recycles the ring slab pool) can destroy the submit
+  while a ring the worker walks is alive.  The submit's own `primary` and
+  `suballoc_ring` are unpinned just before it releases them, which breaks the
+  reference cycle without weakening the guarantee.
+
+Device validation: build 14:52 (drm objects provably recompiled - `freedreno_ringbuffer_sp.c.o`
+and `freedreno_ringbuffer.c.o`), `libgallium-26.3.1.so` installed, diagnostics **off**
+(`FD_KEEP_BO_TABLE`/`FD_KEEP_SUBMIT` unset), game launched, co-op action triggered:
+**no crash, gameplay continues**; `coredumpctl` still shows the 14:46 Attempt-B crash as
+its newest entry (no new core), and the game processes are alive.
+
+For the upstream patch: fold both scripts into one commit, drop the env-gated
+`FD_KEEP_*` diagnostics (keep them as the A/B control described in the bug report), and
+note in the message that leaking the submit+tables removes the crash while each
+mechanism alone is insufficient.

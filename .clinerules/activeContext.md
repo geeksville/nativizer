@@ -86,6 +86,28 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-15 (later 3): **Eden Crafters fixed on device — the cure is a *pair* of changes to
+  Mesa freedreno.** The crash is a use-after-free of `fd_submit` and its two BO hash tables,
+  raced by the threaded-context worker (`gdrv0`). Both halves were built and tested
+  separately, and *each alone fails*: (a) draining via the frontend flush at teardown is
+  re-entrant with batch maintenance (instant GLFW/GL "failed to clear current context" +
+  early crash); (b) deferring only the batch's `cleanup_submit()` to the next driver flush
+  (new `ctx->deferred_batches`, drained at the top of `fd_context_flush()`) still crashes
+  exactly like the stock driver, because `fd_submit_sp_destroy()` runs on *any* last-unref
+  and frees both hash tables *and* the ring slab pool. The fix that works is **(1) the
+  deferred batch teardown *plus* (2) every ringbuffer pinning its submit**
+  (`fd_submit_ref()` in `fd_submit_sp_new_ringbuffer()`, dropped in
+  `fd_ringbuffer_sp_destroy()`, with `primary`/`suballoc_ring` unpinned just before the
+  submit releases them to break the reference cycle). Verified: 127 measurement samples
+  (~2 min) of co-op gameplay, **no crash and no new core dump**. Artifacts:
+  `tools/mesa-fix-teardown-defer.py`, `tools/mesa-fix-submit-pin.py`,
+  `doc/plans/eden-fex-crash.md` §17.4 (attempts) / §17.5 (resolution),
+  `doc/bug-reports/mesa-freedreno-submit-bo-table-uaf.md` (now marked RESOLVED). Device:
+  `~/mesa-build/mesa-26.3.1` + `~/mesa-fix/libgallium-26.3.1.so` (14:52 build), with
+  `FD_KEEP_BO_TABLE=1 FD_KEEP_SUBMIT=1` still available as the leaky A/B control. Next:
+  fold both scripts into one upstream patch (drop the env-gated `FD_KEEP_*` diagnostics)
+  and open the Mesa MR.
+
 - 2026-12-15 (later 2): **Eden Crafters traced to Mesa `hash_table_search()` - the
   wine crash is only the *secondary* failure.** With the guard installed the core
   lands on the true fault: `libgallium+0x53ae6c` = **`hash_table_search`**
