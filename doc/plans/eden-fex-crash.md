@@ -960,3 +960,211 @@ Two things for upstream to review:
 2. `virtual_handle_emulated_code_write()` takes `virtual_mutex` **inside a signal
    handler**; if the interrupted (or another) thread already holds it, that is
    deadlock/undefined behaviour even on the success path.
+
+## 16. Candidate fix, built and tested: wine must not die inside its own handler (2026-12-15)
+
+The guard lives in `tools/wine-segv-teb-guard.py` (applies to
+`dlls/ntdll/unix/signal_arm64.c`), is built/installed by
+`tools/wine-patch-build.sh` (wine's unix ntdll only, ~3 min in the SDK container)
+and was tested on the device:
+
+```c
+static void segv_handler( int signal, siginfo_t *siginfo, void *sigcontext )
+{
+    EXCEPTION_RECORD rec = { 0 };
+    ucontext_t *context = sigcontext;
+    /* A fault on a thread without a TEB cannot be turned into a Windows
+     * exception: the dispatch below dereferences NtCurrentTeb() unconditionally,
+     * and with a NULL TEB that is an instant double fault inside this handler. */
+    if (!NtCurrentTeb())
+    {
+        static const char no_teb[] = "wine: page fault on a thread without a TEB\\n";
+        struct sigaction default_action;
+
+        write( 2, no_teb, sizeof(no_teb) - 1 );   /* ERR_() needs the TEB too */
+        memset( &default_action, 0, sizeof(default_action) );
+        default_action.sa_handler = SIG_DFL;
+        sigaction( signal, &default_action, NULL );
+        raise( signal );
+        return;
+    }
+    DWORD64 esr = get_fault_esr( context );
+```
+
+What the test runs proved (two iterations, each with one in-game co-op action):
+
+1. **Iteration 1** used `ERR_(seh)(...)` for the message. The guard *fired*
+   (the core moved off the old double-fault site) but the process then died in
+   `ntdll.so+0x113a0` = **`__wine_dbg_header`**, i.e. **wine's own logging needs
+   the TEB as well** - which is exactly why this failure had never produced a
+   single log line. Fixed by using a raw `write(2, ...)`.
+2. **Iteration 2** (installed ntdll.so `2df6fb07dc9f`) works as intended:
+
+   ```
+   212014:wine: page fault on a thread without a TEB
+   D 1D0 Handled self-modifying code: pc: 7FE9E4243CFC fault: C7B3888
+   D 1D0 Exception: Code: C0000005 Address: 7FE9E3A10D08
+   D 1D0 Handled self-modifying code: pc: 7FE9E3A10D08 fault: C7B4000
+   wine: page fault on a thread without a TEB
+   ```
+
+   and the new core names the *real* fault instead of the handler:
+   `PID 633569 (java.exe)`, thread 633722, `#0 = 0xfffd11c7ae6c`, which maps to a
+   39 MB anonymous/temp-named executable mapping - **FEX's translated-code
+   (JIT/code cache) region** (`+0x53ae6c`).
+
+**Verdict: the patch is a real, tested improvement but not a cure.** The game
+still dies, because the underlying event is a page fault on a thread wine has no
+TEB for: wine cannot dispatch a Windows exception to it at all. What changed is
+that the failure is now visible (one log line + a coredump at the true fault)
+instead of an unexplained process kill.
+
+Two possible cures, in order of cost:
+
+* **Route the fault to the emulator.** The faulting pc is inside FEX's code
+  region; run with `FEX_TRACE_SMC=1` so the instrumented FEX logs
+  `Passing through exception fault: <addr> host_pc: <pc> guest_rip: <rip>` right
+  before the guard message. If the fault is one FEX itself would handle (e.g. a
+  JVM safepoint poll or an SMC write on a thread FEX owns), wine must not
+  preempt it - the handler should chain to the next disposition rather than
+  re-raise.
+* **Give the thread a TEB.** Make wine lazily initialise thread data (and the
+  arm64ec TEB) for a faulting thread that has none, so the normal SEH delivery
+  works. Bigger and riskier, but it is the only way faults from
+  emulator-owned threads become ordinary Windows exceptions.
+
+Revert at any time: `python3 tools/wine-segv-teb-guard.py --revert`, drop the
+stamps, rebuild with `tools/wine-patch-build.sh`, or simply restore
+`~/armada-build/wine-prev/ntdll.so` over the installed one.
+
+### 16.1 The fault is in Mesa, and `GALLIUM_THREAD=0` converts the crash into a stall (2026-12-15)
+
+Two things happened after the guard made the failure diagnosable:
+
+1. **The fault pc is inside `libgallium-26.3.1.so`, not in FEX-translated code.** The
+   live map settles it: `fffd55740000-fffd57c87000 r-xp … /run/host/usr/lib64/libgallium-26.3.1.so`
+   - the same `0x2547000` mapping (base + `0x53ae6c`) our core reports every run.
+   (My earlier "FEX JIT" reading came from mangled file names in the core's `NT_FILE`
+   notes; `map_files` in `/proc` gives the real path.) The disassembly at
+   `libgallium+0x53ae6c`:
+
+   ```
+   53ae60:  ldr  x1, [x22, #8]     ; table base pointer from a struct
+   53ae64:  umull x0, w19, w26     ; index * stride
+   53ae68:  add  x20, x1, x0       ; element pointer
+   53ae6c:  ldrb w2, [x20, #4]     ; <-- FAULT: flag byte at element+4
+   ```
+
+   with `flock`, `fwrite`, `fflush`, `fileno`, `syscall`, `strcmp`, `__stack_chk_fail`
+   in the same function: a **cache-database table walk**, whose base pointer is
+   null/invalid - which is why the fault address is small and *varies* per run
+   (`0x13c`, `0xdc`, `0x25c`).
+2. **The faulting thread is Mesa's own worker.** The guard's tid lookup names it
+   `java.exe:gdrv0`; the guest side contains no `gdrv` string at all, while
+   `/usr/lib64/libgallium-26.3.1.so` has `gdrv` next to `GALLIUM_THREAD` - i.e.
+   **Mesa's threaded-context worker**, a *host* pthread, which is exactly why it has
+   no wine TEB and why route 2 (give the thread a TEB) is inapplicable (see 15.4).
+
+**Experiments (one in-game co-op action each):**
+
+| experiment | result |
+| --- | --- |
+| clear all caches (505 MB: `fex-emu`, `mesa_shader_cache`, `vkd3d-*`) | still crashes, same pc, `addr=0x25c` |
+| `GALLIUM_THREAD=0 mesa_glthread=false` | **no crash for 9.7 min** (vs ~40 s), no `gdrv0` thread - but the game then *stalls*: render thread parked in a blocking GL call, `game_cpu_cores=0.08`, GPU clock 160 MHz (minimum), RSS 2.76 GB. A crash traded for a hang. |
+
+So Mesa's threaded context is *required* for the crash and disabling it is only a
+diagnostic, not a workaround. Next (experiment 3, staged as
+`~/eden-diag/start-dut-cacheoff.sh`): threading **on** with
+`MESA_SHADER_CACHE_DISABLE=true`, to see whether the cache-DB path alone is the
+trigger while keeping the fast submission path.
+
+**Symbolising it:** the exact source is available
+(`~/armada-src/packages/mesa/BASE.env`: `SRPM=mesa-26.3.1-1.fc46`,
+`SOURCE_URL=https://archive.mesa3d.org/mesa-26.3.1.tar.xz`) and so is the build
+recipe (`packages/mesa/build.sh` + `build-local.sh`, builder image
+`registry.fedoraproject.org/fedora@sha256:0c607236…`, ccache, and
+`ARMADA_MARCH="-march=armv8.2-a+fp16+dotprod+i8mm -mtune=cortex-a78"`). Fedora's
+published debuginfo for 26.3.1 does **not** match the device binary (Armada's own
+march/tuning: `.text` differs at the fault offset, sizes 41,223,776 vs
+41,355,424), so symbols need a build with that recipe (or Armada shipping
+debuginfo, which their packaging does not do). Device lib BuildID:
+`4ccb520c0e9d991774132f23ee55772e7e25effd`.
+
+### 16.2 Named: the crash is inside Mesa's `hash_table_search()` (2026-12-15)
+
+**How it was named without a matching build.** The 16 bytes at the fault site are
+unique in *both* the device binary and Fedora's same-version build:
+
+```
+ldr x1,[x22,#8] ; umull x0,w19,w26 ; add x20,x1,x0 ; ldrb w2,[x20,#4]
+device  libgallium+0x53ae60 (faulting insn at +0x53ae6c)
+fedora  libgallium+0x5426e0
+
+$ addr2line -f -C -e libgallium.debug 0x5426e0
+hash_table_search
+/usr/src/debug/mesa-26.3.1-1.fc46.aarch64/.../src/util/hash_table.c:385
+```
+
+(The instruction pattern carries no build-dependent branch immediates, so it
+survives the differing build flags where a return-address/`bl` pattern does not.)
+
+**The code** (`src/util/hash_table.c:376-400`, identical in Mesa *main*):
+
+```c
+static struct hash_entry *
+hash_table_search(const struct hash_table *ht, uint32_t hash, const void *key)
+{
+   uint32_t size = ht->size;
+   uint32_t start_hash_address = util_fast_urem32(hash, size, ht->size_magic);
+   ...
+      struct hash_entry *entry = ht->table + hash_address;
+      if (!entry->present && !entry->deleted)   /* <-- our fault: entry->present */
+```
+
+Every register in the core matches this function (`ht->table` loaded from the
+struct at +8, per-entry `hash` at +0, `present` at +4, and
+`ht->key_equals_function` called through the struct at +24) - and the fault address
+is `hash_address * entry_size + 4`, which is exactly why it was small and varied
+(`0x13c`, `0xdc`, `0x25c`, `0x31c`).
+
+**What it means.** `hash_table_search()` dereferences `ht->table` with no guard
+for the empty/uninitialised state, and the crash pattern (small *varying* address,
+`size` apparently non-zero so `table` should have been set) points at a **stale or
+uninitialised `ht`**: a hash table that has never been inserted into, or one whose
+owning object was freed / is mid-(re)creation while the threaded-context worker
+uses it. Mesa *main* has the same unguarded code, i.e. this is live upstream, not
+a regression fixed later.
+
+**Experiments (one in-game co-op action each, all at the same pc):**
+
+| env | result |
+| --- | --- |
+| default (`GALLIUM_THREAD` on, `gdrv0` worker present) | SIGSEGV in `hash_table_search` |
+| caches cleared (505 MB) | same |
+| `MESA_SHADER_CACHE_DISABLE=true` (threading on) | same ⇒ the shader cache is incidental |
+| `GALLIUM_THREAD=0 mesa_glthread=false` | **no crash** (>9 min) but the game then stalls (GPU at min clock, 0.08 cores) ⇒ diagnostic only |
+
+**Candidate fixes**
+
+1. *One-liner, upstreamable, defensive:*
+   ```c
+   static struct hash_entry *
+   hash_table_search(const struct hash_table *ht, uint32_t hash, const void *key)
+   {
+      if (unlikely(!ht->table))   /* empty/uninitialised (or raced) table */
+         return NULL;
+      uint32_t size = ht->size;
+   ```
+   This turns the crash into a not-found result. It does not explain *why* the
+table is unusable, so it should be paired with (2).
+2. *The real fix:* find the caller that passes an uninitialised/stale table from
+the threaded-context path. That needs the caller's return address resolved - i.e.
+a **symbolised** libgallium (the device build's `BuildID 4ccb520c…` has no
+published debuginfo; Fedora's debuginfo does not match Armada's ARMADA_MARCH build).
+
+**Testing a fix** needs a Mesa built from the same source with the patch and
+overridden per-process: the consumers link a versioned soname
+(`libgallium-26.3.1.so`), so a locally built library must have its `SONAME` set to
+match and be placed first on `LD_LIBRARY_PATH` (build recipe:
+`~/armada-src/packages/mesa/` + `build-local.sh`; builder
+`registry.fedoraproject.org/fedora@sha256:0c607236…`).

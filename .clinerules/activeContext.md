@@ -86,6 +86,33 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-15 (later 2): **Eden Crafters traced to Mesa `hash_table_search()` - the
+  wine crash is only the *secondary* failure.** With the guard installed the core
+  lands on the true fault: `libgallium+0x53ae6c` = **`hash_table_search`**
+  (`src/util/hash_table.c:385`), named by matching the unique 16-byte instruction
+  pattern against Fedora's debuginfo for the same Mesa version (Armada's build has
+  no published symbols; BuildID `4ccb520c…`). The faulting thread is Mesa's
+  **threaded-context worker**: `gdrv0` comes from
+  `u_threaded_context.c:6099` (`util_queue_init(&tc->queue, "gdrv", …)`) +
+  `u_queue.c` `"%s%i"`. The access is `entry->present` at
+  `ht->table + hash_address*entry_size + 4` with a near-NULL table - hence the
+  small, varying fault address (0x13c / 0xdc / 0x25c / 0x31c). Experiments (one
+  co-op action each): clearing all caches (505 MB) → same; 
+  `MESA_SHADER_CACHE_DISABLE=true` with threading on → same; `GALLIUM_THREAD=0
+  mesa_glthread=false` → **no crash for >9 min but a GPU stall** (0.08 cores, GPU
+  at min clock) ⇒ diagnostic, not a workaround. Candidate fix: guard
+  `if (unlikely(!ht->table)) return NULL;` at the top of `hash_table_search` (Mesa
+  *main* has the same unguarded code) **plus** finding the caller that passes an
+  uninitialised/stale table from the threaded path (needs a symbolised build:
+  Armada recipe `~/armada-src/packages/mesa/` + `packages/build-local.sh`, builder
+  `registry.fedoraproject.org/fedora@sha256:0c607236…`,
+  `ARMADA_MARCH="-march=armv8.2-a+fp16+dotprod+i8mm -mtune=cortex-a78"`; test an
+  override via `LD_LIBRARY_PATH` with a matching SONAME). Also learned: Armada OS
+  is a Fedora **bootc** image built from `packages/*`. Tools added:
+  `tools/wine-segv-teb-guard.py` (+ `wine-patch-build.sh`, `wine-rebuild.sh`),
+  `tools/core-dump-map.py`, `probes/fex-cpu-probe/*`; write-up
+  `doc/plans/eden-fex-crash.md` §15/§16.
+
 - 2026-12-15 (later): **Eden Crafters root cause found - it is wine, not FEX.**
   `coredumpctl` (no strace/gdb on the device, but systemd-coredump is on) held a
   SIGSEGV core for every failure; all five share one crash offset,
@@ -502,9 +529,17 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
    `libs/steamworks4j64.dll` in `SteamAPI_runCallbacks`), and `--fex-debug` now
    captures that path properly (see the 2026-12-15 entry). Root cause is now known (latest 2026-12-15 entry): **wine's host
    `ntdll.so` `segv_handler` segfaults while dispatching a guest exception**, in
-   Armada's FEX/SMC wine patch path. Next: file the §15.4 report, capture the
-   triggering guest exception with `FEX_TRACE_SMC=1`, then E3 (native single-player,
-   save bridge, measurement) and E4's two-client co-op test. See
+   Armada's FEX/SMC wine patch path. A candidate fix is now crafted, built and **tested** (§16):
+   `tools/wine-segv-teb-guard.py` + `tools/wine-patch-build.sh` install a wine
+   ntdll that, when `NtCurrentTeb()` is NULL, writes one raw line and re-raises
+   instead of double-faulting. It fires on the real event (message in the run
+   log, core now at the *true* fault - `pc` in FEX's 39 MB JIT mapping on a
+   thread wine has no TEB for) but is **diagnostic, not a cure** (the process
+   still dies; wine cannot deliver a Windows exception to a TEB-less thread).
+   Next: file §15.4; run once with `FEX_TRACE_SMC=1` to name the guest fault
+   (`Passing through exception fault: ... guest_rip: ...`) and choose between
+   the two cures (chain to the emulator vs. lazily create a TEB); then E3
+   (native single-player, save bridge, measurement) and E4's two-client test. See
    `doc/plans/target-eden-crafters.md`.
 2. Keep the Intel baseline green: run `bin/run-necesse.sh --timeout 90` (or
    `just measure-intel 90`) after any launch/jar/Steamworks change,

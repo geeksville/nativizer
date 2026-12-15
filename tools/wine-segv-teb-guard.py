@@ -31,15 +31,23 @@ GUARD = """    /* A fault on a thread without a TEB (an emulator/driver helper t
      * NULL TEB that is an instant double fault that kills the process from
      * inside this handler.  Report the real fault and re-raise it instead.
      *
-     * The message goes out with raw write(): wine's own ERR_() logging needs the
-     * TEB as well (it faults inside __wine_dbg_header), so it cannot be used
-     * here. */
+     * Everything here must be TEB-free: wine's own ERR_() logging needs the TEB
+     * as well (it faults inside __wine_dbg_header), so the message goes out with
+     * raw write() and the detail is formatted with snprintf(). */
     if (!NtCurrentTeb())
     {
         static const char no_teb[] = "wine: page fault on a thread without a TEB\\n";
+        char detail[256];
         struct sigaction default_action;
+        int len;
 
         write( 2, no_teb, sizeof(no_teb) - 1 );
+        len = snprintf( detail, sizeof(detail),
+                        "wine: no-teb fault pid=%u tid=%u pc=%#lx lr=%#lx sp=%#lx addr=%#lx\\n",
+                        (unsigned int)getpid(), (unsigned int)gettid(),
+                        (unsigned long)PC_sig( context ), (unsigned long)LR_sig( context ),
+                        (unsigned long)SP_sig( context ), (unsigned long)siginfo->si_addr );
+        if (len > 0) write( 2, detail, (size_t)len );
         memset( &default_action, 0, sizeof(default_action) );
         default_action.sa_handler = SIG_DFL;
         sigaction( signal, &default_action, NULL );
