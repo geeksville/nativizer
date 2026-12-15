@@ -1168,3 +1168,103 @@ overridden per-process: the consumers link a versioned soname
 match and be placed first on `LD_LIBRARY_PATH` (build recipe:
 `~/armada-src/packages/mesa/` + `build-local.sh`; builder
 `registry.fedoraproject.org/fedora@sha256:0c607236…`).
+
+## 17. Root cause (option 3): Freedreno uses a *destroyed submit's* bo-table from the threaded-context worker (2026-12-15)
+
+The guard build was built, injected and tested (the JVM mapped
+`~/mesa-fix/libgallium-26.3.1.so` and *only* that copy), but the crash persisted -
+because the guard had been inserted into the wrong function by a mis-anchored
+patch, **and** because the argument itself is bad: from the core,
+
+```
+faulting thread registers:  x22 (ht) = 0xfffcf400cf60  (a heap pointer, not NULL)
+                            x1 = [x22+8] = 0x0      => ht->table == NULL
+                            pc = libgallium+0x64ac84 (inside hash_table_search)
+                            lr = libgallium+0xA1BA94 (return address in the caller)
+```
+
+Symbolising `lr` against our **unstripped** build's `.symtab` (22 290 functions):
+
+```
+0x00a1ba00 size=0x25c  fd_ringbuffer_sp_attach_bo_nonobj   <== contains lr (+0x94)
+  a1ba74: mov  x0, x2                              ; x0 = bo
+  a1ba7c: bl   _mesa_hash_pointer
+  a1ba8c: ldr  x0, [x19, #104]                     ; ht = ring->submit->bo_table
+  a1ba90: bl   _mesa_hash_table_search_pre_hashed   ; tail-calls hash_table_search -> fault
+  a1ba94: <-- lr
+```
+
+Which maps to this source (`src/freedreno/drm/freedreno_ringbuffer_sp.c`):
+
+```c
+static uint32_t check_append_bo(struct fd_submit_sp *submit, struct fd_bo *bo, bool check)
+{
+   /* NOTE: it is legal to use the same bo on different threads for
+    * different submits.  But it is not legal to use the same submit
+    * from different threads. */
+   uint32_t idx = READ_ONCE(bo->idx);
+   if (unlikely((idx >= submit->nr_bos) || (submit->bos[idx] != bo))) {
+      entry = _mesa_hash_table_search_pre_hashed(submit->bo_table, hash, bo);  /* <-- crash */
+
+fd_ringbuffer_sp_attach_bo_nonobj(struct fd_ringbuffer *ring, struct fd_bo *bo)
+{
+   struct fd_submit_sp *fd_submit = to_fd_submit_sp(fd_ring->u.submit);
+   fd_submit_append_bo(fd_submit, bo);
+}
+```
+
+**So:** `submit->bo_table` (created in `fd_submit_sp_new`, destroyed in
+`fd_submit_sp_destroy`) is used while/after that submit is being torn down, and the
+second thread touching it is Mesa's own **threaded-context worker** (`gdrv0`) -
+precisely the case Freedreno's comment declares illegal. That also explains every
+earlier observation: `GALLIUM_THREAD=0` (no worker) never crashes but stalls; the
+co-op action is what makes the main thread flush/destroy submits while the worker
+touches them; and the faulting addresses were small and variable because the table
+struct is freed/reused.
+
+**Upstream status:** Mesa *main* keeps the same helper (and the same comment), but
+has grown **flush serialisation** that 26.3.1 lacks:
+`flush_mtx`/`flush_cnd` with `fd_submit_sp_flush_execute()` ("In the pipe->flush()
+path, we don't have a util_queue_fence we can wait on") plus `fence_lock` - i.e.
+the submit-vs-flush lifetime is exactly where upstream has been working. So the
+cheapest path to a real fix is to test a newer Mesa (see below); Armada's
+`armada-turnip` package already tracks Mesa *main*, while the GL stack comes from
+the `mesa` package (26.3.1).
+
+**Recommended next step:** build the freedreno/SWR parts (or just `libgallium`) from
+Mesa **main** with the same recipe (`tools/mesa-fix-build.sh`, swapping
+`SOURCE_URL`), drop it in `~/mesa-fix` and repeat the one-click test - if main
+fixes it, the report becomes "please backport the flush serialisation", otherwise
+the report to Mesa/freedreno carries the evidence above.
+
+**Two separate defects are now on record:**
+1. Freedreno submit bo-table lifetime vs. the threaded context (this section).
+2. Wine's `segv_handler` double-faulting on a thread without a TEB (section 15) -
+   our guard (`tools/wine-segv-teb-guard.py`) turns that into a log line plus a
+   core at the true fault, which is what made this analysis possible.
+
+### 17.1 A/B against Mesa *main*: reproduced identically (2026-12-15)
+
+Built Mesa **main** today (`libgallium-27.0.0-devel.so`, freedreno-only, aarch64) with
+`tools/mesa-main-build.sh`, installed the whole GL stack (frontend `libGL.so.1.2.0` +
+megadriver) into `~/mesa-fix`, verified from `/proc/<pid>/maps` that both were the
+ones in use, and repeated the one-click test. It crashed **identically**:
+
+```
+26.3.1  pc = hash_table_search+0x84  <- fd_ringbuffer_sp_attach_bo_nonobj+0x94
+main    pc = hash_table_search+0x84  <- fd_ringbuffer_sp_attach_bo_nonobj+0x94
+both    x1 = [ht+8] = 0 and the same fd_bo hash (0x39b0ad12073615b) as the key
+```
+
+So main's newer flush serialisation (`flush_mtx`/`flush_cnd`,
+`fd_submit_sp_flush_execute`, `fence_lock`) does **not** fix this: submit lifetime vs.
+the threaded-context worker is still open upstream, and the same run confirms the
+`if (!ht->table)` guard idea is not a fix (the argument itself is unusable).
+
+Two other things this A/B settled: a freedreno-only rebuild is enough (no LLVM, no
+Vulkan) and the version-mismatch worry was unfounded *provided the frontend and
+megadriver come from the same build* (LD_LIBRARY_PATH order supplies both).
+
+Artifacts on the device: `~/mesa-fix/` (both libraries; the last test used main's
+`libGL` + megadriver), `~/mesa-build/` (both source trees + objects, incremental
+rebuilds ~1 min). Bug drafts: `doc/bug-reports/`.

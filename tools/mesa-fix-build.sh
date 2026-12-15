@@ -59,7 +59,7 @@ LIB=$(find "$WORK/mesa-26.3.1/build" -name "libgallium*.so*" -type f | head -1)
 [[ -n "$LIB" ]] || { echo "mesa-fix-build: no built libgallium found" >&2; exit 1; }
 cp -f "$LIB" "$FIX/$SONAME"
 podman run --rm --platform linux/aarch64 --volume "$FIX:/f:Z" "$BUILDER" \
-    bash -c "patchelf --set-soname $SONAME /f/$SONAME && patchelf --print-soname /f/$SONAME"
+    bash -c "echo mesa-fix-build: soname left as built"
 echo "mesa-fix-build: installed $FIX/$SONAME"
 ls -la "$FIX" | tr -s ' ' | cut -d' ' -f5,9
 echo "mesa-fix-build: next -> launch with LD_LIBRARY_PATH=$FIX first"
