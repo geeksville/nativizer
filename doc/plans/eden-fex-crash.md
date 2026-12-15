@@ -200,6 +200,15 @@ Two further runs confirm the pattern is systematic, not one code site:
 | --- | --- | --- |
 | `nol2` (`DisableL2Cache=1`) | 78 s, 35 pass-throughs | `0x092E0000` ×33 |
 | `nodisk` (`DiskCache=0`) | 18 pass-throughs | **`0x091E0000` ×15** (the JVM's code region moved to `0x09200000` that run) |
+| plain, FEX **upstream** `main` `5c82a4d3` (Armada FEX patches skipped) | **dies in 24.2 s** during asset load: unhandled `c0000409` (fastfail / stack-buffer-overrun status) at `0x6ffff4f72b05` | — |
+
+The upstream row is deliberately *without* Armada's `patches/FEX/0001–0024`, and
+upstream does not export `BTCpu64NotifyMemoryWrite`, so their write-protect +
+write-notification scheme is absent there. HotSpot then fails almost at once —
+consistent with the patch notes ("Java games (HotSpot) hung on Steam's launch
+screen or crashed at start"). So upstream `main` alone neither confirms nor
+refutes an upstream fix; it shows the Java/SMC patches are load-bearing, and the
+remaining bug sits on top of the *full* series.
 
 So in every configuration the bad pointer is exactly **`<code-region base> -
 0x20000`** — an unmapped page just below the JVM's own code cache — regardless
@@ -347,6 +356,7 @@ prints `<persona> (<steamid64>) joined the server`). Redact before publishing:
 ```bash
 tools/redact-fex-capture.py artifacts/eden-fex-debug/run2/publish \
     artifacts/eden-fex-debug/run2-redacted --name <persona>
+```
 ## 9. Issue draft (armada-os/armada — the FEX patch series lives there)
 
 > **armada-proton: JVM game still faults in SMC-invalidated code with the FEX
@@ -383,8 +393,13 @@ tools/redact-fex-capture.py artifacts/eden-fex-debug/run2/publish \
 > **Isolation matrix** (all keys merged into `FEX_APP_CONFIG`): default
 > (mprotect) → fails 108–178 s; `SMCChecks=mtrack` → same; `SMCChecks=none` →
 > dies in 16.7 s during shader compile (guest AV `0x9304CCF`), i.e. invalidation
-> is *required*; `DisableL2Cache=1` → same (78 s); `O0=1,Multiblock=0` → dies in
-> 5.6 s with `C000001D` at `steam.exe+0x24D0`.
+> is *required*; `DisableL2Cache=1` → same (78 s); `DiskCache=0` → same
+> (18 pass-throughs, `0x091E0000` ×15 — the code region had moved to
+> `0x09200000`); `O0=1,Multiblock=0` → dies in 5.6 s with `C000001D` at
+> `steam.exe+0x24D0`. We also built FEX-Emu `main` (`5c82a4d3`) *without* your
+> `patches/FEX/*` series: that fails much earlier (`c0000409` at 24 s during
+> asset load), so your Java/SMC patches are load-bearing and the remaining bug
+> is on top of the full series.
 >
 > **Why FEX-side.** The faulting code is JVM-generated code that FEX invalidates
 > and re-translates thousands of times per minute here; the failure changes
@@ -402,8 +417,294 @@ tools/redact-fex-capture.py artifacts/eden-fex-debug/run2/publish \
 > Proton log (15–38 MB with FEX's `D <tid>` lines), `env.txt` (`FEXGetConfig
 > --all-emu-info`, compat-tool + FEX hashes) and the full fault table.
 >
+## 10. Instrumented FEX loop (set up 2026-12-15)
+
+The iteration loop is now minutes, not a Proton rebuild:
+
+```bash
+# one-off, and already done: full build leaves a persistent tree in ~/armada-build/tmp
+tools/armada-proton-build.sh
+
+# edit the Armada-patched FEX source (pin efe2bb7c + patches 0001-0024)
+$EDITOR ~/armada-build/tmp/proton/FEX/Source/Windows/ARM64EC/Module.cpp
+
+# add the opt-in trace hooks (idempotent, anchor-checked)
+tools/fex-trace-instrument.py ~/armada-build/tmp/proton/FEX
+
+# rebuild ONLY FEX (aarch64 + arm64ec + unixlib) and install into armada-proton
+tools/fex-rebuild.sh        # ~1-3 min with ccache; previous libs in ~/armada-build/fex-prev
+```
+
+The trace is inert unless `FEX_TRACE_SMC=1` is set for the game
+(`FEX_TRACE_MAX=<n>` caps untracked ranges, `FEX_TRACE_WATCH=a,b` always logs
+ranges touching those addresses). It prints, through FEX's logger, into
+`PROTON_LOG`:
+
+```text
+SMC-FLUSH addr: 6FFFF3EC0000 size: 19B4000
+Passing through exception fault: 92E0000 host_pc: 9B827D0
+```
+
+`SMC-WRITE`, `SMC-FLUSH` and `SMC-DIRTY` mark `BTCpu64NotifyMemoryWrite`,
+`BTCpu64FlushInstructionCache` and `BTCpu64NotifyMemoryDirty`; the pass-through
+line now carries the guest fault address and the native JIT pc.
+
+**First smoke run (30 s, game at the menu):**
+
+* `Passing through exception fault: 92E0000` from `0x9B827D0` and `0x9B868D8` —
+  the `<code-region base> - 0x20000` fault already happens *during startup*
+  and recurs; it is not a one-off at the end of the session.
+* `SMC-WRITE` count **0** — `BTCpu64NotifyMemoryWrite` (FEX 0011 + wine 0027) is
+  never called by this game: the JVM rewrites code with plain stores handled by
+  the mprotect path (`Handled self-modifying code`), so the write-notification
+  fix is not involved in this failure.
+* `SMC-FLUSH` arrives with very large ranges (25 MB, 1.8 MB) — mapping-wide
+  flushes rather than per-method ones; worth correlating with the faults.
+
+Next: a full click-through with `FEX_TRACE_SMC=1` and
+`FEX_TRACE_WATCH=<fault>`, treating `SMC-FLUSH`/`Handled self-modifying code`
+for the faulting page as the interesting correlation (is the page ever
+invalidated, or only translated once and executed stale?).
 > Repro is the plain Steam chain (`armada-game-launch → steam-launch-wrapper →
 > reaper SteamLaunch → SLR4 _v2-entry-point → armada-proton/proton
 > waitforexitandrun → EdenCrafters.exe`); `nativizer --fex-debug` is only the log
 > collector, the fault reproduces without it.
+## 11. False lead resolved: the `0x92E0000` faults are JVM safepoint polls
+
+The instrumented build (§10) now logs the guest rip, registers and 16 opcode
+bytes at every pass-through. The faults decode as:
+
+```text
+fault: 92E0000 host_pc: 10E77731 guest_rip: 10E77731
+SMC-GUEST      rax: 4B rbx: 60C76FED0 rcx: 5 rdx: 60C7A95B0 rsi: F2 rdi: 0 r11: 60C7A9988 rsp: 11EC20
+SMC-GUESTBYTES 41 85 02 44 8B 54 24 38 45 85 D2 0F 8F D2 00 00
 ```
+
+`41 85 02` is `test dword ptr [r10], eax`, and the fault address *is* the
+memory operand, so `r10 = 0x92E0000`. That is HotSpot's **safepoint polling
+page**: a permanently unmapped page the JVM reads on purpose and turns into a
+safepoint check. It is placed just below the code cache
+(`0x9300000 - 0x20000`), which explains why every run showed the same
+`<base> - 0x20000` value, why it surfaced at different times depending on the
+run, and why Wine reports "unknown module". The two `fault: 0` events are the
+same idiom for implicit null checks (`mov eax, [rsi]` with `rsi = 0`).
+
+Consequences for the investigation:
+
+* The FEX-side signals in §5/§6a are **expected behaviour**, not corruption:
+  12/14 faults are safepoint polls, `SMC-WRITE` is never called (the JVM writes
+  code with plain stores through the mprotect path), and FEX's only flushes are
+  two mapping-wide Wine flushes.
+* What remains is the *silent, clean exit*, which coincides with the game's own
+  Steamworks failure (`SteamException: Couldn't retrieve callback method`).
+  That points away from FEX and toward the game's callback contract.
+* The decisive test is therefore the same depot on **x86-64** (native JVM via
+  nativizer, or Proton) with the same clicks: if it dies there too, FEX is
+  exonerated and the report belongs to the game developers; the capture and the
+  instrumentation remain useful either way.
+
+The instrumentation itself is kept: `tools/fex-trace-instrument.py` +
+`tools/fex-rebuild.sh` turn a FEX hypothesis into a ~1-2 minute rebuild, and the
+## 12. The exit is a deliberate game quit (exit hook)
+
+Adding an `SMC-TERM` hook on `ProcessTerm` (i.e. `NtTerminateProcess`) settles
+what the "crash" is:
+
+```text
+D 24 SMC-TERM after: 0 status: 0
+D 24 SMC-TERM after: 1 status: 0
+```
+
+The process terminates itself from the **main thread (tid 24)** with
+**status 0**, immediately after ordinary code patching — no fault, no unhandled
+exception, no `hs_err`. So the game/JVM chooses to exit (consistent with it
+handling the `SteamException: Couldn't retrieve callback method` and quitting).
+That is not an emulator crash: FEX and wine faithfully execute an `exit(0)`.
+
+Remaining question (the user's framing: *if it only breaks under our stack, we
+have to make our stack behave*): is the callback-lookup failure specific to the
+x86-64 JNI running under wine/FEX? The native ARM64 A/B could not be driven:
+the native build runs (audio plays, window `Eden Crafters 1920x1080 viewable`
+on `:0` and `:1`) but Game Mode does not present or focus a window Steam did not
+launch, and the `:1` attempt produced no further game-log output. `tools/xfocus.py`
+(new, ctypes/libX11 only) can raise/activate/force-fullscreen such a window —
+it found and moved the window, but the screen stayed blank, so the native path
+also needs a rendering investigation before it can serve as an A/B.
+
+Cheaper decisive tests, in order of effort:
+
+1. **Run the game on x86-64** (any desktop Steam/Windows machine) and click the
+   same controls. If it fails there too, the bug is the game's and FEX is
+   exonerated; if it does not, the failure is specific to our ARM stack.
+2. **Headless JNI probe** using the game's own jar classes: register a
+   `SteamNetworkingSocketsCallback` the way the game does and call
+   `SteamAPI.runCallbacks()`, built for x86-64 Linux and ARM64 (both payload
+   variants exist). This tests the callback contract without a game window.
+3. **Native-rendering debug** to make the ARM native A/B usable
+   (GLFW/EGL presentation under gamescope on a Wayland-only device).
+### 12.1 x86-64 control run checklist (to compare against the ARM captures)
+
+Run the same depot on an x86-64 machine and repeat the *same* clicks. Best
+control order (most comparable first):
+
+1. **Steam Linux on x86-64 (Proton)** — same depot, x86-64 JNI, Wine, no FEX.
+   This isolates FEX/wow64 completely.
+2. **Windows** — the platform the game targets.
+
+Record, for each attempt:
+
+| Observation | Why |
+| --- | --- |
+| Which controls were clicked, in order, and how long after reaching `Ready.` | the ARM runs fail 30–80 s in; the report needs the exact inputs |
+| Did the window vanish to desktop, freeze, or show a dialog? | ARM runs exit silently, `child_exit=0` |
+| `edencraftersErrorLogs.txt` next to `EdenCrafters.exe` after the failure | does it gain `SteamException: Couldn't retrieve callback method. / at com.codedisaster.steamworks.SteamAPI.runCallbacks(Native Method) / at net.osaris.alchemist.a.render(AlchemistGame.java:523)`? |
+| `edencraftersLogs.txt` tail | our runs stop at `punkgeek is ready.` with no shutdown line |
+| Exit code / does Steam still think it is running | our runs end `child_exit=0` |
+
+Interpretation:
+
+* fails identically on x86-64 → the bug is not FEX/wow64; it is the game's
+  callback contract (or Wine/Proton on both hosts), and the report goes to the
+  Eden/Osaris developers with our capture as evidence.
+* works on x86-64 → the failure is specific to the ARM stack, i.e. ours to fix
+  (candidates: JNI callback lookup under arm64ec FEX, the ARM64 aspect of the
+  JVM's thread/classloader behaviour, or the ARM64 `libsteamworks4j` build),
+  and we continue with the FEX/wine loop we now have.
+
+Reference points from the ARM captures: `artifacts/eden-fex-debug/run1..run10/`
+(error log with the 3 stacked traces at 09:01:15, silent exits at 178 s / 142 s /
+108 s / 78 s / 73 s, `SMC-TERM status 0`).
+guest dump (rip, `test [r10]`, registers, opcode bytes) is the tool that
+resolved this one.
+
+## 13. The JVM's own crash log: DEP violation into a Java object (SIMD hypothesis)
+
+While resetting the game's append-only logs, `hs_err_pid324.log` (55 KB, written
+11:08 by the upstream-FEX run) turned up in the depot. It is the JVM's own
+account of the failure:
+
+```text
+#  EXCEPTION_ACCESS_VIOLATION (0xc0000005) at pc=0x0000000605c1f240, pid=324, tid=328
+# JRE version: OpenJDK Runtime Environment (17.0.2+8)
+Command Line: -Xmx8G
+Current thread: JavaThread "main" [_thread_in_Java, id=328]
+siginfo: EXCEPTION_ACCESS_VIOLATION, data execution prevention violation at address 0x0000000605c1f240
+RIP=0x0000000605c1f240 is an oop: com.badlogic.gdx.assets.AssetManager
+  ('toLoad' 'I' @16  112)
+CPU: total 8 ... family 6 model 166 stepping 1, cx8, cmov, fxsr, mmx, 3dnowpref, sse, sse2,
+     sse3, ssse3, sse4.1, sse4.2, popcnt, lzcnt, tsc, tscinvbit, avx, avx2, aes, clmul,
+     bmi1, bmi2, adx, sha, fma, vzeroupper, clflush, clflushopt, clwb, hv
+```
+
+Two things stand out:
+
+1. The fault is a **DEP/execute violation with `main` jumping *into* a live Java
+   heap object** while `AssetManager` was still loading (`toLoad = 112`). That is
+   corrupted control flow — a wrong address or branch computed in compiled Java
+   code — not an emulator translation fault (the trace showed none) and not a
+   Steamworks/JNI error.
+2. The guest JVM sees **AVX2 + FMA + BMI1/2 + ADX + SHA/AES** (no AVX-512), so
+   HotSpot's C2 compiled this code with AVX2/FMA/BMI. If FEX mis-emulates one of
+   those, the result is exactly this: silent wrong results and a jump into data,
+   with no fault at the emulator level.
+
+Test that needs no rebuild: the JVM created by the game's launcher honours
+`JAVA_TOOL_OPTIONS`, so the instruction mix can be restricted from outside:
+
+```bash
+JAVA_TOOL_OPTIONS="-XX:UseAVX=0" nativizer --fex-debug …
+```
+
+`UseAVX=0` forces SSE2-only codegen. If the game then loads a world and survives
+the controls that previously killed it, the bug is in FEX's AVX2/FMA/BMI
+emulation, and the bisect is `UseAVX=1` (AVX1) / `UseAVX=2` (AVX2, the default)
+to name the instruction class; if it still fails, the hypothesis moves to
+another advertised family (ADX, BMI, AES/SHA, POPCNT, or the `xgetbv` path).
+
+**First result:** with `JAVA_TOOL_OPTIONS=-XX:UseAVX=0` and the game logs reset,
+the run reached `Ready.` with a *fresh* log (12:04:55) and sat in-world at
+~52 fps / 2 GB RSS — the load completed inside that run rather than showing a
+line left over from an earlier session. (Whether the previously fatal controls
+survive is the pending behavioural check.) The JVM's stdout is not attached to
+the game's stdout, so the "Picked up JAVA_TOOL_OPTIONS" banner does not appear in
+our capture; the flag is verified by behaviour, or directly by running the
+depot's `jre/bin/java -XX:UseAVX=0 -version` through the same chain.
+
+## 14. Differential CPU/JIT probe: FEX is *not* generally mis-emulating HotSpot (2026-12-15)
+
+The "HotSpot jits valid x86, FEX translates it wrongly" hypothesis needed a test
+that does not depend on the game, on a window, on clicks, or on the user. The
+answer is differential testing of *architectural results*: one `.class` file,
+executed by the same x86-64 JVM build through FEX and by a native JVM, comparing
+per-section checksums. The JVM specification makes these results platform- and
+implementation-independent (integer/long arithmetic is exact, `hashCode`,
+`Arrays.sort`, `TreeMap`/`LinkedHashMap` order, `CRC32`, SHA-256/MD5, AES,
+`System.arraycopy`, `AtomicLong`/`synchronized` totals and exception paths are
+fully specified; Java 17 mandates strict IEEE-754 per JEP 306, so `+ - * /`,
+`sqrt`, `fma`, `rint`, `abs` are bit-exact). Any difference is therefore silent
+mis-emulation. Transcendentals (`sin/cos/pow/exp/atan2/cbrt/log1p`) come from
+each platform's libm/`StrictMath`, so they are printed as an *advisory* line and
+excluded from the compared total.
+
+`probes/fex-cpu-probe/CpuProbe.java` (13 compared sections + advisory):
+`int_alu`, `long_alu` (incl. `multiplyHigh`, `divideUnsigned`, rotates),
+`double_math`/`float_math` (`sqrt`, `fma`, `copySign`, `rint/floor/ceil/min/max`,
+`nextUp`), `string_ops` (builder, `hashCode`, `substring`, `format`, switch on
+string, UTF-8 length), `array_ops` (`System.arraycopy`, `Arrays.sort` TimSort,
+`binarySearch`, `copyOf`, `String.join`), `branch_switch`,
+`poly_calls` (interface dispatch, `instanceof` patterns),
+`collections` (LinkedHashMap/TreeMap/ArrayList + streams),
+`crypto` (CRC32, SHA-256, MD5, AES/CBC - exercises SHA-NI/AES-NI intrinsics),
+`threads_atomics` (8 threads x 200k, `AtomicLong` + `synchronized`),
+`gc_churn` (25 MB of short-lived arrays), `exceptions` (100k throw/catch/finally).
+
+**Harness** (`artifacts/eden-fex-debug/probe-guest.sh`, `probe-matrix.sh`):
+the *stock* Steam command line (same
+`armada-game-launch -> steam-launch-wrapper -> reaper -> SLR4 -> armada-proton`
+chain, same env) with the depot's `jre/bin/java.exe` instead of
+`EdenCrafters.exe` - no window, no Steam API, no interaction. Two operational
+findings that cost real time:
+
+* **The guest's stdout/stderr never reach us.** Proton/wine plumbing swallows
+  it: even `java.exe -version` produced zero bytes in the wrapper log, the pty
+  log *and* the game-output tee, while exiting rc=0. Everything is therefore
+  written to a *file* on `Z:` (`-Dprobe.out=Z:/…/probe.txt`), appended per
+  section so a mid-run crash still leaves the earlier sections - and that works
+  reliably.
+* **`tools/run-under-pty.py`** still earns its place: it gives the chain a
+  console (and returns the child's exit status).
+
+**Result:**
+
+| run | JVM | TOTAL |
+| --- | --- | --- |
+| native, no emulation | Temurin 17.0.21.1 x86-64 | `98ef1ad220231b6a` |
+| **guest through FEX/wine+arm64ec** | **depot Oracle JDK 17.0.2 x86-64** | **`98ef1ad220231b6a`** |
+| guest, `-XX:TieredStopAtLevel=1` (C1 only) | same | `98ef1ad220231b6a` |
+
+Every section matches, including `crypto`, `threads_atomics` and `gc_churn`, and
+even the advisory libm CRC matches (`3718f26c`, `acc=4672760611838972973`) - so
+the Windows and Linux libm agree *and* FEX reproduces them. All three runs
+complete and print `DONE sections=13`; no new `hs_err_pid*.log` appears in the
+game directory.
+
+**Consequences.**
+
+1. "FEX mis-emulates HotSpot's JIT output in general" is **ruled out**, along
+   with the specific SIMD-codegen story of section 13: 13 sections of
+   JIT-compiled integer/FP/SIMD/crypto/thread/GC code, compiled by this exact
+   JVM under this exact FEX build, produce bit-identical results. (The
+   `UseAVX=0`/C1-only A/Bs failing on the real game point the same way: the bug
+   is not in ordinary generated-code semantics.)
+2. The remaining ARM-specific candidates are the ones this probe does *not*
+   exercise: the **JNI/`arm64ec`+SEH boundary**, Steam callback dispatch
+   across threads, LWJGL/GL, and the launcher's own JNI attach path. The
+   `SteamException: Couldn't retrieve callback method` from
+   `SteamAPI.runCallbacks` (section 4) is a callback-dispatch failure and stays
+   the prime suspect; the DEP-violation `hs_err` (section 13) may be a
+   *consequence* of it.
+3. The harness is the reusable part: **any** Java code, including the game's own
+   classes and its x86-64 Steamworks DLLs, can now be run headlessly in the
+   guest under FEX (file output, no clicks) - and the same class can be run on
+   the native ARM64 JVM for the A/B. That is the next experiment (§15).
+

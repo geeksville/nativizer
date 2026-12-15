@@ -89,6 +89,21 @@ if dist_old not in text:
     sys.exit("armada-proton-build: build.sh changed; no dist move")
 text = text.replace(dist_old, 'rm -rf "${dist}"\n' + dist_old, 1)
 
+# A kept tree still carries the previous run's patches, so reset every patched
+# tree to its pinned sources before the patch loop (top level: tracked files
+# only, or 'clean' would delete the dxvk-sarek clone).
+patches_line = "patches=$(find patches -name '*.patch' | LC_ALL=C sort)\n"
+if patches_line not in text:
+    sys.exit("armada-proton-build: build.sh changed; no patches= line")
+text = text.replace(patches_line, patches_line + (
+    "for pdir in $(printf '%s\\n' \"${patches}\" | sed -n 's,^patches/\\([^/]*\\)/.*,\\1,p' | LC_ALL=C sort -u); do\n"
+    "    ptree=${src}\n"
+    "    [[ \"${pdir}\" == proton ]] || ptree=${src}/${pdir}\n"
+    "    [[ -e \"${ptree}/.git\" ]] || continue\n"
+    "    git -C \"${ptree}\" checkout -q -- . 2>/dev/null || true\n"
+    "    git -C \"${ptree}\" clean -fdq -e dxvk-sarek 2>/dev/null || true\n"
+    "done\n"), 1)
+
 if upstream:
     anchor = 'git -C "${src}" submodule update -q --init --recursive --filter=tree:0 --jobs 8\n'
     if anchor not in text:

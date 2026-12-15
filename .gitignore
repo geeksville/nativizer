@@ -41,3 +41,6 @@ swapper/target/
 # Editor / OS noise
 *.swp
 .DS_Store
+
+# fex-cpu-probe compiled classes
+probes/fex-cpu-probe/out/

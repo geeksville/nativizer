@@ -173,6 +173,51 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `tools/armada-proton-build.sh` (persistent tree at `~/armada-build/tmp`,
   `KEEP_SRC` guard) because upstream builds in the ephemeral `--rm` container.
   Issue draft for armada-os/armada is §9 of `doc/plans/eden-fex-crash.md`.
+  **Upstream-FEX test (same day):** built the same Proton with FEX at FEX-Emu
+  `main` `5c82a4d3` and Armada's `patches/FEX/*` skipped
+  (`FEX_UPSTREAM=1`, `tools/armada-proton-build.sh`): upstream FEX does not
+  export `BTCpu64NotifyMemoryWrite`, and the game **dies in 24.2 s** with an
+  unhandled `c0000409` (fastfail) at `0x6ffff4f72b05` during asset load ⇒
+  Armada's Java/SMC patches are load-bearing and the remaining bug sits on top
+  of the full series. FEX DLLs reverted to `-7` afterwards (backup
+  `~/armada-build/fex-7-backup/`). The build wrapper also had to grow
+  resume-safety (idempotent remotes, patched-tree reset incl. patch-created
+  files, conditional "Armada patches" commit) to work at all.
+  **FEX instrumentation loop (11:15-11:20):** FEX restored to Armada's pin
+  `efe2bb7c` + patches 0001–0024 in the persistent tree; `tools/fex-trace-instrument.py`
+  adds `FEX_TRACE_SMC`-gated `SMC-WRITE`/`SMC-FLUSH`/`SMC-DIRTY` logs plus
+  `Passing through exception fault: <> host_pc: <>`; `tools/fex-rebuild.sh`
+  rebuilds only FEX (`make fex fex_unixlib`, ~1-3 min with ccache) and installs
+  it into armada-proton (previous libs in `~/armada-build/fex-prev`). Pitfalls
+  fixed: `bash -lc` breaks the SDK PATH, and `make` needs
+  `CONTAINER=1 BASE_SOURCE_DATE_EPOCH=$(date +%s)`. First smoke run: the
+  `fault 92E0000` pass-throughs already occur during startup from several JIT
+  pcs, **`SMC-WRITE` is never called** (the JVM uses plain stores → mprotect
+  path, so 0011/0027 is not in this path), and `SMC-FLUSH` arrives in
+  mapping-sized ranges (25 MB). Instrumented DLL `04eb2f0c…` installed
+  (previous `f700623a…`). Doc: `doc/plans/eden-fex-crash.md` §10.
+  **FALSE LEAD RESOLVED (guest dump):** the recurring `0x92E0000` faults decode
+  as `41 85 02` = `test dword ptr [r10], eax` with `r10 = 0x92E0000` — that is
+  **HotSpot's safepoint polling page**, a deliberately unmapped page placed just
+  below the code cache (hence `<base> - 0x20000`), and the faults are expected
+  and handled by the JVM. `SMC-WRITE` never fires (plain stores → mprotect
+  path), FEX's only flushes are two mapping-wide wine ones. So the FEX-side
+  signals are *not* evidence of corruption; what remains is the silent clean
+  exit coinciding with the game's own `Couldn't retrieve callback method`
+  SteamException ⇒ FEX may well be innocent, and the decisive test is the same
+  depot on x86-64 (native JVM via nativizer / Proton) with the same clicks.
+  Doc §11.
+  **Exit hook + native A/B attempts (11:30-11:45):** `SMC-TERM` on `ProcessTerm`
+  shows the "crash" is a **deliberate `NtTerminateProcess(…, 0)` from the main
+  thread** right after ordinary code patching ⇒ the game quits itself (handling
+  its own `SteamException`), no emulator crash. The native ARM64 A/B could not
+  be driven: the native build runs (audio, window `Eden Crafters 1920x1080
+  viewable` on `:0`/`:1`) but Game Mode does not present/focus a window Steam
+  did not launch, and the `:1` attempt produced no further game-log output;
+  `tools/xfocus.py` (ctypes/libX11, new) can raise/activate/fullscreen it but
+  the screen stayed blank ⇒ native rendering needs its own investigation first.
+  Next candidates: run the game on x86-64 (any desktop) and click; or a headless
+  JNI probe using the game's jar classes on x86-64 vs ARM64. Doc §12.
 
 - 2026-12-13: **Licensing READMEs for the native-override bundles.** Added
   `README.md` to each library root under `swapper/native-overrides/`
