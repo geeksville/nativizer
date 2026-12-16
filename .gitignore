@@ -46,3 +46,10 @@ swapper/target/
 probes/fex-cpu-probe/out/
 # fex-cpu-probe built agent jar
 probes/fex-cpu-probe/exitdump.jar
+
+# turnip-ai: the Gungnir reference clone and build outputs stay local (re-clone
+# with the command in turnip-ai/README.md). Plans/recon/scripts are tracked.
+turnip-ai/gungnir/
+turnip-ai/out/
+turnip-ai/**/mesa-*/
+

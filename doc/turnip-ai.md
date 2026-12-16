@@ -1,4 +1,6 @@
-dear ai convert this into a better plan - proceeding from investigation to
+dear ai convert this into a better plan - proceeding from investigation to benchmarks with 
+actual games.  while making the plan git clone the indicated repo so you know what we are
+talking about
 
 since this devcontainer is turning into a playground for experimenting with arm improvements:
 
