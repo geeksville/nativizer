@@ -91,11 +91,11 @@ logs the *use* when the submit it is about to search has already been destroyed.
 `dde8829bd14fdc14e57f4d14220ee94d2ed9725d867a808d437340b4d4fc4666` (the pristine original,
 `edbb8bd6...`, is kept aside, and the fix is in neither).
 
-Over ~2 minutes of the same gameplay that crashes: **1302 teardowns, 2680 uses of
-already-destroyed submits**, each logged with the destroyed submit pointer, so the free that
-handed the memory back is known for every use. That is the point of the whole report: the code is
-not taking a rare 1-in-a-million race, it is routinely using submits that its own flush path
-released.
+Over ~2 minutes of the same gameplay that crashes: **1302 teardowns** and up to **2680 uses** that
+address-match a submit destroyed earlier - an upper bound, since the detector matches the freed
+pointer and recycled addresses inflate it (a couple of pairs were verifiably cross-thread, and the
+crash cores are unambiguous). The point stands: submits are torn down and matched again continuously,
+so this is not a rare race.
 
 Addresses in the log are absolute; the load base (`0xfffd59870000`) was pinned from the crash pc of
 the same run, which resolves to `hash_table_search+0x84` - the same offset the pristine cores show -

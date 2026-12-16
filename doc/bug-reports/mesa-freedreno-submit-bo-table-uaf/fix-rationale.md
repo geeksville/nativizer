@@ -46,9 +46,12 @@ exactly onto that commit).
   `fd_submit_del()` -> `fd_submit_sp_destroy()`) and the use arrives from a SwapBuffers on another
   thread (`loader_dri3_swap_buffers_msc()` -> `dri_flush()` -> `tc_flush()` -> `_tc_sync()` ->
   `tc_batch_execute()` -> `fd_draw_vbo()` -> ... -> `fd_ringbuffer_sp_attach_bo_nonobj()`);
-* instrumented build (logging only, no behaviour change), ~2 minutes of the same gameplay:
-  **1302 submit teardowns and 2680 uses of already-destroyed submits**. This is not a rare race
-  the driver occasionally loses - the window is wide and hit constantly.
+* instrumented build (logging only, no behaviour change; same gameplay, ~2 minutes): 1302 submit
+  teardowns, and up to 2680 uses that *address-match* a submit destroyed earlier. Treat the second
+  number as an upper bound - the detector matches on the freed pointer, so recycled addresses inflate
+  it - but a couple of pairs were verifiably on a *different* thread than the free (quoted below) and
+  the crash cores are unambiguous. The point stands that this is not a one-in-a-million race:
+  teardowns and cross-thread uses of the same submit happen continuously.
 
 ## Alternatives tested on device (and why they were rejected)
 
@@ -60,10 +63,26 @@ exactly onto that commit).
 | pin the submit from the rings only | builds and runs, **still crashes** like stock |
 | **deferred teardown + ring-pinned submit (this patch)** | **fixed**: 127 samples of co-op gameplay, no crash, no core; re-validated later with the instrumentation in place (no crash, `USE` events = 0) |
 | never free the submit at all (leaky control) | survives - this is what proved the *timing* hypothesis, but it is a leak, not a fix |
-| give the batch an extra submit ref, released in the deferred teardown | **rejected**: hangs on the loading screen and then takes a different SIGSEGV, and no submit is ever freed (`FREE` = 0) - a driver flush is not a barrier with respect to the *other* queue, so anything tied to the batch's lifetime is released too early |
+| give the batch an extra submit ref, released in the deferred teardown | **implementation failed**: hangs on the loading screen, then SIGSEGV, and no submit is ever freed (`FREE` = 0) |
+| hand the flush job's reference over to the batch teardown (pristine driver + `fd_submit_sp_release_flush_ref()`) | **implementation failed**: crashes with no user action, at `flush_deferred_submits+0x130` - i.e. *inside* the driver's own submit/flush accounting, whose reference drop turns out to be load-bearing |
 | `tc_unflushed_batch_token` + `threaded_context_flush()` from the teardown | **rejected**: draining through the frontend flush from the teardown itself is re-entrant with batch maintenance - instant `failed to clear current context` and an early crash on device; waiting for the worker while holding the context locks is a deadlock hazard |
 
-## Why the ring is the right owner
+## Where the fix belongs (what the alternatives tell us)
+
+Both "let the batch own the submit" attempts failed *elsewhere in the driver* - a hang, then a crash
+inside `flush_deferred_submits()`. That is informative rather than noise: the release points in the
+flush path cannot simply be moved, because the device's submit/fence accounting depends on them.
+
+So the fix has to **add** an owner for the submit - the rings the tc worker walks - and leave every
+existing release point exactly where it is. That is what this patch does, and it is why it is
+additive and small.
+
+A caller-side rule at SwapBuffers cannot express the same thing: the victim in the crash cores is
+usually the *async* tc worker, which no frontend call brackets, and the same signature appeared from
+two unrelated game triggers (asset loading and a co-op action). A frontend/tc-side fence over the
+batch remains conceptually possible, but it would still have to leave the driver's release points
+untouched, so it would be a much larger change for the same guarantee.
+
 
 The object the worker dereferences on the racy path is the **ring**: `ring->submit` and then
 `submit->bo_table`. Tying the submit's lifetime to the ring ties it exactly to the object whose use
