@@ -53,3 +53,7 @@ turnip-ai/gungnir/
 turnip-ai/out/
 turnip-ai/**/mesa-*/
 
+
+# Python bytecode
+__pycache__/
+*.pyc

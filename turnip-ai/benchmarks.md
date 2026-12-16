@@ -5,23 +5,38 @@ Native Armada GPU-driver comparison, done with the same measurement harness as
 `../.clinerules/skills/benchmarking/SKILL.md`. One entry = one validated pair
 on one device, same scene, same launch route, same duration.
 
-**No results yet** — this file is seeded by `PLAN.md` Phase 4. Fill it in by
-pasting `compare.py` output; do not hand-type numbers.
+## Results — Enshrouded (appid 1203620, build 27410447)
 
-## First target: Enshrouded (appid 1203620, build 27410447)
+**Conclusion (2026-12-16): Gungnir is ~4 % — not worth it.** Two validated runs on
+the Odin 3 (Armada `20261214.f3f57ca`), Steam Game Mode, `nativizer --observe
+--ignore-start 120`, ~6 min each (252/201 steady sample rows):
 
-High-FPS-demand title; runs through Proton with a **Vulkan** path
-(winevulkan → Turnip). **Operator required:** from launch it takes **up to ~1 min**
-to reach a representative complex scene, so **discard the first ≥60 s** of every
-run (`--ignore-start 60`) and start the timed window only once the operator is set
-up. Compare three drivers: **`stable` (Mesa 26.3.1)** vs **`user:armada-turnip`**
-(vanilla Mesa 27.0-devel) vs **`user:gungnir`** (27 + Gungnir). Take GPU power
-(`power_basis`) and FPS from the same launch route (Steam Game Mode → gamescope).
+| Metric | `user:armada-turnip` (vanilla Mesa 27) | `user:gungnir` (27 + Gungnir) | Δ |
+| --- | --- | --- | --- |
+| **FPS** | 30.8 | **32.1** | **+4.0 %** |
+| Frame time | 32.5 ms | 31.3 ms | −3.7 % |
+| Game RSS | 3613 MB | 2815 MB | −22 % |
+| CPU / GPU temp | 92.1 / 82.5 °C | 92.2 / 82.8 °C | ~0 % |
+| fps source / focus | gamescope / 1203620 (100 %) | gamescope / 1203620 (100 %) | — |
+| complete | yes | yes | — |
+
+- **+4 % is barely above the 3 % significance floor**, and the two runs' RSS differed
+  **22 %** → the scenes/actions were not identical, so even this delta is shaky.
+- The `stable` (Mesa 26.3.1) run was **skipped** — the picture was already clear.
+- **Decision: stop porting Gungnir's patches verbatim** (Phase 4 closed). New
+  direction: `recon/08-enshrouded-tuning-investigation.md` (game-targeted tuning).
+- Raw reports: `artifacts/benchmarks/1203620/odin3/{user:armada-turnip,user:gungnir}/`.
+
+**Why so small:** Gungnir is tuned for a Switch-emulator workload (thousands of
+small occlusion-queried, vertex-heavy passes). Enshrouded likely isn't
+driver-limited by those paths at all — possibly GPU-shader/bandwidth-bound (and
+running at 92–98 °C, near throttling). Proving which is the job of Phase 6.
 
 ## Method (summary)
 
-- **Axis compared:** Armada per-game `turnipDriver` = `stable` (system Mesa
-  `26.3.1`) vs. `user:gungnir` (Mesa `27.0.0-devel` + Gungnir's portable hunks).
+- **Axis compared:** Armada per-game `turnipDriver` = `user:armada-turnip` (vanilla
+  Mesa `27.0.0-devel`) vs. `user:gungnir` (Mesa `27.0.0-devel` + Gungnir's portable
+  hunks); `stable` (system Mesa 26.3.1) is the reference baseline.
 - **Held constant:** the game, its buildid, the runtime (`nativizer --measure`
   native, or `--observe` FEX — pick one and keep it), the scene, resolution,
   in-game settings, and the launch route (Steam Game Mode, for `focus`/FPS).

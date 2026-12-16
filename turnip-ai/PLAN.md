@@ -191,6 +191,14 @@ Gate every later benchmark on this passing.
 > (`--observe` is required — without it nativizer just `exec`s a non-JVM command
 > and measures nothing). It captured gamescope FPS with `focus_appid=1203620`.
 
+> **Result (2026-12-15): Gungnir is ~4 % — a bust.** On Enshrouded (build 27410447),
+> `user:gungnir` = **32.1 fps** vs `user:armada-turnip` (vanilla 27) = **30.8 fps**
+> (+4.0 %, barely above the 3 % floor; the two runs also differed ~22 % in RSS, so
+> the scenes weren't identical). Not remotely Gungnir's Asterwake "2×–6×". **We
+> STOP porting his patch series verbatim** — it is tuned for a different workload
+> (a Switch emulator: thousands of small occlusion-queried, vertex-heavy passes).
+> See **Phase 6** for the new direction (adopt his *method*, target *this game*).
+
 The comparison is **system driver (`stable`) vs. Gungnir driver**, both from the
 same Armada launch path, same scene, same duration — the GPU-driver analogue of
 `.clinerules/skills/benchmarking/SKILL.md`. Reuse that skill's rules (5 min/run,
@@ -290,6 +298,52 @@ Only after Phase 4 shows a real win:
 4. **Compose with nativizer** once both axes are trusted: a Java game could run a
    native JVM **and** a tuned Turnip, measured as one combined A/B.
 
+## Phase 6 — Investigation: game-targeted Turnip tuning for Enshrouded (new direction)
+
+**The pivot.** Gungnir proved the *portable-hunks* idea but delivered ~4 % on
+Enshrouded. So: **stop porting his patches verbatim** (Phase 1/4 are closed), and
+adopt his *method* — **instrument the driver, find where *this game* loses time,
+craft a targeted change** — but derive it from *our* traces, not Asterwake's.
+Full plan with tooling/commands: `recon/08-enshrouded-tuning-investigation.md`.
+
+**First, the honest frame.** ~32 fps may simply be Enshrouded's genuine GPU
+ceiling on Adreno 830 (its own shaders/bandwidth), in which case *no* driver mod
+gives a "worthy" gain and the lever is FSR / settings / resolution. The
+investigation is built to **find out**, and to say so plainly if it's a dead end.
+
+**The funnel (each stage gates the next):**
+
+- **T0 — Determinism + a fast loop.** Fix one reproducible scene/route for the
+  operator, and — critically — **capture once, replay many**: a gfxreconstruct (or
+  RenderDoc) Vulkan frame-range replayed deterministically on-device, so driver
+  builds are iterated **without the operator**. Keep the canonical A/B (Steam +
+  gamescope + `nativizer --observe --ignore-start 120`) for final validation.
+- **T1 — Localize the bottleneck.** Is the frame CPU-bound (FEX/wine/driver) or
+  GPU-bound? Perfetto GPU timeline (`MESA_GPU_TRACES` + `u_trace` + `pps-producer`),
+  MangoHud (Armada's Qualcomm patches give msm GPU clock/load), `perf` on the
+  FEX/wine/game threads. Output: where the frame time goes.
+- **T2 — Characterize the render workload.** From the trace, per frame: render-pass
+  count, **GMEM↔sysmem** passes, **splits**, resolve/load-store traffic, LRZ hits,
+  UBWC. Output: a ranked list of driver-visible inefficiencies this game triggers.
+- **T3 — Cheap A/B toggles (which subsystem moves FPS?).** Same scene, env only:
+  `TU_AUTOTUNE_ALGO=bandwidth|profiled|profiled_imm|prefer_gmem|prefer_sysmem|hybrid`,
+  `TU_DEBUG=gmem|sysmem|forcebin|nolrz|noubwc|syncdraw|flushall`. Output: the
+  subsystem to optimize (or proof nothing moves ⇒ shader/bandwidth-bound).
+- **T4 — Frame inspection.** RenderDoc / gfxreconstruct capture of a slow frame:
+  pass count, heavy draws, overdraw, alpha foliage, shadow maps, post chains;
+  `TU_DEBUG=nir`/IR3 dumps for pathological shaders. Output: the specific effect
+  that costs.
+- **T5 — Craft a targeted mod.** Candidate levers, lowest-risk first: a **driconf
+  rule** for the app (Armada already ships driconf patches 0022/0023); an
+  **autotuner heuristic** derived from *our* trace; a **driver fast-path/bug-fix**;
+  an **IR3/shader** optimization. (Only worth doing if T1 says GPU-bound *and*
+  driver-limited.)
+- **T6 — Validate** with the canonical harness (alternated repeats) → `benchmarks.md`.
+
+**Tooling gap:** the device has **no** `perf`, `perfetto`, `gfxreconstruct`,
+`renderdoc`, `fdperf` — only `pw-top` (`recon/08` lists how to obtain/build each;
+Mesa's `u_trace`/perfetto is a build option of the driver itself).
+
 ## Risks / open questions
 
 | Risk | Impact | Mitigation |
@@ -305,25 +359,31 @@ Only after Phase 4 shows a real win:
 ## Deliverables (this track)
 
 - `turnip-ai/PLAN.md` (this file) + `turnip-ai/README.md`
-- `turnip-ai/recon/{01-gungnir-inventory,02-armada-driver-integration,
-  03-feasibility-android-to-linux}.md`
-- `turnip-ai/scripts/{build-gungnir-linux.sh,install-armada-driver.sh,
-  per-game-driver.sh}`
-- `turnip-ai/benchmarks.md` — measured results (seeded, filled in Phase 4)
+- `turnip-ai/recon/` — `01` inventory, `02` Armada integration, `03` feasibility,
+  `04`/`05`/`06` phase results, `07` Phase-4 route, `08` **Phase 6 investigation**
+- `turnip-ai/scripts/` — `build-gungnir-linux.sh`, `install-armada-driver.sh`,
+  `per-game-driver.sh`, `set-steam-launch-option.py`
+- `turnip-ai/benchmarks.md` — measured results (Enshrouded runs recorded)
 - `turnip-ai/gungnir/` — the reference clone (git-ignored)
-- A later, gated Armada package + Mesa MRs (Phase 5)
+- Phase 6 (game-targeted tuning): a replay harness + a measured, app-keyed mod —
+  or a documented dead end
 
 ## Immediate next actions
 
-1. ✅ **Odin 3 reachable; Phase 0 captures done** — system `stable` = Mesa 26.3.1,
-   Adreno 830, kernel `msm_dpu`; a vanilla Mesa 27.0-devel user driver is already
-   present as a `baseline`. (`recon/04-phase01-results.md`.)
-2. ✅ **Phase 1 build done** — `turnip-ai/scripts/build-gungnir-linux.sh` produced a
-   glibc/aarch64/msm Turnip that **loads on the Adreno 830** (Mesa 27.0.0-devel,
-   `hybrid` autotuner, api 1.4.370). Patch applied cleanly; no Armada-series rejects.
-3. **Phase 2:** install it as `user:gungnir` (`scripts/install-armada-driver.sh`)
-   and select it per game (`scripts/per-game-driver.sh <appid> user:gungnir`).
-4. **Phase 3/4:** smoke (native-Vulkan + zink titles; hang soak with/without
-   `TU_OQ_NO_WFI=1`), then A/B `stable` (26.3.1) vs `user:armada-turnip` (vanilla
-   27) vs `user:gungnir` on real games; record in `turnip-ai/benchmarks.md`.
+1. ✅ **Phases 0–4 done.** The Gungnir port works but gives only **~4 %** on
+   Enshrouded → **abandoned** (Phase 4 result; run 3 skipped).
+2. **Start Phase 6 — the new direction** (`recon/08-enshrouded-tuning-investigation.md`):
+   - **T0 first:** pin a reproducible scene and stand up the **gfxreconstruct
+     replay** loop (capture once, replay many) — the highest-leverage step, it
+     removes the operator and most thermal noise from driver iteration.
+   - **T3 can start immediately (no tooling):** run the `TU_AUTOTUNE_ALGO` /
+     `TU_DEBUG=gmem|sysmem|forcebin|nolrz|noubwc` A/B on the scene. If nothing
+     moves ≥ threshold, the frame is shader/bandwidth-bound and driver work is a
+     dead end (pivot to FSR/settings).
+   - **T1:** localize CPU vs GPU (Perfetto/`u_trace` + MangoHud + `perf`).
+3. **Housekeeping:** Enshrouded's driver is currently `stable`; reset it to
+   whatever the operator prefers (`scripts/per-game-driver.sh 1203620 <driver>`),
+   and the launch option can stay (nativizer wrapper) or revert
+   (`scripts/set-steam-launch-option.py 1203620 --clear`).
+
 
