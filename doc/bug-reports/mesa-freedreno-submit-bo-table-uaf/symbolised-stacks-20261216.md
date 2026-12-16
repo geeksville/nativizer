@@ -82,9 +82,78 @@ eu-stack output in section 7), so there is no second stack inside Mesa to point 
 for is worker-here + app-thread-already-gone, and the second half is established by the diagnostics
 in section 5 rather than by a stack.
 
-If a stack for the freeing side is wanted directly, the cheap route is a breakpoint on
-`fd_submit_sp_destroy()` (or a hardware watchpoint on the freed `fd_submit`) using the same core
-mechanics - can capture that too if useful.
+### instrumented build to capture both stacks (even the one that exits early)
+
+The core dump in section 2 shows the *use* side. To get the *free* side the same way, the same
+pristine build was instrumented with a **diagnostic only** (no behavioural change):
+`fd_submit_sp_destroy()` logs tid + `submit` + `bo_table` + a backtrace, and `check_append_bo()`
+logs the *use* when the submit it is about to search has already been destroyed. Library sha256
+`dde8829bd14fdc14e57f4d14220ee94d2ed9725d867a808d437340b4d4fc4666` (the pristine original,
+`edbb8bd6...`, is kept aside, and the fix is in neither).
+
+Over ~2 minutes of the same gameplay that crashes: **1302 teardowns, 2680 uses of
+already-destroyed submits**, each logged with the destroyed submit pointer, so the free that
+handed the memory back is known for every use. That is the point of the whole report: the code is
+not taking a rare 1-in-a-million race, it is routinely using submits that its own flush path
+released.
+
+Addresses in the log are absolute; the load base (`0xfffd59870000`) was pinned from the crash pc of
+the same run, which resolves to `hash_table_search+0x84` - the same offset the pristine cores show -
+so this naming is consistent with section 2. The deepest frames are unreliable (the stack being
+walked is itself part of a freed object); the top frames are the meaningful ones.
+
+Example pair, free on one thread and use on another:
+
+**free** - thread `2062106`, inside the flush path:
+
+```
+fd_submit_sp_destroy+0x40
+fd_submit_del+0x68
+flush_submit_list+0x1c8
+flush_deferred_submits+0x198
+fd_submit_sp_flush+0x3d0
+fd_gmem_render_tiles+0x160
+batch_flush.part.0+0x1b4
+fd_batch_flush+0x40
+draw/blit path ... (deep frames noisy)
+fd_blit+0x74
+tc_batch_execute+0xed0
+util_queue_thread_func+0x11c
+impl_thrd_routine+0x1c
+```
+
+**use** - thread `2058246` (the window/render thread), 53 logged events later:
+
+```
+fd_free_check_use+0x78                     <- the diagnostic that fired
+fd_ringbuffer_sp_attach_bo_nonobj+0xc4     <- same function as the crash site
+fd_batch_create+0x10c
+alloc_batch_locked+0x174
+fd_batch_from_fb+0x404
+fd_context_batch_draw+0xac
+fd_draw_vbo+0x88
+tc_batch_execute+0x3280
+_tc_sync.isra.0+0x244
+tc_flush+0x268
+st_context_flush+0x64
+dri_flush+0xb8
+loader_dri3_swap_buffers_msc+0x60
+```
+
+So both sides of the invariant are now on record:
+
+* the release happens inside the *flush* path -
+  `fd_submit_sp_flush()` -> `flush_deferred_submits()` -> `flush_submit_list()` ->
+  `fd_submit_del()` -> `fd_submit_sp_destroy()`, freeing the submit and its two hash tables;
+* the reuse happens from a `SwapBuffers` on another thread -
+  `loader_dri3_swap_buffers_msc()` -> `dri_flush()` -> `st_context_flush()` -> `tc_flush()` ->
+  `_tc_sync()` -> `tc_batch_execute()` -> `fd_draw_vbo()` -> `fd_context_batch_draw()` ->
+  `fd_batch_from_fb()` -> `alloc_batch_locked()` -> `fd_batch_create()` ->
+  `fd_ringbuffer_sp_attach_bo_nonobj()`, which walks the destroyed submit bo-table.
+
+Both directions were observed (in the section 2 core the tc worker is the victim of the same
+mechanism). Neither side is inside a `pipe_context` at the same time as the other - which is
+precisely why TC's one-thread-at-a-time rule does not prevent this.
 
 ## 4. All threads of the symbolised run
 
@@ -706,4 +775,5 @@ eu-stack: dwfl_thread_getframes tid 1143014 at 0x6ffff999e670 in <unknown>: No D
   read-only `/proc` sniffer for thread names.
 * Frames in guest x86-64 code under FEX, in the JVM, or in hash-named runtime mappings cannot be
   named with host symbols; only threads whose pc lands in a named library are resolved.
+
 
