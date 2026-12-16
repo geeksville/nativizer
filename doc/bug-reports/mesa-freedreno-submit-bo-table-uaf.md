@@ -279,6 +279,15 @@ The two diagnostic leaks remain the A/B control
   with `GALLIUM_THREAD=0` and *not* on llvmpipe - i.e. a different (freedreno)
   symptom, recorded as a second observation. The verified reproduction remains the
   game plus the leak diagnostics below.
+* **All-thread dump at the crash, symbolised** (2026-12-16):
+  [`symbolised-stacks-20261216.md`](mesa-freedreno-submit-bo-table-uaf/symbolised-stacks-20261216.md) —
+  registers and PCs of **all threads** from *complete* cores taken at the faulting instruction (not
+  samples), the faulting worker's call chain **with function names**, the per-thread table, and the
+  full eu-stack output. Written as the reply to the upstream question *"how does the flush end up
+  racing with draws / attach the call stacks of all the threads"*: the worker is inside
+  `tc_batch_execute()` → `fd_draw_vbo()` → `batch_draw_tracking()` →
+  `fd_batch_resource_read_slowpath()` → `fd_ringbuffer_sp_attach_bo_nonobj()` → `hash_table_search()`
+  on a submit the app thread has already destroyed, and no other thread was in Mesa at the fault.
 * **Where to file** (verified): issues and merge requests both live on
   freedesktop GitLab — `https://gitlab.freedesktop.org/mesa/mesa/-/issues` and
   `https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests`; the repo answers
