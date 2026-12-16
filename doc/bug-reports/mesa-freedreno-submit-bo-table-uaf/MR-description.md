@@ -61,3 +61,23 @@ the hardware above and I am the author of the submitted text.
 * file the issue and add `Closes: <issue URL>`
 * add `Part-of: <MR URL>` to the commit message
 * consider `cc: mesa-stable` (long-standing bug; no `Fixes:` commit identified)
+
+## Tested alternatives and one open item
+
+See `fix-rationale.md` for the full rationale. In short, the two halves of this patch were each
+verified to be necessary on device (deferral only: still crashes; ring pin only: still crashes), and
+three alternatives were implemented and measured before settling on this shape:
+
+* refusing to free the submit at all removes the crash - that is what proved the failure is a
+  lifetime/timing problem, but it is a leak, not a fix;
+* giving the *batch* an extra reference to its submit (released in the deferred teardown) hangs on
+  load and then crashes differently, and no submit is ever freed - a driver flush is not a barrier
+  with respect to the other queue, so batch-level ownership releases too early;
+* the `tc_unflushed_batch_token` + `threaded_context_flush()` route is re-entrant with batch
+  maintenance from the teardown path (instant `failed to clear current context`) and risks a
+  deadlock against the worker.
+
+Open item, stated rather than hidden: with this patch the submit's destruction moves to the death of
+its rings, and in a short session the instrumentation recorded *no* submit teardowns at all. That is
+consistent with the fix, but it means the bounded-memory claim still needs a longer soak with RSS
+monitoring to confirm the deferred submits are actually reclaimed.

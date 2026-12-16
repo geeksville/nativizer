@@ -126,6 +126,15 @@ submit's `bo_table` while/after that submit is torn down.
 > `ht` inside the function already faults. The fix has to be in the submit/worker
 > lifetime, not in the hash-table helper.
 
+## PROOF: the mechanism in one sentence
+
+The submit's destruction is decided by the *submit queue* - `fd_submit_sp_flush()` takes a
+reference and `fd_submit_sp_flush_cleanup()` drops it from a util_queue job - while the *draw/tc
+queue* still holds recorded work referencing the same submit. So the fix enforces the lifetime at
+the objects that other queue walks (the rings), instead of adding a lock: the ring the worker
+touches keeps the submit (and its BO hash tables and ring pool) alive, and the batch teardown is
+deferred to a driver flush.
+
 ## PROOF: it is a use-after-free of the submit, racing the threaded-context worker
 
 Diagnostic builds (env-gated, deliberately leaking — *not* proposed fixes) narrow it
