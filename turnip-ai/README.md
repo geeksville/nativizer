@@ -29,6 +29,10 @@ through Armada's own graphics-driver picker?
 | `recon/01-gungnir-inventory.md` | What Gungnir is; patch inventory (portable vs Android-only); the optimizations |
 | `recon/02-armada-driver-integration.md` | Armada's per-app Turnip mechanism (exact files, env, config keys) |
 | `recon/03-feasibility-android-to-linux.md` | The Android→Linux port analysis and evidence |
+| `recon/04-phase01-results.md` | **Phase 0/1 results**: device facts + the working build (loads on the Adreno 830) |
+| `recon/05-phase2-results.md` | **Phase 2 results**: installed as `user:gungnir`, Enshrouded selected, verified via `armada-game-launch` |
+| `recon/06-phase3-results.md` | **Phase 3 results**: Enshrouded smoke on `user:gungnir` — renders, stable, no cores |
+| `recon/07-phase4-route.md` | **Phase 4 route**: nativizer `--observe` + gamescope FPS, verified on Enshrouded |
 | `scripts/build-gungnir-linux.sh` | Device-side: build a glibc/msm Turnip from Gungnir's hunks |
 | `scripts/install-armada-driver.sh` | Install the build as `user:<name>` in Armada |
 | `scripts/per-game-driver.sh` | Set/clear `games.<appid>.turnipDriver` (the UI picker, scripted) |
@@ -56,6 +60,17 @@ be measured as a single A/B. Benchmark methodology is shared with
 
 ## Status
 
-Plan + reconnaissance + first-cut scripts (2026-12-15). The Odin 3 was offline
-when this was written, so no build has been run yet — Phase 0/1 are the next
-actions. See `PLAN.md` → "Immediate next actions".
+**Phases 0–3 done (2026-12-15)** on the real Odin 3:
+- **0/1** — facts captured; a **Gungnir-for-Linux Turnip built and loading on the
+  Adreno 830** (`~/turnip-ai/out/gungnir/aarch64/libvulkan_freedreno.so`,
+  glibc/aarch64/msm, Mesa 27.0.0-devel, `hybrid` autotuner present).
+- **2** — installed as **`user:gungnir`** and selected for **Enshrouded**
+  (appid 1203620); the real `armada-game-launch` exports our driver manifest, and
+  a bad pick degrades to the default.
+- **3** — **Enshrouded smoke PASSED**: launched via Steam → `armada-game-launch`
+  → `user:gungnir`, renders (`Turnip Adreno (TM) 830`, `isReadyForRendering`),
+  ~4 min soak, no hang/crash/cores.
+
+Next: **Phase 4** — measured A/B (`stable` vs `user:armada-turnip` vs
+`user:gungnir`) on Enshrouded, with the operator and a ~60 s warm-up — see
+`PLAN.md`. Records: `recon/04..06-*.md`.

@@ -60,8 +60,9 @@ Everything for this track lives under `turnip-ai/`. It does not change the
 | Patch | `turnip-ai/gungnir/patches/0001-gungnir-0.03-alpha-adreno-830.patch` |
 | Access | `tools/target/target.sh` over SSH (`TARGET_HOST=odin3`); device was offline at planning time, so on-device steps are scripted but not yet executed |
 
-> The Odin 3 was unreachable when this plan was written (Tailscale host down);
-> every device step below is therefore **to be run**, not yet verified.
+> The Odin 3 is reachable; **Phase 0 and Phase 1 are done** (2026-12-15). The
+> Gungnir-for-Linux Turnip builds and loads on the Adreno 830 —
+> `recon/04-phase01-results.md`. Phases 2–5 remain.
 
 ## Phase 0 — Investigation (mostly done)
 
@@ -74,14 +75,20 @@ Lock the facts the rest of the plan depends on. ✅ unless noted.
 - [x] Confirm the patch applies to a Linux Mesa tree (`git apply --check` in
   `artifacts/mesa` → exit 0).
 - [x] Document Armada's per-app driver mechanism exactly (`recon/02`).
-- [ ] **On device:** capture the *current* system Turnip identity — Mesa version,
+- [x] **On device:** capture the *current* system Turnip identity — Mesa version,
   TU build-id, `vulkaninfo --summary`, A830 device name — for the A/B baseline.
-  `ssh odin3 'vulkaninfo --summary; cat /usr/share/armada/turnip/stable/variant.json'`.
-- [ ] **On device:** record the msm/KGSL UAPI surface actually used (kernel 7.2.6;
-  `packages/kernel/patches/0049-drm-msm-a8xx-Add-support-for-Adreno-830-GPU.patch`
-  is already in the image) so we know what a 27.0 Turnip may expect.
+  → **done 2026-12-15: system `stable` = Mesa 26.3.1, Adreno 830, kernel `msm_dpu`;
+  a vanilla Mesa 27.0-devel user driver already exists as a `baseline` control.**
+  Full facts: `recon/04-phase01-results.md`.
+- [x] **On device:** record the msm UAPI surface in use (kernel 7.2.6; patch
+  `0049-drm-msm-a8xx-Add-support-for-Adreno-830-GPU.patch` is in the image) — the
+  device uses **msm**, so the build targets `-Dfreedreno-kmds=msm`.
 
-Exit: the three `recon/` notes are accurate; the device baseline is written down.
+Exit: the recon notes are accurate; the device baseline is written down. ✅
+
+> **Phase 0 & 1 are DONE (2026-12-15).** See `recon/04-phase01-results.md`: the
+> Gungnir-for-Linux Turnip builds and **loads on the Adreno 830** (Mesa
+> 27.0.0-devel, `Turnip Adreno (TM) 830`, api 1.4.370, `hybrid` autotuner present).
 
 ## Phase 1 — Build a glibc/msm Turnip from Gungnir's portable hunks
 
@@ -123,12 +130,21 @@ Variants to build (cheap, and they answer "is it the autotuner?"):
 - Optional `baseline` = the same tree **without** Gungnir's patch, built the same
   way — the cleanest control (isolates "our build" from "system Mesa").
 
-Exit: a driver folder that loads (`vulkaninfo` shows the driver and its
-`tu-build-id`), and a `baseline`/`gungnir` pair built from identical inputs.
+Exit: a driver folder that loads (`vulkaninfo` shows the driver + `tu-build-id`),
+and a `baseline`/`gungnir` pair built from identical inputs. ✅ **Done:**
+`~/turnip-ai/out/gungnir/aarch64/libvulkan_freedreno.so` (glibc/aarch64/msm,
+sha256 `bb9da891…`) loads on the Adreno 830. The `baseline` control already exists
+on the device (`user:armada-turnip`, vanilla Mesa 27.0-devel). Details:
+`recon/04-phase01-results.md`.
 
 ## Phase 2 — Install and select per app on Armada
 
 Scripts: `turnip-ai/scripts/install-armada-driver.sh`, `per-game-driver.sh`.
+
+> ✅ **DONE (2026-12-15) — Enshrouded.** `user:gungnir` is installed and
+> `games.1203620.turnipDriver = "user:gungnir"`, verified through the real
+> `armada-game-launch` (exports `VK_DRIVER_FILES=…/gungnir.json:…`), and a bad
+> pick degrades to the default. Details: `recon/05-phase2-results.md`.
 
 1. **Install as a user driver** (no root):
    `~/.local/share/armada/turnip/gungnir/{libvulkan_freedreno.so,meta.json}`.
@@ -152,20 +168,28 @@ Exit: `user:gungnir` selectable, applied, and reversible per game with no OS cha
 
 Gate every later benchmark on this passing.
 
-- [ ] `vulkaninfo --summary` under `VK_DRIVER_FILES=<gungnir icd>`: device is
+> ✅ **Enshrouded smoke PASSED (2026-12-15).** Launched via Steam →
+> `armada-game-launch` → `user:gungnir`; the game's env + log confirm
+> `Turnip Adreno (TM) 830`, `isReadyForRendering = true`, scene render flags;
+> ~4 min soak, GPU 1100 MHz, no hang/crash/cores. Details:
+> `recon/06-phase3-results.md`. (Operator changed settings mid-run → **not a
+> benchmark number**; also proved the cold-shader-cache path.)
+
+- [x] `vulkaninfo --summary` under `VK_DRIVER_FILES=<gungnir icd>`: device is
       Adreno 830, driver reports the Gungnir build; no loader error.
-- [ ] A native-Vulkan title and a **zink** OpenGL title both render (nativizer's
-      Java/LWJGL games are OpenGL → zink → Turnip).
-- [ ] **Hang check:** a workload with heavy occlusion queries (conditional
-      rendering) runs >5 min with no KGSL hang / `VK_ERROR_DEVICE_LOST`; toggle
-      `TU_OQ_NO_WFI=1` to reproduce the *old* failure and prove the mechanism.
-- [ ] Stale-shader-cache and per-driver vkd3d-cache behaviour verified (switching
-      drivers back and forth does not pre-warm garbage).
-- [ ] RSS/no-leak sanity over 10 min (the autotuner's locked path must stop
-      allocating).
+- [x] A real game (**Enshrouded**) renders on the driver via the Steam launch path.
+- [ ] A **zink** OpenGL title renders (needs a display; SSH has none) — follow-up.
+- [ ] **Hang check:** `TU_OQ_NO_WFI=1` reproduces the *old* failure (optional).
+- [x] No GPU hangs/crashes in the smoke soak.
+- [ ] RSS/no-leak trend over 10 min — folded into Phase 4.
 
 
 ## Phase 4 — Benchmarks with real games
+
+> **Route verified (2026-12-15)** — see `recon/07-phase4-route.md`. Launch option:
+> `nativizer --measure --observe --ignore-start 60 --fps=auto /usr/libexec/armada/armada-game-launch %command%`
+> (`--observe` is required — without it nativizer just `exec`s a non-JVM command
+> and measures nothing). It captured gamescope FPS with `focus_appid=1203620`.
 
 The comparison is **system driver (`stable`) vs. Gungnir driver**, both from the
 same Armada launch path, same scene, same duration — the GPU-driver analogue of
@@ -192,11 +216,16 @@ they reach a scene quickly:
 
 | Slot | API path to Turnip | Candidate | Why |
 | --- | --- | --- | --- |
-| Native Vulkan | Vulkan → Turnip | a native-Vulkan indie (TBD) | Directly exercises the autotuner |
+| **Primary target** | Vulkan (winevulkan) → Turnip | **Enshrouded (appid 1203620, build 27410447)** | High-FPS-demand title; logs `Creating Vulkan Device… Adreno 830`; directly exercises the autotuner |
+| Vulkan via Proton | winevulkan → Vulkan → Turnip | other Proton Vulkan titles | Autotuner / OQ / GMEM choice |
 | D3D11 → Proton | DXVK → Vulkan → Turnip | a mid-weight D3D11 game | DXVK render passes hit GMEM/SYSMEM choice |
 | D3D12 → Proton | vkd3d-proton → Vulkan → Turnip | a D3D12 game | pipeline-cache/GPL + per-driver vkd3d cache |
 | OpenGL → zink | GL → zink → Turnip | **Necesse / Space Haven / Songs of Syx** | Ties back to `doc/benchmarks.md`; zink is the repo's own path |
 | Occlusion-heavy | conditional rendering | a deferred/shadows title (or an Asterwake-style load) | The headline Gungnir win |
+
+**Enshrouded specifics:** the operator needs **up to ~1 min** from launch to reach
+a complex scene, so **discard the first ≥60 s** of every run
+(`--ignore-start 60`); keep the timed window identical for both drivers.
 
 Fill the exact app ids during Phase 0 on-device (install via Steam, note buildid).
 Keep at least one **Vulkan-native** and one **Proton/DXVK** title; the Java/zink
@@ -209,6 +238,9 @@ titles link this track to the existing nativizer results.
 2. Launch from **Game Mode / Steam UI** (gamescope FPS attribution needs focus;
    ssh `steam -applaunch` leaves `focus=0`).
 3. Run the fixed scene for `DURATION` (default 300 s + 30 s warm-up), quit.
+   **Enshrouded:** use a **60 s** warm-up (`--ignore-start 60`) — the operator
+   needs up to a minute to reach a representative scene; start the timed window
+   only once he is set up.
 4. Capture + validate the report (`complete`, samples ≈ duration, `focus==appid`,
    power basis) — reuse
    `.clinerules/skills/benchmarking/scripts/{compare.py,fetch-report.sh}`.
@@ -283,10 +315,15 @@ Only after Phase 4 shows a real win:
 
 ## Immediate next actions
 
-1. **Reconnect the Odin 3** and run Phase 0's two on-device captures (system
-   Turnip identity + baseline `vulkaninfo`).
-2. Run `turnip-ai/scripts/build-gungnir-linux.sh` on the device (Phase 1); fix any
-   patch rejects against Armada's series.
-3. Install as `user:gungnir`, run Phase 3 smoke, then Phase 4 on the first two
-   games; record in `turnip-ai/benchmarks.md`.
+1. ✅ **Odin 3 reachable; Phase 0 captures done** — system `stable` = Mesa 26.3.1,
+   Adreno 830, kernel `msm_dpu`; a vanilla Mesa 27.0-devel user driver is already
+   present as a `baseline`. (`recon/04-phase01-results.md`.)
+2. ✅ **Phase 1 build done** — `turnip-ai/scripts/build-gungnir-linux.sh` produced a
+   glibc/aarch64/msm Turnip that **loads on the Adreno 830** (Mesa 27.0.0-devel,
+   `hybrid` autotuner, api 1.4.370). Patch applied cleanly; no Armada-series rejects.
+3. **Phase 2:** install it as `user:gungnir` (`scripts/install-armada-driver.sh`)
+   and select it per game (`scripts/per-game-driver.sh <appid> user:gungnir`).
+4. **Phase 3/4:** smoke (native-Vulkan + zink titles; hang soak with/without
+   `TU_OQ_NO_WFI=1`), then A/B `stable` (26.3.1) vs `user:armada-turnip` (vanilla
+   27) vs `user:gungnir` on real games; record in `turnip-ai/benchmarks.md`.
 

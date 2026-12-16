@@ -17,10 +17,11 @@ LIB=$(find "$SRC" -name libvulkan_freedreno.so -type f | head -1)
 [[ -n "$LIB" ]] || { echo "install-armada-driver: no libvulkan_freedreno.so under $SRC" >&2; exit 2; }
 
 # Same gate armada_turnip.is_arm64_glibc() applies: reject a non-glibc build early.
+# (The host has `file`/`grep` but no binutils, so match the DT_NEEDED string directly.)
 if ! grep -q 'ELF 64-bit LSB.*ARM aarch64' <<<"$(file "$LIB")"; then
     echo "install-armada-driver: $LIB is not an AArch64 ELF" >&2; exit 1
 fi
-if ! grep -q 'libc.so.6' <<<"$(objdump -p "$LIB")"; then
+if ! grep -aq 'libc.so.6' "$LIB"; then
     echo "install-armada-driver: $LIB does not link libc.so.6 (Android build?); Armada would reject it" >&2
     exit 1
 fi

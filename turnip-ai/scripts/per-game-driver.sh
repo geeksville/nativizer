@@ -37,7 +37,7 @@ if [[ "$DRIVER" == user:* ]]; then
     name=${DRIVER#user:}
     lib=$HOME/.local/share/armada/turnip/$name/libvulkan_freedreno.so
     [[ -f "$lib" ]] || { echo "per-game-driver: $lib is missing; install it first" >&2; exit 1; }
-    grep -q 'libc.so.6' <<<"$(objdump -p "$lib")" || {
+    grep -aq 'libc.so.6' "$lib" || {
         echo "per-game-driver: $lib is not a glibc build (Armada will reject it)" >&2; exit 1; }
 fi
 
@@ -53,6 +53,7 @@ except (OSError, ValueError):
 data.setdefault("global", {})
 games = data.setdefault("games", {})
 entry = games.setdefault(appid, {})
+entry.setdefault("enabled", True)
 if driver == "default":
     entry.pop("turnipDriver", None)
 else:
@@ -62,9 +63,30 @@ open(out, "a").write("\n")
 PY
 if [[ -w "$CONF" ]]; then
     install -m 0644 "$tmp" "$CONF"
-else
+    rm -f "$tmp"
+elif sudo -n true 2>/dev/null; then
     sudo install -m 0644 "$tmp" "$CONF"
+    rm -f "$tmp"
+else
+    # /etc/armada/game-tweaks.json is root-owned and this shell has no password.
+    keep=${TMPDIR:-/tmp}/armada-game-tweaks.json
+    install -m 0644 "$tmp" "$keep"; rm -f "$tmp"
+    cat >&2 <<EOF
+per-game-driver: cannot write $CONF (root-owned; sudo needs a password here).
+
+Do ONE of these:
+
+  A) Armada UI: Armada Control -> <game> -> Graphics driver -> <the driver label>.
+
+  B) Shell (with your password):
+       sudo install -m 0644 $keep $CONF
+
+  C) Inspect the merged file it would write:
+       $keep
+
+Desired key: games.$APPID.turnipDriver = "$DRIVER"
+EOF
+    exit 3
 fi
-rm -f "$tmp"
 echo "per-game-driver: games.$APPID.turnipDriver = ${DRIVER} in $CONF"
 echo "(a running Steam must relaunch the game for armada-game-launch to re-read it)"

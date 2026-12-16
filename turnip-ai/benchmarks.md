@@ -8,6 +8,16 @@ on one device, same scene, same launch route, same duration.
 **No results yet** — this file is seeded by `PLAN.md` Phase 4. Fill it in by
 pasting `compare.py` output; do not hand-type numbers.
 
+## First target: Enshrouded (appid 1203620, build 27410447)
+
+High-FPS-demand title; runs through Proton with a **Vulkan** path
+(winevulkan → Turnip). **Operator required:** from launch it takes **up to ~1 min**
+to reach a representative complex scene, so **discard the first ≥60 s** of every
+run (`--ignore-start 60`) and start the timed window only once the operator is set
+up. Compare three drivers: **`stable` (Mesa 26.3.1)** vs **`user:armada-turnip`**
+(vanilla Mesa 27.0-devel) vs **`user:gungnir`** (27 + Gungnir). Take GPU power
+(`power_basis`) and FPS from the same launch route (Steam Game Mode → gamescope).
+
 ## Method (summary)
 
 - **Axis compared:** Armada per-game `turnipDriver` = `stable` (system Mesa
