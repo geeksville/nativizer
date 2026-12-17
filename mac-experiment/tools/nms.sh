@@ -41,6 +41,8 @@ case ${1:-} in
     rsync -a "$here/symbolize.py" "$host:$work/symbolize.py"
     # shellcheck disable=SC2029,SC2086
     "${ssh_cmd[@]}" "SECS='$secs' DEBUG='$debug' VELA='$vela' TRACE_SIGNALS='$trace' MACHLATOR_BIN='$mlr' \
+      MACHLATOR_PERF_DIAG='${MACHLATOR_PERF_DIAG:-}' \
+      MACHLATOR_BINDLESS_FALLBACK='${MACHLATOR_BINDLESS_FALLBACK:-}' \
       bash $work/run-nms.sh"
     rc=$?
     stamp=$("${ssh_cmd[@]}" "ls -1 $work/runs | tail -1" 2>/dev/null)

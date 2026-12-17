@@ -1,0 +1,49 @@
+From 3ba403e8d5bec177228e6ea78f8dfed16ced867c Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 08:00:19 -0800
+Subject: [PATCH] linux: MACHLATOR_PERF_DIAG reaches the launcher's perf
+ diagnostics
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The Debug tab that turns on GPU profiling, driver shader statistics and the
+present brightness probe is the Android app's; the Linux launcher had no
+counterpart, so a Linux-side run could not ask what the presented swapchain
+image held.
+
+  MACHLATOR_PERF_DIAG=1 machlator --data … --log … "Game.app"
+
+turns on the same MetalDebugOptions::perf_diagnostics. The probe (flash_probe)
+copies an 8x8 grid of the swapchain image back at the end of the presenting
+command buffer and logs, every 10 s, the frame's luma min/avg/max, how many
+frames went black or white, how many were presented without being rendered and
+how many could not be sampled — the measurement that separates a game drawing
+black from a display path that loses the picture.
+
+Found with No Man's Sky (macOS) under Machlator on an AYN Odin 3: the game runs
+(30 fps, presents and draws counted, audio plays) and the screen stays black.
+---
+ linux/host/host_main.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/linux/host/host_main.cpp b/linux/host/host_main.cpp
+index fd47c41..6f16181 100644
+--- a/linux/host/host_main.cpp
++++ b/linux/host/host_main.cpp
+@@ -296,6 +296,12 @@ int main(int argc, char** argv) {
+         const unsigned long long v = std::strtoull(mb, nullptr, 10);
+         if (v > 0) darwin_set_reported_memory(static_cast<uint64_t>(v) << 20);
+     }
++    // The launcher's Debug tab is the Android app's; on Linux the same diagnostics are reachable from the environment:
++    // GPU profiling, driver shader statistics, and the present brightness probe, which copies an 8x8 grid of the
++    // swapchain image back and logs its luma (min/avg/max, black frames, "presented without being rendered") every
++    // 10 s. Added for a macOS game whose picture stays black while presents and draws are reported (No Man's Sky,
++    // mac-experiment/recon/03-boot-log.md): the probe tells a black *content* from a broken *display* path.
++    if (const char* pd = std::getenv("MACHLATOR_PERF_DIAG")) cfg.perf_diagnostics = (pd[0] != '\0' && pd[0] != '0');
+ 
+     std::fprintf(stderr, "machlator: %s (%s) %ux%u, data %s, log %s\n", bundle.c_str(), id.c_str(), cfg.width,
+                  cfg.height, data_dir.c_str(), log_file.c_str());
+-- 
+2.56.1
+

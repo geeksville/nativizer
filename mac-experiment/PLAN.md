@@ -217,6 +217,15 @@ so the unimplemented selector was `std::string(nullptr)`). With `0001`–`0009` 
 
 What is left at that row (row 7 in the log):
 
+**Then row 8 — the black screen** (`recon/04-black-screen-2026-12-17.md`), which is where the
+work stands: the player sees a black window although the game runs. Measured, not guessed: every
+presented image is *exactly* black (`MACHLATOR_PERF_DIAG=1`'s brightness probe, `0010`), the
+display path is fine (a Unity macOS game under the same tool shows content), the frame is 638
+draws through one `stageMain` uber-shader straight into the drawable, four of those shader
+variants used to fail AIR→SPIR-V translation (fixed in `0011`; the picture stays black), and the
+draws do not read bindless fallbacks (`0012`'s magenta test). Next: the depth-test switch (does a
+fragment ever pass?) and then the game's own texture content.
+
 | Area | What the log will show | Where |
 | --- | --- | --- |
 | AppKit/ObjC | `Unimplemented ObjC selector: -[…]`, `UNRESOLVED ObjC class …` (already seen: `MTLIndirectCommandBufferDescriptor`, `GKDialogController`, `GKAchievementDescription`, `NSHost`, `CIImage`/`CIContext`) | `runtime/frameworks/frameworks_core.cpp` + its `.inl` files |

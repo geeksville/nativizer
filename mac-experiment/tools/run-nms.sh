@@ -52,6 +52,12 @@ fi
 # A runtime built from patches/nms/ reports a guest-handled fatal signal before the
 # guest's own crash handler runs (tools/build-machlator.sh, Stage 1).
 [ "$TRACE_SIGNALS" = 1 ] && export MACHLATOR_TRACE_SIGNALS=1
+# The launcher's perf diagnostics (GPU profiling, driver stats, the present brightness probe): MACHLATOR_PERF_DIAG=1
+# from the workstation says what the presented swapchain image held, frame by frame.
+[ -n "${MACHLATOR_PERF_DIAG:-}" ] && export MACHLATOR_PERF_DIAG
+# MACHLATOR_BINDLESS_FALLBACK=magenta paints whatever a shader samples from a slot no texture was registered for
+# magenta: a picture that turns magenta means the game samples slots the runtime never filled.
+[ -n "${MACHLATOR_BINDLESS_FALLBACK:-}" ] && export MACHLATOR_BINDLESS_FALLBACK
 
 ARGS=(--data "$DATA" --log "$OUT/run.log")
 [ "$DEBUG" = 1 ] && ARGS+=(--debug)
@@ -85,6 +91,8 @@ echo "run-nms.sh: rc=$RC"
     "$OUT/run.log" 2>/dev/null | cut -c1-140 | head -8
   echo "== MainThread"
   grep -m1 "MainThread'" "$OUT/run.log" 2>/dev/null | cut -c1-400
+  echo "== present brightness (MACHLATOR_PERF_DIAG=1)"
+  grep -a 'Flash probe' "$OUT/run.log" 2>/dev/null | cut -c1-210 | tail -6
   echo "== last 10 log lines"
   tail -10 "$OUT/run.log" 2>/dev/null | cut -c1-200
 } > "$OUT/summary.txt" 2>&1

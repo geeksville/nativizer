@@ -1,0 +1,110 @@
+From 43ee8dfdd4227cb0f0a67f58a4ab3c28e7831b19 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 08:13:09 -0800
+Subject: [PATCH] metal: air.fmin3 / air.fmax3, and a wider value stored into a
+ 16-bit local
+
+No Man's Sky 4.70 (macOS) ran - presents, draws, audio - and the screen stayed
+black: the present brightness probe showed every presented image at exactly 0.
+All of the game's draws use one "stageMain" shader, and four of its variants
+failed to translate:
+
+  AIR->SPIR-V fallback fs#1 (stageMain hash=97a7080b416c7476): Unsupported call
+    air.fmin3.f16 (argc=3)
+  AIR->SPIR-V fallback fs#3 (stageMain hash=0da4223e16d6653c): Mismatched local
+    alloca OpStore type (dst 16 bits, value 64 bits)
+
+(and their compute twins, cs#1..#4). A fallback shader draws nothing, so the
+frames the game presented were what its fullscreen clear left: black.
+
+air.fmin3 / air.fmax3 are Metal's three-operand forms. GLSL.std.450 has only the
+two-operand NMin / NMax, so the third operand goes through a second one, with the
+same NaN rule as air.fmin / air.fmax (an NaN operand answers the other one).
+
+The local store: Air types a store by its value, and a 16-bit slot (a half or a
+short) that receives a 32/64-bit value holds its low half - the counterpart of
+the byte split already there for 8-bit destinations.
+
+The shader cache version goes to v69: fallbacks are cached too, so the fixed
+translations would otherwise never be tried on a machine that had run the game.
+---
+ runtime/graphics/metal/air_lower_builtins.cpp |  9 +++++++
+ runtime/graphics/metal/air_lower_memory.cpp   | 26 +++++++++++++++++++
+ runtime/graphics/metal/metal_shaders.hpp      |  4 ++-
+ 3 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/graphics/metal/air_lower_builtins.cpp b/runtime/graphics/metal/air_lower_builtins.cpp
+index bf46462..4565c87 100644
+--- a/runtime/graphics/metal/air_lower_builtins.cpp
++++ b/runtime/graphics/metal/air_lower_builtins.cpp
+@@ -1927,6 +1927,15 @@ bool AirLowering::call_generic_math(const AirInst& inst, const std::string& cnam
+             return finish(op3(169 /* OpSelect */, rt, {y0, one, r}));
+         }
+     }
++    // air.fmin3 / air.fmax3 (the three-operand forms; suffix .f16, .v4f16, .f32 ...): GLSL.std.450 has only the
++    // two-operand NMin / NMax, so the third operand goes through a second one — the same NaN rule as fmin / fmax above
++    // (an NaN operand answers the other one), which the shaders that use these rely on. No Man's Sky's stageMain calls
++    // air.fmin3.f16 and air.fmin3.v4f16, and until 2026-12-17 the whole fragment shader failed to translate.
++    if (!is_llvm && inst.args.size() >= 3 && (base == "fmin3" || base == "fmax3")) {
++        const uint16_t glsl = base == "fmin3" ? 79 /* NMin */ : 80 /* NMax */;
++        const uint32_t ab = ext(glsl, {get_val(inst.args[0]), get_val(inst.args[1])});
++        return finish(ext(glsl, {ab, get_val(inst.args[2])}));
++    }
+     const Op* table = is_llvm ? kLlvm : kAir;
+     const size_t n = is_llvm ? std::size(kLlvm) : std::size(kAir);
+     for (size_t i = 0; i < n; ++i) {
+diff --git a/runtime/graphics/metal/air_lower_memory.cpp b/runtime/graphics/metal/air_lower_memory.cpp
+index 7f61ec8..b1145d5 100644
+--- a/runtime/graphics/metal/air_lower_memory.cpp
++++ b/runtime/graphics/metal/air_lower_memory.cpp
+@@ -2248,6 +2248,32 @@ void AirLowering::lower_store(const AirInst& inst) {
+                     !guarded_wg_store(pvi, std::vector<uint32_t>(leaf_depth, 0u), dst_et, bytes[0])) {
+                     spv.emit_op(62 /* OpStore */, {dst_ptr, bytes[0]});
+                 }
++            } else if (db == 16 && (vb == 32 || vb == 64)) {
++                // A wider value stored into a 16-bit local element (a half or a short local assigned from a 32/64-bit
++                // calculation): Air types the store by its value, and what a 16-bit slot holds is the low half — the
++                // counterpart of the byte split below, which takes the low bytes the same way. No Man's Sky's
++                // stageMain has one; its fragment shader failed to translate at all until this was handled
++                // ("Mismatched local alloca OpStore type (dst 16 bits, value 64 bits)", 2026-12-17).
++                uint32_t v = val_id;
++                if (vb == 64) {
++                    uint32_t lo = 0, hi = 0;
++                    split_u64(v, lo, hi);
++                    v = lo;
++                } else if (val_spv_t != t_u32) {
++                    v = spv.alloc_id();
++                    spv.emit_op(124 /* OpBitcast */, {t_u32, v, val_id});
++                }
++                const uint32_t u16_t = spv.type_int(16, 0);
++                const uint32_t low = spv.alloc_id();
++                spv.emit_op(113 /* OpUConvert */, {u16_t, low, v});
++                uint32_t store = low;
++                if (dst_et != u16_t) {
++                    store = spv.alloc_id();
++                    spv.emit_op(124 /* OpBitcast */, {dst_et, store, low});
++                }
++                if (!guarded_wg_store(pvi, std::vector<uint32_t>(leaf_depth, 0u), dst_et, store)) {
++                    spv.emit_op(62 /* OpStore */, {dst_ptr, store});
++                }
+             } else {
+                 fail_reason = "Mismatched local alloca OpStore type (dst " + std::to_string(db) + " bits, value " +
+                               std::to_string(vb) + " bits)";
+diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
+index 2a3d7e8..43891ea 100644
+--- a/runtime/graphics/metal/metal_shaders.hpp
++++ b/runtime/graphics/metal/metal_shaders.hpp
+@@ -490,7 +490,9 @@ bool translate_linked_vertex_to_spirv(
+ //      hull kernels fetch the mesh's own vertex streams.
+ // v68 (2026-12-16, Baldur's Gate 3): the module's own functions are inlined, float to bool conversions are comparisons,
+ //      arrays of textures as parameters, [[texture(64..127)]], varyings without [[user()]] linked by name.
+-constexpr uint32_t kShaderCacheVersion = 68;
++// v69 (2026-12-17, No Man's Sky): air.fmin3 / air.fmax3 (their .f16 and .v4f16 forms: the game's stageMain fragment
++//      shaders failed to translate and drew nothing, a black screen) and a wider value stored into a 16-bit local.
++constexpr uint32_t kShaderCacheVersion = 69;
+ 
+ // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
+ // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +
+-- 
+2.56.1
+

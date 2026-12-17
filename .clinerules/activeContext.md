@@ -130,6 +130,29 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `MACHLATOR_TRACE_SIGNALS` patch to name the faulting PC/registers, then fix D1/D2.
   macOS depot build `27085133`; the installed tool is Armada's `0.4.25-1` package
   (upstream `61a1879` + patches 0001–0004).
+- 2026-12-17 (later 5): **`mac-experiment` — the black screen is now measured, not guessed
+  (`recon/04-black-screen-2026-12-17.md`).** The player's Game Mode run is healthy in the log
+  (`Present frame #2400`, 30.0 fps, 176 944 draws, clean quit) and visually black. `patches/nms/0010`
+  exposes the launcher's perf diagnostics from the environment (`MACHLATOR_PERF_DIAG=1`) → the
+  **present brightness probe** reads an 8x8 grid of every presented swapchain image: **`min 0 avg 0
+  max 0` for 851/300/300… frames**, `presented without being rendered 0`. Control: **Thronefall**
+  (Unity macOS, same `machlator-dev`) measures brightness 5 → window/swapchain/composite/compositor
+  are fine, so the black is NMS's own frame. NMS's frame: **one pass per frame straight into the
+  drawable** (1920x1080 fmt=44, cleared to (0,0,0,0), `+ds`), **638 draws a frame through a single
+  `stageMain` uber-shader** (skipping `fs:0865f1d3cd65` drops 95 550 draws / 5 s), ~45 vertices a
+  draw (UI-shaped), CPU 0.20 cores, GPU 11 %, and a 4-minute run shows shader counts plateaued
+  (254 vs/548 fs/177 cs → idle, not loading). **Found and fixed a real translator bug
+  (`0011`)**: four `stageMain` variants fell back — `Unsupported call air.fmin3.f16` (and
+  `.v4f16`) and `Mismatched local alloca OpStore type (dst 16 bits, value 64 bits)` — now
+  `air.fmin3`/`air.fmax3` are two chained GLSL `NMin`/`NMax` with `air.fmin`'s NaN rule, a wider
+  value stored into a 16-bit local takes its low half, and the shader cache is **v69** (fallbacks
+  are cached too). Result: `fb=4 → 0`, every shader translates — **the picture is still black**.
+  `0012` (`MACHLATOR_BINDLESS_FALLBACK=magenta`) then ruled out the bindless fallback (no magenta
+  anywhere), so the draws do not read unregistered slots. Next, in this order: a depth-test-off
+  switch for the swapchain pass (is every fragment rejected? the depth attachment read all-zero
+  after 638 draws), then the game's own texture content via the bindless side of `SlotDiag` /
+  `PROBETEX`. Tools: `recon/04` §8 (how to run each diagnostic).
+
 - 2026-12-17 (later 4): **`mac-experiment` Stage 3: the PlayFab Party crash is fixed — No Man's
   Sky now *runs*.** The null was named from the framework's own symbols and strings (the framework
   copied to the workstation, its 301 489-symbol symtab read by offset, `capstone` disassembly of
