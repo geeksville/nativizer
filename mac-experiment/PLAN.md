@@ -103,7 +103,7 @@ mac-experiment/
 | --- | --- | --- | --- |
 | **0. Loop & plumbing** ✅ | Can we reproduce and capture the failure in ~40 s without Steam? | submodule, `tools/`, `recon/01` | one command reproduces the black screen + symbolized guest stack |
 | **1. Name the fault** ✅ | Which instruction faults, with what address and registers? | diagnostic patch, unstripped build, `recon/02` | faulting `module+offset`, fault address, bad value identified |
-| **2. Fix D1/D2** | What is wrong, and how do we stop the silent hang? | `patches/nms/0001,0002`, tests | run no longer hangs; log shows the next real blocker (or a frame) |
+| **2. Fix D1/D2** ✅ | What is wrong, and how do we stop the silent hang? | `patches/nms/0002–0005`, tests | run no longer hangs or crashes; log names the next blocker |
 | **3. Iterate to the menu** | What else does The Forge need? | `recon/03` iteration table + fixes | main menu on screen in Game Mode |
 | **4. Playable & measured** | Input, audio, saves, performance? | measurements + `benchmarks.md` | 10-minute session with save/load, numbers recorded |
 | **5. Upstream & package** | Can this ship without a fork? | PRs to Machlator, Armada package bump | device runs a released build with the fix |
@@ -180,40 +180,40 @@ selector being resolved was `level`.
 Gate met: faulting instruction, symbol+offset, fault address, the register
 (`x20`/`x24` → `cur`), and the guest call site are all named. ✅
 
-### Stage 2 — fix the crash and the silent hang (~2–4 days)
+### Stage 2 — fix the crash and the silent hang ✅ (done 2026-12-17)
 
-Two separate defects, two separate patches (they will be separate PRs).
+Both defects are fixed and the fixes are validated on the device; the record is
+`recon/02` §"Stage 2 — what was done". What it took:
 
-**D1 — the SIGSEGV.** Stage 1 named the mechanism; the open question is *which* class
-pointer was foreign. Start with the check, not the guess:
-
-| Step | Test | Fix if true |
+| Fix | Patch | What it changed |
 | --- | --- | --- |
-| 1. Make the chain walk refuse foreign classes (a registry of the runtime's own `ObjcClass` pointers, written under `g_objc_mtx`), log once (`pointer, receiver, isa, selector, depth`) and answer `unimplemented_imp()` | the same run now logs a "not implemented" line instead of crashing | ship the check (it is also the diagnosis) |
-| 2. The log names the class and whether it came from `isa` or a `superclass` link | — | register the missing class / map the guest metaclass link in `register_macho_objc_metadata` |
-| 3. `-[NSWindow level]` is a process-global (`s_level`) rather than per-window | two windows, two levels, read back | per-object state (§7 of `recon/01`) — same patch if the fault is here |
-| 4. If the AppKit path turns out to be deep | — | `nms` `GameProfile` with a **verified patch** that makes `-[WindowNotificationHelper initialize:]` a no-op (the BG3 `#55` pattern), with the upstream bug linked |
+| The class walk never reads foreign memory | `0002` | a registry of the runtime's classes; `is_host_class()` before every `cur->methods`; a written-over isa is healed from the object's header or from the isa the runtime wrote into the game's memory; regression test `tests/test_objc/objc_class_chain_test.cpp` |
+| The window was freed | `0003` | a window on screen holds a reference (AppKit's rule): `makeKeyAndOrderFront:`/`orderFront:`/`orderFrontRegardless`, dropped by `close`/`orderOut:`/`setIsVisible:NO` |
+| A stuck guest crash handler | `0004` | 2 s watchdog: report + exit `128+sig` instead of a black window for ever (validated on the real hang with the trace off) |
+| Probes are not crashes | `0005` | one report per signal number; the watchdog only for SIGSEGV/SIGBUS/SIGABRT (fold into `0001`/`0004` before upstream) |
 
-**D2 — the guest crash handler deadlocks.** A guest fatal-signal handler that
-never returns must not become a black screen with no log. Add a watchdog in
-`guest_signal_thunk` (2 s): if the guest handler has not returned, write the
-runtime's `[CRASH SIGNAL …]` report (the same one Stage 1 adds), say "the guest
-crash handler did not return", and `_exit` through the previous action. It is
-independent of NMS, cheap, and would have saved this triage.
+The diagnosis that made `0003` possible came from the new logs: `freed the last reference
+of a ForgeNSWindow … caller openWindow()+0x4a4` and then `receiver … holds 0xaaaa3f800000
+as its isa`. The Forge releases its window right after showing it, which a Mac tolerates
+because AppKit keeps a visible window alive.
 
-Gate: `tools/nms.sh run 90` no longer hangs silently — either a frame appears or
-the log names the next blocker (`Unimplemented ObjC selector: …`,
-`UNRESOLVED import …`, a different `[CRASH SIGNAL]`). Recorded in
-`recon/03-boot-log.md`.
-
-
-### Stage 3 — iterate to the menu (the long tail)
+Gate met: `tools/nms.sh run 45` ends `rc=124` (the timeout) with **no** SIGSEGV, no
+deadlock, no refused class — the game is alive and has moved on to a plain startup stall,
+which is Stage 3's first row (`recon/03-boot-log.md`).
 
 Once the run no longer dies silently, every iteration is: run → read the log →
-symbolize → smallest fix → repeat. Keep one row per iteration in
+symbolize → smallest fix → repeat. One row per iteration lives in
 `recon/03-boot-log.md` (`#`, date, blocking log line, fix, next blocker).
 
-Expected work, roughly in the order the log will produce it:
+**First row (open): the startup stall.** With all five patches the run is alive, the
+window survives, `[mainWindow level]` resolves — and no frame is presented in 20 s
+(`Frame stall: no present … 9 threads with game/runtime frames shown, 2 silent`) while
+the engine loads data, compiles Metal libraries and brings Steam up. Start by
+symbolizing that run's MainThread and busiest worker against
+`artifacts/build/machlator-5c4cdaf-patched`, reading the game's own
+`FullLog.txt`/`No Man's Sky.log`, and running 300 s (the shader cache keeps progress).
+
+Expected work after that, roughly in the order the log will produce it:
 
 | Area | What the log will show | Where |
 | --- | --- | --- |

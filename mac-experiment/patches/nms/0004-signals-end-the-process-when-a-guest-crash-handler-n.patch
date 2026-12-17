@@ -1,0 +1,231 @@
+From e334c3f767cdd4ca49b13bcad50943c92575f5db Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 07:11:39 -0800
+Subject: [PATCH] signals: end the process when a guest crash handler never
+ returns
+
+A fatal signal handed to the guest's own handler (a plain handler(int), or the
+MACHLATOR_TRACE_SIGNALS=1 trace thunk) may never come back: No Man's Sky 4.70's
+HandleSignal waits for a mutex no one releases, and the game then shows a black window
+for ever - no dump, no exit, nothing in the log (mac-experiment/recon/01).
+
+Two seconds after such a handler was entered, the watchdog writes the runtime's crash
+report (when the trace did not already), adds "the guest's crash handler did not return
+within 2 s: the process is ended here" and exits with 128 + signal. A stuck guest
+handler is then a reported crash instead of a hang - which is what a player sees as a
+window that never goes away.
+
+The report's closing sentence is now the caller's (report_fault(..., follow_up)): the
+trace says the guest handler still runs, the watchdog says it did not return, and the
+runtime's own handler keeps its tombstone line. The thread is started where a fatal
+handler is installed, never from a handler; the handler side only stores a few words and
+a copy of the siginfo / ucontext, which is async-signal-safe.
+---
+ runtime/darwin/darwin_signals.cpp | 69 ++++++++++++++++++++++++++++++-
+ runtime/game/game_runner.cpp      | 17 ++++----
+ runtime/game/game_runner.hpp      |  9 ++--
+ 3 files changed, 81 insertions(+), 14 deletions(-)
+
+diff --git a/runtime/darwin/darwin_signals.cpp b/runtime/darwin/darwin_signals.cpp
+index b785d60..3b191f5 100644
+--- a/runtime/darwin/darwin_signals.cpp
++++ b/runtime/darwin/darwin_signals.cpp
+@@ -1,5 +1,6 @@
+ #include "darwin_abi.hpp"
+ 
++#include <sys/syscall.h>
+ #include <sys/ucontext.h>
+ #include <unistd.h>
+ 
+@@ -10,6 +11,8 @@
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
++#include <ctime>
++#include <thread>
+ 
+ #include "../core/logger.hpp"
+ #include "../game/game_runner.hpp"  // report_fault: the runtime's crash report for a guest-handled fatal signal
+@@ -138,6 +141,8 @@ bool g_guest_thunked[65] = {};
+ bool g_trace_logged[65] = {};
+ void guest_signal_thunk(int lsig, siginfo_t* info, void* uctx);
+ void guest_fault_trace_thunk(int lsig, siginfo_t* info, void* uctx);
++// Watches a guest fatal-signal handler that never returns (defined with the handler entry below).
++void start_guest_handler_watchdog();
+ 
+ }  // namespace
+ 
+@@ -148,6 +153,7 @@ extern "C" int darwin_sigaction(int sig, const DarwinSigaction* act, DarwinSigac
+     // report is written before the handler runs (the report says so; the handler itself still runs unchanged).
+     const bool trace_guest = fatal && act && is_probe_handler(act) && trace_guest_faults();
+     if (fatal) {
++        start_guest_handler_watchdog();  // a guest fatal handler may not return: see guest_handler_watchdog
+         const DarwinSigaction previous = g_guest_fatal_actions[lsig];
+         if (act) {
+             if (!g_runtime_fatal_saved[lsig]) {
+@@ -344,6 +350,60 @@ uint8_t* find_frame_record(ucontext_t* uc, uint32_t want_magic, uint32_t min_siz
+ 
+ std::atomic<uint64_t> g_guest_faults_handled{0};
+ 
++// --- A guest crash handler that never returns ----------------------------------------------------------------------
++// The guest's own handler for a fatal signal may block for ever: No Man's Sky 4.70's HandleSignal waits in
++// pthread_mutex_lock, and the game then shows a black window with nothing in the log (mac-experiment/recon/01). Two
++// seconds after such a handler was entered, the watchdog writes the runtime's report (when the trace did not already),
++// says the handler did not return and ends the process - a reported crash instead of a hang. The handler side only
++// stores a few words and a copy of the siginfo / ucontext (async-signal-safe); the thread itself is started from
++// darwin_sigaction, never from a handler.
++constexpr int64_t kGuestHandlerLimitNs = 2'000'000'000LL;
++struct GuestHandlerWatch {
++    std::atomic<pid_t> tid{0};      // thread inside a guest fatal-signal handler; 0 = none
++    std::atomic<int64_t> since{0};  // CLOCK_MONOTONIC ns when it entered
++    std::atomic<int> sig{0};
++    siginfo_t info{};
++    ucontext_t uctx{};
++};
++GuestHandlerWatch g_watch;
++std::atomic<bool> g_watch_started{false};
++
++int64_t monotonic_ns() {
++    timespec ts{};
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return static_cast<int64_t>(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
++}
++
++void guest_handler_watchdog() {
++    for (;;) {
++        if (g_watch.tid.load(std::memory_order_acquire) == 0 ||
++            monotonic_ns() - g_watch.since.load(std::memory_order_acquire) < kGuestHandlerLimitNs) {
++            usleep(50 * 1000);
++            continue;
++        }
++        const int sig = g_watch.sig.load(std::memory_order_acquire);
++        machlator::game::report_fault(sig, &g_watch.info, &g_watch.uctx,
++                                     "  (the guest's crash handler did not return within 2 s: the process is ended "
++                                     "here, the log above is all there is)\n");
++        _exit(128 + sig);
++    }
++}
++
++void start_guest_handler_watchdog() {
++    if (g_watch_started.exchange(true, std::memory_order_acq_rel)) return;
++    std::thread(guest_handler_watchdog).detach();
++}
++
++void arm_guest_handler_watch(int lsig, siginfo_t* info, void* uctx) {
++    g_watch.sig.store(lsig, std::memory_order_relaxed);
++    if (info) std::memcpy(&g_watch.info, info, sizeof(siginfo_t));
++    if (uctx) std::memcpy(&g_watch.uctx, uctx, sizeof(ucontext_t));
++    g_watch.since.store(monotonic_ns(), std::memory_order_relaxed);
++    g_watch.tid.store(static_cast<pid_t>(syscall(SYS_gettid)), std::memory_order_release);
++}
++
++void disarm_guest_handler_watch() { g_watch.tid.store(0, std::memory_order_release); }
++
+ // Entry of every guest signal handler (darwin_sigaction): the handler gets the Darwin signal number and, with
+ // SA_SIGINFO, Darwin's siginfo_t and a ucontext_t with the interrupted thread's registers (read-only: what the handler
+ // changes there is not written back; only faults in JIT code are resumed from a changed context, guest_fault_dispatch).
+@@ -357,8 +417,11 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
+     }
+     const int saved_errno = errno;
+     const int dsig = linux_sig_to_darwin(lsig);
++    const bool fatal = runtime_keeps_signal(lsig);
+     if (!(act.sa_flags & 0x0040 /* SA_SIGINFO */)) {
++        if (fatal) arm_guest_handler_watch(lsig, info, uctx);
+         reinterpret_cast<void (*)(int)>(act.handler)(dsig);
++        if (fatal) disarm_guest_handler_watch();
+         errno = saved_errno;
+         return;
+     }
+@@ -403,7 +466,9 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
+ #else
+     (void)uctx;
+ #endif
++    if (fatal) arm_guest_handler_watch(lsig, info, uctx);
+     reinterpret_cast<void (*)(int, DarwinSiginfo*, DarwinUcontext*)>(act.handler)(dsig, &dinfo, &duc);
++    if (fatal) disarm_guest_handler_watch();
+     errno = saved_errno;
+ }
+ 
+@@ -415,7 +480,9 @@ void guest_signal_thunk(int lsig, siginfo_t* info, void* uctx) { call_guest_hand
+ // (Mono's NullReferenceException), not reported. A handler that hangs (No Man's Sky's does) leaves the report.
+ void guest_fault_trace_thunk(int lsig, siginfo_t* info, void* uctx) {
+     if (guest_fault_dispatch(lsig, info, uctx)) return;
+-    machlator::game::report_fault(lsig, info, uctx, /*guest_handler_follows=*/true);
++    machlator::game::report_fault(lsig, info, uctx,
++                                 "  (the guest's own crash handler runs after this report: if it does not return, "
++                                 "nothing else is written)\n");
+     call_guest_handler(lsig, info, uctx);
+ }
+ }  // namespace
+diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
+index 6359e2a..8751287 100644
+--- a/runtime/game/game_runner.cpp
++++ b/runtime/game/game_runner.cpp
+@@ -503,9 +503,9 @@ void chain_to_previous(int sig, siginfo_t* info, void* uctx) {
+ // handlers, and - with MACHLATOR_TRACE_SIGNALS=1 - for a fatal signal a guest handler takes
+ // (runtime/darwin/darwin_signals.cpp): that handler gets no siginfo and more than one has hung instead of writing its
+ // own dump (No Man's Sky 4.70 blocks in pthread_mutex_lock inside it), so this report is then all there is.
+-// `guest_handler_follows`: the guest's own handler runs after this report (say so instead of promising a tombstone).
++// `follow_up`: the sentence the report ends with (caller-supplied; nullptr = the runtime's own handler).
+ // Async-signal-safe: raw log writes, probe-pipe reads, no locks.
+-void write_fault_report(int sig, void* info_raw, void* uctx_raw, bool guest_handler_follows) {
++void write_fault_report(int sig, void* info_raw, void* uctx_raw, const char* follow_up) {
+     auto* info = static_cast<siginfo_t*>(info_raw);
+     auto* uc = static_cast<ucontext_t*>(uctx_raw);
+     const int saved_errno = errno;
+@@ -616,9 +616,8 @@ void write_fault_report(int sig, void* info_raw, void* uctx_raw, bool guest_hand
+     }
+     // A fault inside the Vulkan driver's shader compiler: name the pipeline(s) and dump the SPIR-V.
+     gfx::metal::report_pipelines_in_flight(static_cast<int>(self), g_crash_dump_dir, emit_crash_line);
+-    if (guest_handler_follows) {
+-        emit_crash_line("  (the guest's own crash handler runs after this report: if it does not return, nothing else "
+-                        "is written)\n");
++    if (follow_up) {
++        emit_crash_line(follow_up);
+     } else if (sig != SIGALRM) {
+         emit_crash_line("  (the signal goes on to the system's crash handler: the tombstone has every thread)\n");
+     }
+@@ -653,7 +652,7 @@ void crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
+         errno = saved_errno;
+         return;
+     }
+-    write_fault_report(sig, info, uctx_raw, false);
++    write_fault_report(sig, info, uctx_raw, nullptr);
+     if (sig == SIGALRM) _exit(128 + sig);  // the test timer ends the run quietly, as before
+     errno = saved_errno;
+     chain_to_previous(sig, info, uctx_raw);
+@@ -2454,11 +2453,11 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
+ // handler(int): it gets no siginfo, so it cannot say where the fault was, and more than one has hung instead of
+ // writing its own dump (No Man's Sky 4.70 blocks in pthread_mutex_lock inside it). Written before that handler runs;
+ // async-signal-safe, like the handlers themselves.
+-void report_fault(int sig, void* info_raw, void* uctx_raw, bool guest_handler_follows) {
++void report_fault(int sig, void* info_raw, void* uctx_raw, const char* follow_up) {
+     // A signal a guest handler takes is not a crash, and one thread can take several of them (an app's own probes):
+     // each gets its own report once the previous one finished.
+-    if (guest_handler_follows) release_report_gate();
+-    write_fault_report(sig, info_raw, uctx_raw, guest_handler_follows);
++    if (follow_up) release_report_gate();
++    write_fault_report(sig, info_raw, uctx_raw, follow_up);
+ }
+ 
+ void copy_game_log(const std::string& path, const char* tag) { game_log_copy().start(path, tag); }
+diff --git a/runtime/game/game_runner.hpp b/runtime/game/game_runner.hpp
+index 493a661..b10425d 100644
+--- a/runtime/game/game_runner.hpp
++++ b/runtime/game/game_runner.hpp
+@@ -178,10 +178,11 @@ struct RunnerConfig {
+ int run_game(const RunnerConfig& cfg);
+ 
+ // The runtime's crash report for a fatal signal (registers, guest call chain, memory at the registers, file IO,
+-// pipelines in flight), written to the log. For a signal a guest crash handler takes (MACHLATOR_TRACE_SIGNALS=1,
+-// runtime/darwin/darwin_signals.cpp): `guest_handler_follows` makes the report say that the handler still runs after
+-// it. Async-signal-safe; `info_raw`/`uctx_raw` are the siginfo_t* / ucontext_t* the handler got.
+-void report_fault(int sig, void* info_raw, void* uctx_raw, bool guest_handler_follows);
++// pipelines in flight), written to the log. `follow_up` is the sentence the report ends with - the guest's crash
++// handler still runs after it (MACHLATOR_TRACE_SIGNALS=1) or did not return (the watchdog); nullptr = the runtime's
++// own handler, whose signal goes on to the system's. Async-signal-safe; `info_raw`/`uctx_raw` are the siginfo_t* /
++// ucontext_t* the handler got.
++void report_fault(int sig, void* info_raw, void* uctx_raw, const char* follow_up);
+ 
+ // The overlay's "HDR output" switch while the game runs (RunnerConfig::hdr_output is the value at start). On: an HDR10
+ // swapchain when the phone can show it and the game asks for HDR (the game may only ask after it is told the screen's

@@ -1,0 +1,74 @@
+From 0a6a6223dda6cb058d58fb65fba00ca7e9ffd5f9 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 07:18:21 -0800
+Subject: [PATCH] signals: one report per signal, and watch only the signals
+ that hang
+
+The trace reported every guest-handled fatal signal: No Man's Sky's frameworks probe the CPU with
+SIGILL (HttpClient, PlayFab) and re-take them, so each probe wrote a few hundred lines and walked
+stacks, and a second thread probing while the first was reported replayed its signal unhandled -
+the run ended with SIGILL (rc 132) 0.3 s in.
+
+Now the report is written once per signal number (the first one is what names a fault) and later
+signals go straight to the guest's handler as before. The watchdog arms only for SIGSEGV, SIGBUS
+and SIGABRT: a probe handler recovers by siglongjmp, which never returns through our frame, so an
+armed watch would fire on a healthy probe.
+
+Folds into 0001 (trace) and 0004 (watchdog) before the series goes upstream.
+---
+ runtime/darwin/darwin_signals.cpp | 25 +++++++++++++++++--------
+ 1 file changed, 17 insertions(+), 8 deletions(-)
+
+diff --git a/runtime/darwin/darwin_signals.cpp b/runtime/darwin/darwin_signals.cpp
+index 3b191f5..622da71 100644
+--- a/runtime/darwin/darwin_signals.cpp
++++ b/runtime/darwin/darwin_signals.cpp
+@@ -417,11 +417,14 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
+     }
+     const int saved_errno = errno;
+     const int dsig = linux_sig_to_darwin(lsig);
+-    const bool fatal = runtime_keeps_signal(lsig);
++    // Watched: the signals a handler is likely to wait on for ever (No Man's Sky's does it on SIGSEGV). A probe handler
++    // (SIGILL / SIGTRAP for a CPU-feature test) recovers by siglongjmp, which never comes back through this frame; it
++    // must not leave the watchdog armed.
++    const bool watched = lsig == SIGSEGV || lsig == SIGBUS || lsig == SIGABRT;
+     if (!(act.sa_flags & 0x0040 /* SA_SIGINFO */)) {
+-        if (fatal) arm_guest_handler_watch(lsig, info, uctx);
++        if (watched) arm_guest_handler_watch(lsig, info, uctx);
+         reinterpret_cast<void (*)(int)>(act.handler)(dsig);
+-        if (fatal) disarm_guest_handler_watch();
++        if (watched) disarm_guest_handler_watch();
+         errno = saved_errno;
+         return;
+     }
+@@ -466,9 +469,9 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
+ #else
+     (void)uctx;
+ #endif
+-    if (fatal) arm_guest_handler_watch(lsig, info, uctx);
++    if (watched) arm_guest_handler_watch(lsig, info, uctx);
+     reinterpret_cast<void (*)(int, DarwinSiginfo*, DarwinUcontext*)>(act.handler)(dsig, &dinfo, &duc);
+-    if (fatal) disarm_guest_handler_watch();
++    if (watched) disarm_guest_handler_watch();
+     errno = saved_errno;
+ }
+ 
+@@ -480,9 +483,15 @@ void guest_signal_thunk(int lsig, siginfo_t* info, void* uctx) { call_guest_hand
+ // (Mono's NullReferenceException), not reported. A handler that hangs (No Man's Sky's does) leaves the report.
+ void guest_fault_trace_thunk(int lsig, siginfo_t* info, void* uctx) {
+     if (guest_fault_dispatch(lsig, info, uctx)) return;
+-    machlator::game::report_fault(lsig, info, uctx,
+-                                 "  (the guest's own crash handler runs after this report: if it does not return, "
+-                                 "nothing else is written)\n");
++    // One report per signal number: a game's own probes (SIGILL for CPU features, HttpClient and PlayFab take one
++    // each) repeat, and each report costs a few hundred lines and a stack walk - after the first, the guest's handler
++    // gets its signals as it always did.
++    static std::atomic<bool> s_reported[65];
++    if (lsig > 0 && lsig < 65 && !s_reported[lsig].exchange(true, std::memory_order_acq_rel)) {
++        machlator::game::report_fault(lsig, info, uctx,
++                                     "  (the guest's own crash handler runs after this report: if it does not return, "
++                                     "nothing else is written)\n");
++    }
+     call_guest_handler(lsig, info, uctx);
+ }
+ }  // namespace

@@ -130,6 +130,29 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `MACHLATOR_TRACE_SIGNALS` patch to name the faulting PC/registers, then fix D1/D2.
   macOS depot build `27085133`; the installed tool is Armada's `0.4.25-1` package
   (upstream `61a1879` + patches 0001–0004).
+- 2026-12-17 (later 2): **`mac-experiment` Stage 2 done — NMS no longer crashes or hangs;
+  it now stalls before the first frame.** Five patches in `mac-experiment/patches/nms/`
+  (authored as Kevin Hester), built by `tools/build-machlator.sh --install` into the
+  `machlator-dev` compat tool: `0001` trace (`MACHLATOR_TRACE_SIGNALS=1`, report before
+  the guest handler), `0002` objc (a registry of the runtime's own classes +
+  `is_host_class()` before every `cur->methods` in all chain walks + an isa the game wrote
+  over is healed from the object's header or from the isa the runtime wrote into the
+  game's memory; PC regression test `tests/test_objc/objc_class_chain_test.cpp`),
+  `0003` frameworks (AppKit's rule: a window on screen holds a reference —
+  `makeKeyAndOrderFront:`/`orderFront:`/`orderFrontRegardless`, dropped by
+  `close`/`orderOut:`/`setIsVisible:NO`), `0004` signals (2 s watchdog for a guest crash
+  handler that never returns: report + `_exit(128+sig)`), `0005` (one report per signal
+  number; watchdog only for SEGV/BUS/ABRT — HttpClient/PlayFab SIGILL probes otherwise
+  stormed and killed the run at 0.3 s; folds into `0001`/`0004` before upstream).
+  Root cause of D1, found with the new logs: The Forge's `openWindow()+0x4a4` releases the
+  window right after showing it → machlator freed it (AppKit keeps visible windows alive) →
+  glibc reused the memory for an allocation starting with `1.0f` → the next message read
+  `0xaaaa3f800000` as the isa. D2 validated on the real hang (window fix out, trace off):
+  `rc=139` + full report ending "the guest's crash handler did not return within 2 s".
+  Final state: `tools/nms.sh run 45` → `rc=124`, zero SIGSEGV/deadlock/refused-class, game
+  alive and waiting; **next blocker is the startup stall** — `recon/03-boot-log.md` row 5,
+  Stage 3. Doc: `mac-experiment/recon/02-fault-2026-12-17.md` §"Stage 2".
+
 - 2026-12-17 (later): **`mac-experiment` Stage 1 done — the NMS SIGSEGV is in
   Machlator's objc dispatch, not in the game.** `tools/build-machlator.sh` builds an
   *unstripped* `linux/out/machlator` from a copy of the submodule + `patches/nms/`

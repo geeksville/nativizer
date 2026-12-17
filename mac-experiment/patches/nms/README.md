@@ -23,12 +23,19 @@ Planned first two (see `../PLAN.md`, Stage 1 and Stage 2):
 
 | Patch | Purpose | State |
 | --- | --- | --- |
-| `0001-signals-report-a-guest-handled-fatal-signal-before-t.patch` | Opt-in `MACHLATOR_TRACE_SIGNALS=1`: the runtime's crash report (registers, guest call chain, memory at the registers, file IO, pipelines in flight) is written *before* a fatal signal a guest `signal()` handler takes; the handler still runs unchanged. A finished report lets its thread report again (an app's own signal probes are not crashes) | **validated on NMS** (`recon/02-fault-2026-12-17.md`) |
-| `0002-signals-watchdog-for-guest-crash-handlers.patch` | A guest fatal-signal handler that does not return within ~2 s must not hang the process: write the report, say the handler did not return, exit | to write (Stage 2, D2) |
+| `0001-signals-report-a-guest-handled-fatal-signal-before-t.patch` | Opt-in `MACHLATOR_TRACE_SIGNALS=1`: the runtime's crash report (registers, guest call chain, memory at the registers, file IO, pipelines in flight) is written *before* a fatal signal a guest `signal()` handler takes; the handler still runs unchanged. A finished report lets its thread report again | **validated on NMS** (`recon/02`) |
+| `0002-objc-refuse-a-class-pointer-the-runtime-did-not-create.patch` | Every class the runtime creates is registered, every chain walk asks `is_host_class()` first (refusing foreign pointers with one log line and "not implemented"), and an isa the game wrote over is healed from the object's header or from the isa the runtime wrote into the game's own memory. Regression test `tests/test_objc/objc_class_chain_test.cpp` | **validated** (test + on-device) |
+| `0003-frameworks-a-window-on-screen-holds-a-reference-as-A.patch` | AppKit's rule: a window that is on screen holds a reference (`makeKeyAndOrderFront:`/`orderFront:`/`orderFrontRegardless`, dropped by `close`/`orderOut:`/`setIsVisible:NO`) | **validated** (the window survives and `level` resolves) |
+| `0004-signals-end-the-process-when-a-guest-crash-handler-n.patch` | Two seconds after a guest fatal-signal handler is entered without returning, write the report and exit `128+sig` (report's closing sentence is the caller's) | **validated on the real hang** (rc=139 + report, trace off) |
+| `0005-signals-one-report-per-signal-and-watch-only-the-sig.patch` | One report per signal number (a game's own SIGILL probes repeat) and the watchdog only for SIGSEGV/SIGBUS/SIGABRT (a probe handler leaves by `siglongjmp`) | validated; **folds into 0001/0004 before the series goes upstream** |
 
 The report body of `crash_handler` moved into `write_fault_report()` with a public
-`report_fault()` wrapper (`runtime/game/game_runner.{hpp,cpp}`), so both the
-runtime's own handlers and `darwin_signals.cpp`'s trace thunk write the same report;
-the runtime's handler keeps its two non-crash fast paths (unresolved-import data
-slot calls, JIT faults the guest turns into exceptions) and its chaining to
-debuggerd.
+`report_fault()` wrapper (`runtime/game/game_runner.{hpp,cpp}`), so the runtime's own
+handlers, the trace thunk and the watchdog write the same report; the runtime's handler
+keeps its two non-crash fast paths (unresolved-import data slot calls, JIT faults the guest
+turns into exceptions) and its chaining to debuggerd. `report_fault`'s last argument is the
+sentence the report ends with, so each caller says what happens next.
+
+Before the series goes upstream: squash `0005` into `0001` (one report per signal) and
+`0004` (watch only SIGSEGV/SIGBUS/SIGABRT), and re-check the messages against the final
+code. `0002` and `0003` are independent of each other and of the signals work.
