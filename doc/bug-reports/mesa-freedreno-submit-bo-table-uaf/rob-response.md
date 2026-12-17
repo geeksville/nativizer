@@ -249,20 +249,26 @@ and `freedreno_context.[ch]` only - `freedreno_fence.c` (where `fd_pipe_fence_fi
 and the fence is attached in `fd_submit_sp_flush()`, which the patch leaves alone.  (Verified against the
 patch itself: zero references to `freedreno_fence`.)  So I would not expect the fix to make #17138 go away.
 
-Two cheap things would tell them a lot, though:
+Two cheap things would tell them a lot, though - and on the first one I can now report a result rather than
+only a suggestion:
 
-1. **`MESA_GLTHREAD=false` / `GALLIUM_THREAD=0` on their side.**  If the crash disappears, the threaded-context
-   path is implicated - the same neighbourhood as this bug - and the instrumentation I used here
-   (`tools/mesa-instrument-teardown-origin.py`, written against 26.3.1) applies to their tree as is.
+1. **`MESA_GLTHREAD=false` / `GALLIUM_THREAD=0` on their side, plus a fence-heavy load.**  If the crash
+   disappears with the threaded context gone, the tc path is implicated - this neighbourhood - and the
+   instrumentation I used here (`tools/mesa-instrument-teardown-origin.py`, written against 26.3.1) applies to
+   their tree as is.  I ran the fence-side version of that experiment here (fence lifecycle tags, including
+   their exact precondition) and it came out **negative**: ~4.8M fence creations and waits under ASAN with
+   **zero reports**, and 27 289 tagged arrivals at `fd_pipe_wait_timeout` with **zero NULL fences**.  So it is
+   cheap to run, but it is not what reproduces their crash - the counts are below.
 2. **In their core, print the whole `struct fd_fence` and its neighbouring words.**  `last_fence`, `fence` and
    `use_fence_fd` all reading zero is the signature of a *freed* fence whose memory was reused, rather than a
    fence that was never attached; if the surrounding words look like another driver object (a `fd_submit`, an
-   `fd_bo`, a ring), that pins a fence use-after-free and deserves its own report.
+   `fd_bo`, a ring), that pins a fence use-after-free and deserves its own report.  One extra thing from my
+   run while they are in there: `FENCE-DESTROY` (151 013) outnumbers `FENCE-CREATE` (119 668), so at least one
+   creation route does not pass the single `fence_create()` call site I tagged - worth establishing which
+   allocation path their core's fence came from before assuming the `fd_submit_sp_flush()` attach path.
 
-If it is useful I can also add a `glFinish()`/`glClientWaitSync()`-heavy mode to my harness and try to
-reproduce their path on this Adreno 830 - the harness exists, so it is one build away.
-
-**That is now built and running.**  `repro.c` gained `--fences N` (sync objects per frame), `--no-fence-waits`
+**The fence-heavy mode they suggested is now built and has run.**  `repro.c` gained `--fences N` (sync objects
+per frame), `--no-fence-waits`
 and `--empty-flush N` (flush + finish with nothing newly recorded - the "batch flush that submits nothing"
 case), on top of the existing batch/render-target teardown churn.  In a 45 s run against the **ASAN** build
 (freed memory quarantined, and the wrapper confirms the runtime was preloaded):
@@ -275,13 +281,51 @@ case), on top of the existing batch/render-target teardown churn.  In a 45 s run
 | ASAN reports | **0** |
 
 So at that scale their path is not reachable in 45 s.  That is not surprising: their rate is 1-2 crashes per
-*hour*, so a 45 s run is roughly 1/100th of the mean time to failure.  The workload is left in place for a
-longer soak, and I also wrote `tools/mesa-instrument-fences.py`, which tags the fence lifecycle into the
-same log as the submit FREE/USE/DEL lines: `FENCE-CREATE`, `FENCE-SET` (submit fence attached),
-`FENCE-DESTROY`, `FENCE-WAIT` and **`FENCE-WAIT-NULL`** - the last one being the exact precondition of
-#17138, so if a run ever reaches the state that crashes them it shows up as a log line instead of a
-SIGSEGV, and `FENCE-CREATE` without a matching `FENCE-SET` is their "flushed without a submit fence"
-hypothesis made countable.
+*hour*, so a 45 s run is roughly 1/100th of the mean time to failure.  So I ran it as a soak instead, and I
+also built `tools/mesa-instrument-fences.py`, which tags the fence lifecycle into the same log as the submit
+FREE/USE/DEL lines: `FENCE-CREATE`, `FENCE-SET` (submit fence attached), `FENCE-DESTROY`, `FENCE-WAIT` and
+**`FENCE-WAIT-NULL`** - the last one being the exact precondition of #17138, so a run that reaches the state
+which crashes them shows up as a log line instead of a SIGSEGV, and `FENCE-CREATE` without a matching
+`FENCE-SET` is their "flushed without a submit fence" hypothesis made countable.
+
+**The 30 minute soak (their workload, ASAN build, freed memory quarantined):**
+
+| | |
+| --- | --- |
+| duration / result | 1800.0 s, `SURVIVED`, exit 0 |
+| frames | 151 453 (84.1 fps) |
+| draws / mipmaps / blits | 19 385 984 / 605 812 / 605 811 |
+| texture churn cycles | 757 265 |
+| fence objects created / waits | **4 846 496 / 4 846 496** |
+| empty `glFlush` + `glFinish` cycles | 302 906 |
+| ASAN reports | **0** |
+| kernel segfault / OOM in the window | none |
+
+That is ~4.8M fence creations and ~4.8M waits at their shape (32 sync objects per frame, 8 flushes per
+frame, `--destroy-just-used`, 8 slots), with freed memory quarantined, and it survives.  For scale, the two
+45 s runs above are 65-67k waits each - this is ~70x that; at ~1 crash/hour it is still only a few percent
+of the mean time to failure, so I am not claiming "ruled out", I am claiming "the failure did not present
+itself in 30 minutes of their shape, under ASAN".
+
+**And the precondition itself, counted** (45 s against the fence-instrumented build, so the tags are log
+lines rather than an argument):
+
+| tag | count |
+| --- | --- |
+| `FENCE-CREATE` | 119 668 |
+| `FENCE-SET` | 189 709 |
+| `FENCE-DESTROY` | 151 013 |
+| `FENCE-WAIT` | 27 289 |
+| **`FENCE-WAIT-NULL`** | **0** |
+
+So in that run **every wait that reached the pipe-wait line had a non-NULL fence**, and their stated
+precondition - "the fence for the currently rendered buffer was flushed without ever getting a submit
+fence" - never occurred.  Two caveats I would rather state than bury: the logged waits (27 289) are fewer
+than the harness's own wait counter (65 888) because a wait that is already satisfied short-circuits
+*before* the line I tag, so read that row as "of the waits that reached `fd_pipe_wait_timeout`, none was
+NULL"; and `FENCE-DESTROY` > `FENCE-CREATE` means there is a second fence-creation path I did not tag, so
+treat CREATE as a lower bound.  I would still like to see their `struct fd_fence` (item 2 above) - that is
+the one piece of evidence this cannot substitute for.
 
 ## In depth: what I think is actually wrong
 
@@ -393,6 +437,8 @@ Everything quoted here is from the reporter's device, and the tooling lives in t
 `tools/mesa-instrument-contexts.py` (contexts, threads, the overlap counter),
 `tools/mesa-instrument-teardown-origin.py` (tags each `fd_submit_del()` with the internal path that reached
 it - the teardown ranking above),
+`tools/mesa-instrument-fences.py` (tags the fence lifecycle, including the #17138 precondition
+`FENCE-WAIT-NULL` - the counts above; self-contained and idempotent),
 `tools/mesa-sym-build.sh` (the symbolised build; takes `GALLIUM_DRIVERS`),
 `tools/core-notes-analysis.py` and `tools/mesa-stack-symbolise.py` (cores to named stacks).
 
