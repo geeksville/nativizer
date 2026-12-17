@@ -43,6 +43,8 @@ case ${1:-} in
     "${ssh_cmd[@]}" "SECS='$secs' DEBUG='$debug' VELA='$vela' TRACE_SIGNALS='$trace' MACHLATOR_BIN='$mlr' \
       MACHLATOR_PERF_DIAG='${MACHLATOR_PERF_DIAG:-}' \
       MACHLATOR_BINDLESS_FALLBACK='${MACHLATOR_BINDLESS_FALLBACK:-}' \
+      MACHLATOR_NO_DEPTH='${MACHLATOR_NO_DEPTH:-}' MACHLATOR_NO_BLEND='${MACHLATOR_NO_BLEND:-}' \
+      MACHLATOR_SWAP_CLEAR='${MACHLATOR_SWAP_CLEAR:-}' \
       bash $work/run-nms.sh"
     rc=$?
     stamp=$("${ssh_cmd[@]}" "ls -1 $work/runs | tail -1" 2>/dev/null)

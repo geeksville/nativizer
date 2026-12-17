@@ -1,0 +1,231 @@
+From 92bb514915e68dc3e952255d1e8217cead06fb0b Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 08:28:28 -0800
+Subject: [PATCH] metal: depth state and the swapchain pass's clears in the
+ log, MACHLATOR_NO_DEPTH
+
+A black frame whose 638 draws are all recorded can be one of two things: fragments the
+depth test rejects, or fragments that run and leave nothing. Neither was visible in a log:
+the swapchain pass line printed only the colour clear, and a draw printed neither its depth
+state nor its viewport.
+
+- SWAP RenderPass: the depth attachment's format, load action, stencil load action and
+  clear value, next to the colour clear.
+- SWAP Draw (first five): depth compare function and write enable, cull mode, winding,
+  viewport and scissor.
+- MACHLATOR_NO_DEPTH=1 runs every draw with the depth test and writes off: a picture that
+  appears says the depth test was rejecting the fragments, one that stays black says it was not.
+
+No Man's Sky (macOS) reaches its main menu with a black screen; these are the two
+measurements that separate its remaining causes.
+---
+ .../metal/metal_runtime_core_state.inl        | 28 ++++++++++++
+ .../metal/metal_runtime_diag_perf_log.inl     |  1 +
+ .../metal/metal_runtime_pso_library.inl       |  5 +++
+ .../metal/metal_runtime_rec_draw_dispatch.inl | 44 +++++++++++++++++++
+ .../metal_runtime_rec_render_encoder.inl      | 30 +++++++++++--
+ 5 files changed, 105 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/graphics/metal/metal_runtime_core_state.inl b/runtime/graphics/metal/metal_runtime_core_state.inl
+index f6dad73..f010d6d 100644
+--- a/runtime/graphics/metal/metal_runtime_core_state.inl
++++ b/runtime/graphics/metal/metal_runtime_core_state.inl
+@@ -423,6 +423,34 @@ void inflight_end(InflightPipeline* s) {
+ std::atomic<uint64_t> g_total_draw_count{0};
+ std::atomic<uint64_t> g_swap_draw_count{0};
+ std::atomic<uint64_t> g_swap_pass_count{0};       // render passes into a drawable (flash_probe frame context)
++// MACHLATOR_NO_DEPTH=1 (diagnostic, 2026-12-17): every draw runs with the depth test and depth writes off, so a
++// black frame can be told from one whose fragments the depth test rejects. Read once, at the runtime's start.
++// A switch counts only when it has a value: an empty environment variable (`MACHLATOR_X=`) is how a wrapper passes an
++// unset one, and getenv answers that with "" rather than nullptr (a magenta drawable from an unset MACHLATOR_SWAP_CLEAR
++// is how this lesson was learned).
++bool env_flag(const char* name) {
++    const char* v = std::getenv(name);
++    return v && *v && std::strcmp(v, "0") != 0;
++}
++const bool g_no_depth = env_flag("MACHLATOR_NO_DEPTH");
++const bool g_no_blend = env_flag("MACHLATOR_NO_BLEND");
++// Depth state of the swapchain draws since the last 10 s report: (compare function & 7) * 2 + write. A game whose
++// picture never appears while its draws do is usually a compare function its geometry cannot pass (and the log's first
++// five draws only ever showed the fullscreen ones, which run with the test off).
++std::atomic<uint64_t> g_swap_depth_state[16];
++void log_swap_depth_state(double secs) {
++    static const char* const kCmp[8] = {"never", "less", "equal", "lessEq", "greater", "notEq", "greaterEq", "always"};
++    std::string s;
++    for (int i = 0; i < 16; ++i) {
++        const uint64_t n = g_swap_depth_state[i].exchange(0, std::memory_order_relaxed);
++        if (!n) continue;
++        char b[64];
++        std::snprintf(b, sizeof(b), "%s%s/write=%d: %llu", s.empty() ? "" : " | ", kCmp[i >> 1], i & 1,
++                      static_cast<unsigned long long>(n));
++        s += b;
++    }
++    if (!s.empty()) MLR_LOGI(kTag, "Swapchain draws' depth state %.1fs: %s", secs, s.c_str());
++}
+ // Compute dispatches recorded so far (flash_probe frame context): counted per thread (kHotDispatches).
+ uint64_t total_dispatch_count() { return hot_sum(kHotDispatches); }
+ std::atomic<uint32_t> g_fps_x10{0};
+diff --git a/runtime/graphics/metal/metal_runtime_diag_perf_log.inl b/runtime/graphics/metal/metal_runtime_diag_perf_log.inl
+index 264cf8c..511f0a0 100644
+--- a/runtime/graphics/metal/metal_runtime_diag_perf_log.inl
++++ b/runtime/graphics/metal/metal_runtime_diag_perf_log.inl
+@@ -1034,6 +1034,7 @@ void log_frame_pacing(uint64_t frames_now, uint64_t draws_now) {
+              static_cast<unsigned long long>(cur.sig - prev.sig));
+     log_device_thermal_state();
+     log_cpu_threads_window(secs, df);
++    log_swap_depth_state(secs);
+     stage0::log_window(secs, df);
+     heapmem::log_stats(secs);
+     texmem::log_stats(secs);
+diff --git a/runtime/graphics/metal/metal_runtime_pso_library.inl b/runtime/graphics/metal/metal_runtime_pso_library.inl
+index ffed963..3697ee8 100644
+--- a/runtime/graphics/metal/metal_runtime_pso_library.inl
++++ b/runtime/graphics/metal/metal_runtime_pso_library.inl
+@@ -599,6 +599,11 @@ struct GfxFixedState {
+                 cbas[i].blendEnable = VK_FALSE;
+             }
+         }
++        // Diagnostic (2026-12-17, No Man's Sky's black screen): MACHLATOR_NO_BLEND=1 turns blending off for every
++        // pipeline, so a draw whose fragment colour is there but whose alpha is 0 still reaches the framebuffer.
++        if (g_no_blend) {
++            for (uint32_t i = 0; i < n_color; ++i) cbas[i].blendEnable = VK_FALSE;
++        }
+         cb.attachmentCount = n_color;
+         cb.pAttachments = n_color ? cbas.data() : nullptr;
+         // Framebuffer fetch pass with rasterization order access (the subpass has the matching flag): input
+diff --git a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
+index c07d56a..8af47b6 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
+@@ -343,6 +343,8 @@ void enc_draw_primitives_impl(
+     lrz_stats::count_draw(enc);
+     if (enc->is_swapchain_pass) {
+         g_swap_draw_count.fetch_add(1, std::memory_order_relaxed);
++        g_swap_depth_state[((enc->raster.ds.depth_cmp & 7) << 1) | (enc->raster.ds.depth_write ? 1 : 0)].fetch_add(
++            1, std::memory_order_relaxed);
+         uint64_t sdc = g_swap_draw_log_count.fetch_add(1, std::memory_order_relaxed) + 1;
+         if (sdc <= 5) {
+             auto* vsf = enc->active_pso ? enc->active_pso->vertex_fn : nullptr;
+@@ -352,6 +354,26 @@ void enc_draw_primitives_impl(
+                      static_cast<unsigned long long>(inst_count),
+                      fn_name_or(vsf, "stub"), fn_words(vsf), fn_tag(vsf),
+                      fn_name_or(fsf, "stub"), fn_words(fsf), fn_tag(fsf));
++            const DepthStencilValues& ds = enc->raster.ds;
++            MLR_LOGI(kTag, "SWAP Draw state: depth cmp=%u write=%u cull=%u winding=%u viewport=%.0fx%.0f+%.0f+%.0f "
++                     "scissor=%ux%u+%d+%d", ds.depth_cmp, ds.depth_write ? 1 : 0,
++                     static_cast<unsigned>(enc->raster.cull), static_cast<unsigned>(enc->raster.winding),
++                     static_cast<double>(enc->cur_vp.width), static_cast<double>(enc->cur_vp.height),
++                     static_cast<double>(enc->cur_vp.x), static_cast<double>(enc->cur_vp.y),
++                     enc->cur_sc.extent.width, enc->cur_sc.extent.height, enc->cur_sc.offset.x, enc->cur_sc.offset.y);
++            char vb[256];
++            int vn = 0, bound = 0;
++            vb[0] = 0;
++            for (int i = 0; i < 32; ++i) {
++                if (!enc->vs_buf_base[i]) continue;
++                ++bound;
++                if (vn < 5) {
++                    vn += std::snprintf(vb + vn, sizeof(vb) - static_cast<size_t>(vn), " [%d]=0x%llx", i,
++                                        static_cast<unsigned long long>(enc->vs_buf_base[i]));
++                }
++            }
++            MLR_LOGI(kTag, "SWAP Draw vertex buffers: %d bound, args_bda=0x%llx%s", bound,
++                     static_cast<unsigned long long>(enc->vs_args_bda), vb);
+         }
+     }
+     // Only the first five draws of the run are logged: after that the counter is only read (a write per draw from
+@@ -608,6 +630,8 @@ void enc_draw_indexed_impl(
+     lrz_stats::count_draw(enc);
+     if (enc->is_swapchain_pass) {
+         g_swap_draw_count.fetch_add(1, std::memory_order_relaxed);
++        g_swap_depth_state[((enc->raster.ds.depth_cmp & 7) << 1) | (enc->raster.ds.depth_write ? 1 : 0)].fetch_add(
++            1, std::memory_order_relaxed);
+         uint64_t sdc = g_swap_draw_log_count.fetch_add(1, std::memory_order_relaxed) + 1;
+         if (sdc <= 5) {
+             auto* vsf = enc->active_pso ? enc->active_pso->vertex_fn : nullptr;
+@@ -616,6 +640,26 @@ void enc_draw_indexed_impl(
+                      static_cast<unsigned long long>(sdc), static_cast<unsigned long long>(idx_count),
+                      fn_name_or(vsf, "stub"), fn_words(vsf), fn_tag(vsf),
+                      fn_name_or(fsf, "stub"), fn_words(fsf), fn_tag(fsf));
++            const DepthStencilValues& ds = enc->raster.ds;
++            MLR_LOGI(kTag, "SWAP Draw state: depth cmp=%u write=%u cull=%u winding=%u viewport=%.0fx%.0f+%.0f+%.0f "
++                     "scissor=%ux%u+%d+%d", ds.depth_cmp, ds.depth_write ? 1 : 0,
++                     static_cast<unsigned>(enc->raster.cull), static_cast<unsigned>(enc->raster.winding),
++                     static_cast<double>(enc->cur_vp.width), static_cast<double>(enc->cur_vp.height),
++                     static_cast<double>(enc->cur_vp.x), static_cast<double>(enc->cur_vp.y),
++                     enc->cur_sc.extent.width, enc->cur_sc.extent.height, enc->cur_sc.offset.x, enc->cur_sc.offset.y);
++            char vb[256];
++            int vn = 0, bound = 0;
++            vb[0] = 0;
++            for (int i = 0; i < 32; ++i) {
++                if (!enc->vs_buf_base[i]) continue;
++                ++bound;
++                if (vn < 5) {
++                    vn += std::snprintf(vb + vn, sizeof(vb) - static_cast<size_t>(vn), " [%d]=0x%llx", i,
++                                        static_cast<unsigned long long>(enc->vs_buf_base[i]));
++                }
++            }
++            MLR_LOGI(kTag, "SWAP Draw vertex buffers: %d bound, args_bda=0x%llx%s", bound,
++                     static_cast<unsigned long long>(enc->vs_args_bda), vb);
+         }
+     }
+     // Only the first five draws of the run are logged: after that the counter is only read (a write per draw from
+diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
+index 13fd386..419e434 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
+@@ -649,10 +649,14 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
+         g_swap_pass_count.fetch_add(1, std::memory_order_relaxed);
+         uint64_t srp = g_swap_rp_log_count.fetch_add(1, std::memory_order_relaxed) + 1;
+         if (srp <= 5 && catts[0]) {
+-            MLR_LOGI(kTag, "SWAP RenderPass #%llu: %ux%u fmt=%d load=%llu clear=(%.3f,%.3f,%.3f,%.3f)",
++            const auto* da0 = da;  // the depth attachment of this pass, for the log line
++            MLR_LOGI(kTag, "SWAP RenderPass #%llu: %ux%u fmt=%d load=%llu clear=(%.3f,%.3f,%.3f,%.3f) | depth fmt=%d "
++                     "load=%llu stencil-load=%llu clear=%.3f",
+                      static_cast<unsigned long long>(srp), ext.width, ext.height, static_cast<int>(sig.color[0]),
+                      static_cast<unsigned long long>(catts[0]->load_action), catts[0]->clear_color.r,
+-                     catts[0]->clear_color.g, catts[0]->clear_color.b, catts[0]->clear_color.a);
++                     catts[0]->clear_color.g, catts[0]->clear_color.b, catts[0]->clear_color.a,
++                     static_cast<int>(sig.ds), static_cast<unsigned long long>(da0 ? da0->load_action : 4),
++                     static_cast<unsigned long long>(sa ? sa->load_action : 4), da0 ? da0->clear_depth : 1.0);
+         }
+     }
+     uint64_t rp_num = g_rp_log_count.fetch_add(1, std::memory_order_relaxed) + 1;
+@@ -857,7 +861,20 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
+         crefs[i].attachment = static_cast<uint32_t>(ads.size());
+         ads.push_back(ad);
+         views.push_back(cviews[i]);
+-        clears.push_back(clear_value_for(ad.format, a->clear_color.r, a->clear_color.g, a->clear_color.b, a->clear_color.a));
++        {
++            double cr = a->clear_color.r, cg = a->clear_color.g, cb = a->clear_color.b, ca = a->clear_color.a;
++            // Diagnostic (2026-12-17, No Man's Sky's black screen): MACHLATOR_SWAP_CLEAR=magenta clears the drawable's
++            // pass magenta. A magenta screen says the pass, its clear and the presented image are one — so a black
++            // picture is what the draws leave there; a picture still black says the clear never reaches the image.
++            const char* swap_clear = std::getenv("MACHLATOR_SWAP_CLEAR");
++            if (enc->is_swapchain_pass && swap_clear && *swap_clear && std::strcmp(swap_clear, "0") != 0) {
++                cr = 1.0;
++                cg = 0.0;
++                cb = 1.0;
++                ca = 1.0;
++            }
++            clears.push_back(clear_value_for(ad.format, cr, cg, cb, ca));
++        }
+         att_tex.push_back(shadowed[i] ? nullptr : tex);  // a shadowed 3D image keeps its home layout (shadow3d::store)
+     }
+     VkAttachmentReference dref{VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+@@ -1394,6 +1411,13 @@ void apply_raster_state_locked(MlrMTLRenderCommandEncoder* enc) MLR_REQUIRES_SHA
+     DynRasterValues v{};
+     v.depth_test = (has_d && (ds.depth_cmp != 7 || ds.depth_write)) ? 1 : 0;
+     v.depth_write = (has_d && ds.depth_write) ? 1 : 0;
++    // Diagnostic (2026-12-17, No Man's Sky's black screen): MACHLATOR_NO_DEPTH=1 runs every draw with the depth test and
++    // depth writes off. A picture that appears says the fragments were being rejected by the depth test (clear value,
++    // compare function or the geometry's z); a picture that stays black says they were not.
++    if (g_no_depth) {
++        v.depth_test = 0;
++        v.depth_write = 0;
++    }
+     v.depth_cmp = static_cast<uint8_t>(ds.depth_cmp & 7);
+     v.stencil_test = (has_s && (ds.front.active() || ds.back.active())) ? 1 : 0;
+     const StencilFace* faces[2] = {&ds.front, &ds.back};
+-- 
+2.56.1
+

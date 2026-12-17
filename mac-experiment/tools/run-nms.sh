@@ -54,10 +54,11 @@ fi
 [ "$TRACE_SIGNALS" = 1 ] && export MACHLATOR_TRACE_SIGNALS=1
 # The launcher's perf diagnostics (GPU profiling, driver stats, the present brightness probe): MACHLATOR_PERF_DIAG=1
 # from the workstation says what the presented swapchain image held, frame by frame.
-[ -n "${MACHLATOR_PERF_DIAG:-}" ] && export MACHLATOR_PERF_DIAG
-# MACHLATOR_BINDLESS_FALLBACK=magenta paints whatever a shader samples from a slot no texture was registered for
-# magenta: a picture that turns magenta means the game samples slots the runtime never filled.
-[ -n "${MACHLATOR_BINDLESS_FALLBACK:-}" ] && export MACHLATOR_BINDLESS_FALLBACK
+# The diagnostic switches below count only with a value: an empty one (how a wrapper passes an unset variable) must not
+# switch anything on (an empty MACHLATOR_SWAP_CLEAR once painted the drawable magenta).
+for v in MACHLATOR_PERF_DIAG MACHLATOR_BINDLESS_FALLBACK MACHLATOR_NO_DEPTH MACHLATOR_NO_BLEND MACHLATOR_SWAP_CLEAR; do
+  [ -n "${!v:-}" ] || unset "$v"   # they arrive exported (ssh sets them); an empty one is dropped entirely
+done
 
 ARGS=(--data "$DATA" --log "$OUT/run.log")
 [ "$DEBUG" = 1 ] && ARGS+=(--debug)

@@ -153,6 +153,24 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   after 638 draws), then the game's own texture content via the bindless side of `SlotDiag` /
   `PROBETEX`. Tools: `recon/04` §8 (how to run each diagnostic).
 
+- 2026-12-17 (later 6): **`mac-experiment` — the black screen is a *rendering* fault, now narrowed
+  to the shader's own data.** The player confirmed the game reaches the main menu (gamepad gives the
+  menu sound), so nothing above the picture is wrong. New measurements (`patches/nms/0013`): with
+  `MACHLATOR_SWAP_CLEAR=magenta` the *player saw a purple screen* ⇒ the swapchain pass, its clear,
+  the present and the display are all correct; with `MACHLATOR_NO_BLEND=1` as well it is **purple
+  again** ⇒ the frame's draws write *nothing*, not "black with alpha 0". The new logs show why the
+  usual suspects are out: every steady-state swapchain draw is depth `cmp=7 (always)/write=0`,
+  `cull=0`, `winding=1`, `viewport=1920x-1080+0+1080`, `scissor=1920x1080+0+0` (confirmed by a
+  10 s histogram of all swapchain draws, `always/write=0: 191400` = 638/frame), and the vertex
+  stage *has* real bindings (`2 bound, args_bda=0x106c50000 [2]=0x13a677000`). `MTLArgumentEncoder …
+  0 members written` is normal for NMS (a Tier-2 writer that fills its own tables), which is also
+  why every probe shows "no top-level argument buffer". **Lesson (mine to keep):** a `getenv` test
+  must require a *value* — an empty `MACHLATOR_SWAP_CLEAR` painted the drawable magenta and the
+  probe's Rec.709 luma of magenta (**73**) read as a plausible "grey"; now `env_flag()` (non-empty,
+  not `0`) and `run-nms.sh` unsets empty switches. Next, in this order: log the first 64 bytes of
+  the vertex buffer the first swap draw binds (and the vertex descriptor's stride/offsets/formats),
+  then the vs stage-args words (the AB pointer and its first 64 bytes) — geometry or arguments.
+
 - 2026-12-17 (later 4): **`mac-experiment` Stage 3: the PlayFab Party crash is fixed — No Man's
   Sky now *runs*.** The null was named from the framework's own symbols and strings (the framework
   copied to the workstation, its 301 489-symbol symtab read by offset, `capstone` disassembly of
