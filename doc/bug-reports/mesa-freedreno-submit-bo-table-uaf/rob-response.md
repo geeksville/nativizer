@@ -169,6 +169,120 @@ Three things to take from it:
    faults (the earlier cores show those happen).  I would rather say that than dress the recycling data up as
    the answer.
 
+#### Follow-up: the path that reaches `fd_batch_destroy()` on the app thread
+
+You asked for the app-thread call stack/path to `fd_batch_destroy()`.  In the source,
+`__fd_batch_destroy[_locked]()` has exactly two callers, both inline reference helpers
+(`freedreno_batch.h`):
+
+```c
+static inline void fd_batch_reference_locked(struct fd_batch **ptr, struct fd_batch *batch)
+{
+   ...
+   if (pipe_reference_described(&(*ptr)->reference, &batch->reference, __fd_batch_describe))
+      __fd_batch_destroy_locked(old_batch);
+   *ptr = batch;
+}
+/* same shape in fd_batch_reference() -> __fd_batch_destroy() */
+```
+
+so batch destruction is *reference replacement*: it happens when a batch reference is replaced.  On the app
+thread, the precise path (and the two places the reference actually gets replaced) is:
+
+```
+SwapBuffers -> loader_dri3_swap_buffers_msc() -> dri_flush() -> st_context_flush() -> tc_flush()
+  -> _tc_sync() -> tc_batch_execute() -> fd_draw_vbo()
+  -> fd_context_batch_draw()                       [freedreno_context.c:403]
+        fd_batch_reference(&ctx->batch_nondraw, NULL)   <- drops the non-draw batch's reference
+        fd_batch_reference(&ctx->batch, batch)          <- replaces the draw batch (destroys the old one)
+  -> fd_batch_from_fb()                            [freedreno_batch_cache.c:567]
+        -> batch_from_key() -> fd_batch_create()        (cache lookup/create; evictions destroy here too)
+  -> fd_batch_reference[_locked]() -> __fd_batch_destroy[_locked]()
+  -> cleanup_submit() -> fd_submit_del() -> fd_submit_sp_destroy()
+```
+
+(the frontend half of that chain - `fd_draw_vbo` -> `fd_context_batch_draw` -> `fd_batch_from_fb` -> ... on
+the swap thread - is the app-thread stack already in `symbolised-stacks-20261216.md`.)
+
+Measured with the teardown tagging, on the failing session, with thread names from a tid map taken while it
+ran:
+
+| freeing thread | walking thread | n | gap median / max | tags |
+| --- | --- | --- | --- | --- |
+| `java.exe` (app thread) | `java.exe` | 3 686 | 1 / 918 | `DEL_BATCH` 3 655, `DEL_MSM` 31 |
+| `java.exe:gdrv0` (tc worker) | `java.exe:gdrv0` | 13 | 1 / 4 264 | `DEL_BATCH` 10, `DEL_MSM` 3 |
+| `java.exe:gdrv0` | `java.exe` | 1 | 1 / 1 | `DEL_BATCH` 1 |
+
+So yes - **the app thread really does reach batch destruction**: 3 655 of the 3 714 `DEL_BATCH` events in
+that session came from it (`fd_submit_del()` reached via `cleanup_submit()`).  The worker destroys batches
+too, just far less often (10 events), which matches the free stack we symbolised earlier.  The
+walk-after-free events are once more same-thread with a median gap of one log line - recycling - so this run
+did not produce a credible stale walk either.
+
+
+#### Follow-up: is issue #17138 the same problem?
+
+You pointed at mesa/mesa#17138 ("NULL deref in `fd_pipe_wait_timeout()`", Snapdragon X Elite / Adreno X1-85,
+Mesa 26.3.1, a Qt Quick client).  My read: **probably a different bug, but the same *class* - a sibling worth
+keeping in view.**
+
+What is the same:
+
+* same Mesa release (26.3.1) and driver family (freedreno/msm), same architecture, and the same "no kernel GPU
+  fault, no hangcheck" clean kernel log;
+* the *shape* is the same.  Their fault is a small-address read (`si_addr 0x18`) from a driver object whose
+  members read as if the memory had been freed and reused: `last_fence` NULL, `fence->fence` NULL,
+  `use_fence_fd` 0 - the whole `struct fd_fence` looks zeroed.  That is the same tell-tale we have in
+  `submit->bo_table` (`ht->table == NULL`, `ht->size = 0x49`, fault at `NULL + idx*24 + 4`).
+
+What is clearly different:
+
+| | #17138 | this report |
+| --- | --- | --- |
+| object | a zeroed `struct fd_fence` | a freed `fd_submit`'s `bo_table` |
+| thread | the app's render thread (`QSGRenderThread`, inside `QRhi::endFrame()`) | the tc worker `gdrv0` |
+| path | a *fence wait*: `fd_pipe_fence_finish()` -> `fd_pipe_wait_timeout()`, after `fence_flush()` returned true | a BO-table walk from recorded calls: `fd_ringbuffer_sp_attach_bo_nonobj()` -> `check_append_bo()` -> `hash_table_search()` |
+| display path | Qt RHI over EGL/Wayland | LWJGL/GLX over X11 |
+
+And the patch does not touch their path: it changes `freedreno_ringbuffer{,_sp}.[ch]`, `freedreno_batch.[ch]`
+and `freedreno_context.[ch]` only - `freedreno_fence.c` (where `fd_pipe_fence_finish()` lives) is untouched,
+and the fence is attached in `fd_submit_sp_flush()`, which the patch leaves alone.  (Verified against the
+patch itself: zero references to `freedreno_fence`.)  So I would not expect the fix to make #17138 go away.
+
+Two cheap things would tell them a lot, though:
+
+1. **`MESA_GLTHREAD=false` / `GALLIUM_THREAD=0` on their side.**  If the crash disappears, the threaded-context
+   path is implicated - the same neighbourhood as this bug - and the instrumentation I used here
+   (`tools/mesa-instrument-teardown-origin.py`, written against 26.3.1) applies to their tree as is.
+2. **In their core, print the whole `struct fd_fence` and its neighbouring words.**  `last_fence`, `fence` and
+   `use_fence_fd` all reading zero is the signature of a *freed* fence whose memory was reused, rather than a
+   fence that was never attached; if the surrounding words look like another driver object (a `fd_submit`, an
+   `fd_bo`, a ring), that pins a fence use-after-free and deserves its own report.
+
+If it is useful I can also add a `glFinish()`/`glClientWaitSync()`-heavy mode to my harness and try to
+reproduce their path on this Adreno 830 - the harness exists, so it is one build away.
+
+**That is now built and running.**  `repro.c` gained `--fences N` (sync objects per frame), `--no-fence-waits`
+and `--empty-flush N` (flush + finish with nothing newly recorded - the "batch flush that submits nothing"
+case), on top of the existing batch/render-target teardown churn.  In a 45 s run against the **ASAN** build
+(freed memory quarantined, and the wrapper confirms the runtime was preloaded):
+
+| | |
+| --- | --- |
+| `glFenceSync` objects created | 279 616 |
+| `glClientWaitSync` waits (timeout 0, then 1 ms) | 279 616 |
+| empty `glFlush` + `glFinish` cycles | 17 476 |
+| ASAN reports | **0** |
+
+So at that scale their path is not reachable in 45 s.  That is not surprising: their rate is 1-2 crashes per
+*hour*, so a 45 s run is roughly 1/100th of the mean time to failure.  The workload is left in place for a
+longer soak, and I also wrote `tools/mesa-instrument-fences.py`, which tags the fence lifecycle into the
+same log as the submit FREE/USE/DEL lines: `FENCE-CREATE`, `FENCE-SET` (submit fence attached),
+`FENCE-DESTROY`, `FENCE-WAIT` and **`FENCE-WAIT-NULL`** - the last one being the exact precondition of
+#17138, so if a run ever reaches the state that crashes them it shows up as a log line instead of a
+SIGSEGV, and `FENCE-CREATE` without a matching `FENCE-SET` is their "flushed without a submit fence"
+hypothesis made countable.
+
 ## In depth: what I think is actually wrong
 
 ### 1. The missing guarantee is a lifetime, and it is the *rings* that need it

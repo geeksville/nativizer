@@ -80,6 +80,9 @@ static int g_flushes = 8;     /* glFlush() calls per frame: hand the batch over 
 static int g_destroy_used;    /* delete the render target drawn into this frame, before the swap */
 static int g_slot_size = 256; /* render-target size: the objects whose batches get torn down */
 static int g_vsync = 1;       /* 1 keeps vsync; --no-vsync turns it off (deep worker backlog) */
+static int g_fences = 0;       /* glFenceSync objects created per frame (issue #17138 shape) */
+static int g_fence_waits = 1;  /* 1 = wait on some of them (timeout 0, then 1 ms) */
+static int g_empty_flush = 0;  /* glFlush()+glFinish() cycles with no commands recorded */
 static int g_fullscreen;
 static int g_pbuffer;
 static int g_no_swap;
@@ -112,6 +115,7 @@ static struct res pool[MAX_OBJECTS];
 static struct slot slots_[MAX_SLOTS];
 
 static unsigned long n_frames, n_draws, n_texsubs, n_blits, n_mipmaps, n_churned;
+static unsigned long n_fences, n_fence_waits, n_empty_flushes;
 
 static double now_ms(void)
 {
@@ -513,6 +517,32 @@ static void one_frame(unsigned long n)
       n_churned++;
    }
 
+   /* Fence churn and waits: the shape of mesa#17138 (a fence wait that finds its pipe fence NULL).
+    * Some sync objects are waited on immediately, some are deleted without ever being waited on, and
+    * they are created while the batch/submit churn above runs - i.e. while submits (and whatever else
+    * lives in that heap) are being destroyed. */
+   for (i = 0; i < g_fences; i++) {
+      GLsync s = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+      if (!s)
+         continue;
+      n_fences++;
+      if (g_fence_waits && ((unsigned)i % 2u) == 0u) {
+         glClientWaitSync(s, 0, 0);                                  /* timeout 0 */
+         glClientWaitSync(s, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000);    /* 1 ms */
+         n_fence_waits += 2;
+      }
+      if (((unsigned)i % 4u) == 0u)
+         glDeleteSync(s);
+   }
+
+   /* Flush + finish with nothing newly recorded: the "batch flush that submits nothing" case. */
+   for (i = 0; i < g_empty_flush; i++) {
+      glFlush();
+      glFinish();
+      n_empty_flushes++;
+   }
+
    if (g_finish_every && (n % (unsigned)g_finish_every) == 0)
       glFinish();
 
@@ -529,6 +559,7 @@ static void usage(const char *argv0)
            "usage: %s [--seconds N] [--objects N] [--draws N] [--tex-size N] [--slots N] [--churn N]\n"
            "          [--blits N] [--texsub N] [--mipmaps N] [--slot-size N] [--flushes-per-frame N]\n"
            "          [--destroy-just-used] [--no-vsync] [--finish-every N]\n"
+           "          [--fences N] [--no-fence-waits] [--empty-flush N]\n"
            "          [--fullscreen] [--pbuffer] [--no-swap] [--width N] [--height N]\n\n"
            "  one app thread (the game's shape: the other side of the race is the tc worker), no\n"
            "  app-side synchronisation, a scene-like frame.  Defaults: objects=256 draws=128\n"
@@ -568,6 +599,12 @@ int main(int argc, char **argv)
          g_destroy_used = 1;
       else if (!strcmp(argv[i], "--no-vsync"))
          g_vsync = 0;
+      else if (!strcmp(argv[i], "--fences") && i + 1 < argc)
+         g_fences = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--no-fence-waits"))
+         g_fence_waits = 0;
+      else if (!strcmp(argv[i], "--empty-flush") && i + 1 < argc)
+         g_empty_flush = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--finish-every") && i + 1 < argc)
          g_finish_every = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--width") && i + 1 < argc)
@@ -613,6 +650,12 @@ int main(int argc, char **argv)
       g_slot_size = 2048;
    if (g_flushes < 0)
       g_flushes = 0;
+   if (g_fences < 0)
+      g_fences = 0;
+   if (g_fences > 4096)
+      g_fences = 4096;
+   if (g_empty_flush < 0)
+      g_empty_flush = 0;
 
    fprintf(stderr, "[repro] seconds=%d objects=%d draws/frame=%d slots=%d churn/frame=%d "
                    "blits/frame=%d texsub/frame=%d mipmaps/frame=%d finish_every=%d swap=%d\n",
@@ -623,6 +666,8 @@ int main(int argc, char **argv)
            g_draws * 2 + g_texsub + g_mipmaps * 2 + g_blits * 2 + g_churn * 2);
    fprintf(stderr, "[repro] slot_size=%d flushes/frame=%d destroy_just_used=%d vsync=%d\n",
            g_slot_size, g_flushes, g_destroy_used, g_vsync);
+   fprintf(stderr, "[repro] fences/frame=%d fence_waits=%d empty_flush/frame=%d\n",
+           g_fences, g_fence_waits, g_empty_flush);
    if (!getenv("MESA_GLTHREAD") && !getenv("GALLIUM_THREAD"))
       fprintf(stderr, "[repro] note: the bug needs the threaded context - run with "
                       "MESA_GLTHREAD=true GALLIUM_THREAD=1\n");
@@ -652,9 +697,9 @@ int main(int argc, char **argv)
       double secs = (now_ms() - t0) / 1000.0;
 
       fprintf(stderr, "[repro] SURVIVED: %.1fs, %lu frames (%.1f fps), draws=%lu texsub=%lu "
-                      "mipmaps=%lu blits=%lu churn=%lu\n",
+                      "mipmaps=%lu blits=%lu churn=%lu fences=%lu waits=%lu empty_flushes=%lu\n",
               secs, n_frames, n_frames / (secs > 0 ? secs : 1), n_draws, n_texsubs, n_mipmaps,
-              n_blits, n_churned);
+              n_blits, n_churned, n_fences, n_fence_waits, n_empty_flushes);
    }
    return 0;
 }
