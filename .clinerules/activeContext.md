@@ -130,6 +130,26 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `MACHLATOR_TRACE_SIGNALS` patch to name the faulting PC/registers, then fix D1/D2.
   macOS depot build `27085133`; the installed tool is Armada's `0.4.25-1` package
   (upstream `61a1879` + patches 0001–0004).
+- 2026-12-17 (later 4): **`mac-experiment` Stage 3: the PlayFab Party crash is fixed — No Man's
+  Sky now *runs*.** The null was named from the framework's own symbols and strings (the framework
+  copied to the workstation, its 301 489-symbol symtab read by offset, `capstone` disassembly of
+  `EventCommonFieldHelper::GetPlayFabEventCommonFields` at `0x27b894`): `[[NSBundle mainBundle]
+  objectForInfoDictionaryKey:]` answers are nil-checked, but
+  `+[NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"]`
+  → `objectForKey:@"ProductVersion"` → `UTF8String` feeds `map::emplace<char const(&)[10], char*>`
+  (`{"OSVersion", …}`) with **no** nil check — and machlator had no
+  `+[NSDictionary dictionaryWithContentsOfFile:]` at all, so the dict was nil, the string nil and
+  `std::string(nullptr)` = `strlen(NULL)`. `patches/nms/0009` implements the class method (top-level
+  `<key>/<string>` pairs, XML or binary, via `plist_top_strings()` and the path map) and answers the
+  standard `SystemVersion.plist` contents for that one path (no `/System` on the device; it reports
+  the same 15.5 / 24F74 the rest of the runtime does). Result on the Odin 3 (`tools/nms.sh run 90`,
+  dev build with `0001`–`0009`): **3120 frames at 30.1 fps** (1.47 M draws, 61 M vertices, RSS
+  2.5 GiB), zero stalls, zero SIGSEGV, only 4 unimplemented selectors in 90 s, and a clean SIGTERM
+  quit ("Quit asked by the player", `main() returned 0`). `0007` was correct but could never apply
+  here (NMS *links* `PlayFabPartyMac.framework`; the dlsym stub is for the `dlopen`ed Unity bundle).
+  Next row (7): play it from Game Mode, and look at the steady 30.1 fps and the `-[<no class> init]`
+  refusal. Evidence: `mac-experiment/recon/03-boot-log.md` rows 5–7.
+
 - 2026-12-17 (later 3): **`mac-experiment` Stage 3 started — the game renders now
   (first frames!), and the next blocker is PlayFab Party.** `patches/nms/0006`:
   `-[MTLDevice supportsFeatureSet:]` answered YES to *every* id, and The Forge's

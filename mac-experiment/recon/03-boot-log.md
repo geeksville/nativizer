@@ -10,7 +10,8 @@ One row per iteration: what the run said, what was fixed, what came next. The ru
 | 3 | 2026-12-17 | `freed the last reference of a ForgeNSWindow … caller openWindow()+0x4a4` | a window on screen holds a reference — `0003` | the game survives its first second |
 | 4 | 2026-12-17 | `rc=132` after 0.3 s: concurrent `SIGILL` probes (HttpClient, PlayFab) replayed unhandled | report once per signal; watch only SEGV/BUS/ABRT — `0005` | no crash at all; the game stalls before a frame |
 | 5 | 2026-12-17 | **`No first frame yet, 20 s`**: MainThread at 100 % CPU in `mtl_initRenderer+0x50c` → `-[MTLDevice supportsFeatureSet:]` | **`0006`**: `supportsFeatureSet:` answers like a Mac (`set <= 10007`) | ✅ **frames are presented** (`Present frame #840`, 2273 draws) |
-| 6 | 2026-12-17 | **open**: `[CRASH SIGNAL 11] addr=(nil)` in PlayFab Party init (below) | `0007` (stub name — correct, not enough), `0008` (`-cString`, so the guest's own handler gets further) | find what the null is, or keep Party offline |
+| 6 | 2026-12-17 | `[CRASH SIGNAL 11] addr=(nil)`: `std::string(nullptr)` in PlayFab Party's event tracer (below) | **`0009`**: `+[NSDictionary dictionaryWithContentsOfFile:]` + the `SystemVersion.plist` every Mac has | ✅ **the game runs: `Present frame #3120`, 30.1 fps, 1.47 M draws over 90 s** |
+| 7 | 2026-12-17 | **open**: steady 30.1 fps, `-[<no class> init]` refused (below) | — | play it from Game Mode; then look at the frame rate |
 
 ## Row 5 — the feature-set scan (fixed, `0006`)
 
@@ -36,47 +37,90 @@ in any log (measured: `utime` +100 ticks/s while every other thread slept 0.00 c
 frames** (`Present frame #840 (idx=2, ok=1, fps=0.6, total_draws=2273)`), shader-cache
 hits — it renders.
 
-## Row 6 — PlayFab Party (open)
+## Row 6 — PlayFab Party's null string (fixed, `0009`)
 
-Now the game dies ~16 s in, during PlayFab Party initialisation:
+The crash, from the run before the fix:
 
 ```
 [CRASH SIGNAL 11 code 1] thread 'MainThread' addr=(nil) x0=0 x1=0
-  PC  libc.so.6+0xac350                       (a string routine)
-  LR  PlayFabPartyMac+0x1a828                 std::char_traits<char>::length(char const*)
-  #00 PlayFabPartyMac+0x27c398                std::string::string(char const*)   <- constructed from nullptr
+  PC  libc.so.6+0xac350                       std::char_traits<char>::length(char const*)
+  #00 PlayFabPartyMac+0x27c398                std::string::string(char const*)
   #01 PlayFabPartyMac+0x27cc78                std::pair<std::string,std::string>::pair<char[10], char*>
   #02 PlayFabPartyMac+0x282ffc                EventTracerImpl::SetPlayFabEventCommonFields(PlayFabEvent&)+0x84
   #03 PlayFabPartyMac+0x282848                EventTracerImpl::BuildPlayFabEvent(...)+0xdc
 ```
 
-The framework keeps 301 489 symbols, so this is exact: Party's **event tracer builds
-`{"OSVersion", <char*>}` with a null value**, and `std::string(nullptr)` calls
-`strlen(NULL)`. The key literal is "OSVersion" (the `char[10]`); the value comes from a
-Party object field (`bl 0x2832e8` → `ldr x0,[x0]`) that is null because Party itself never
-came up.
+### What it is (not a guess: the framework's own symbols and strings)
 
-What was tried and learned:
+`PlayFabPartyMac` keeps 301 489 symbols and its `__cstring`. Three lookups settled it:
 
-- `0007`: the offline Party stub (`install_offline_playfab_party`) registered its `dlsym`
-  answers for `PlayFabPartyMacOS` (the Unity bundle) only; it now covers `PlayFabPartyMac`
-  too. **Not sufficient here**: NMS *links* the framework (the log maps it and registers
-  its 10 888 trie exports), so `dlsym` is never consulted. A game that links Party needs
-  the whole image replaced (the Discord stub's `resolver.register_host_library_symbol` +
-  `dyld.add_host_provided_dylib`) with a Party export table, or the game must be kept away
-  from Party.
-- `0008`: `-[NSString cString]` (the guest's own crash handler calls it) now answers the
-  UTF-8 text; the handler then got as far as `-[NSFileHandle
-  readDataToEndOfFileAndReturnError:]` (still unimplemented). `+[NSThread
-  callStackSymbols]` answers nil, which the handler tolerates (fast enumeration of nil).
-  So the guest's crash report is *closer* to working, and Party is still the real fault.
+1. **The nearest symbols** (the framework copied to the workstation, symtab read by offset):
+   `EventTracerImpl::SetPlayFabEventCommonFields`, `EventTracerImpl::BuildPlayFabEvent`, and
+   the function that *fills* the map — `EventCommonFieldHelper::GetPlayFabEventCommonFields(std::map<std::string,std::string>&)`
+   at `0x27b894`.
+2. **Its disassembly** (`capstone`, `0x27b894..0x27bb58`): the top-level key/value pairs come
+   from two places — `[[NSBundle mainBundle] objectForInfoDictionaryKey:]` (each guarded with
+   `cbz`), and **`+[NSDictionary dictionaryWithContentsOfFile:<path>]` → `objectForKey:<key>` →
+   `-UTF8String`**, whose result is stored and then passed to
+   `map::emplace<char const(&)[10], char*>` — a ten-character key. **No nil check on that one.**
+3. **Its strings**: `/System/Library/CoreServices/SystemVersion.plist`, `ProductVersion`,
+   `OSVersion`.
 
-Next for this row: (a) find the null — disassemble `0x2832e8`/`0x27b894` further or
-instrument the Party field; (b) or keep Party offline properly: replace the framework image
-with host symbols for the exports the game binds (list them from the loader's unresolved
-log / the framework's export trie) and let `PartyInitialize` fail cleanly; (c) or a `nms`
-GameProfile that intercepts the few Party exports NMS uses.
+So Party builds `{"OSVersion", [[… objectForKey:@"ProductVersion"] UTF8String]}`. On a Mac the
+file is always there. In machlator the selector `+[NSDictionary dictionaryWithContentsOfFile:]`
+**did not exist at all**, so the dictionary is nil, `objectForKey:` on nil is nil,
+`UTF8String` on nil is `0`, and `std::string(nullptr)` is `strlen(NULL)`.
 
-Also seen on the way (gaps worth closing when a game asks again): `-[MlrMTLRenderCommandEncoder
-useHeaps:count:]`, `+[NSHost currentHost]`, `+[NSDictionary dictionaryWithContentsOfFile:]`,
-`-[NSFileHandle readDataToEndOfFileAndReturnError:]`.
+(PlayFab's public source does not help here: `github.com/PlayFab/PlayFabParty` at `dcf63eb` ships
+the Android/iOS/win32 *samples* and the SDK headers, not the Party runtime — `EventTracerImpl` and
+`EventCommonFieldHelper` are closed source. The framework's own symbols and strings are the
+documentation, which is why the copy in `artifacts/nms-framework/` is kept.)
+
+(The `dlsym`-stub patch `0007` could never have helped here: NMS *links* `PlayFabPartyMac.framework`,
+so the real Party ran. It stays correct for games that `dlopen` Party, i.e. the Unity bundle.)
+
+### The fix (`0009`)
+
+`+[NSDictionary dictionaryWithContentsOfFile:]` answers the file's top-level `<key>/<string>`
+pairs — XML or binary, through `plist_top_strings()` (the reader `Info.plist` already uses) and the
+platform path map — which is what Foundation does for the plist kinds that matter here. And
+because a Mac always has `/System/Library/CoreServices/SystemVersion.plist` while this runtime
+has no `/System` at all, that one path answers the standard contents when the disk has no copy
+(the version the rest of the runtime reports everywhere else: `kern.osversion "24F74"`,
+`kern.osproductversion "15.5"`, `-[NSProcessInfo operatingSystemVersion]` → 15.5.0):
+
+```
+[I/MLR_FW] +[NSDictionary dictionaryWithContentsOfFile:'/System/Library/CoreServices/SystemVersion.plist']:
+           5 string key(s) (the standard macOS SystemVersion.plist; the runtime has no /System)
+```
+
+### Result (run `2026-12-17_074444`, 90 s, `TRACE_SIGNALS=1`, dev build with `0001`–`0009`)
+
+- **no SIGSEGV, no report, no watchdog, no stall** — `frame-stall samples: 0`;
+- `Present frame #3120 (idx=2, ok=1, fps=30.1, total_draws=1 471 299)`, 61 M vertices,
+  RSS 2.5 GiB, the shader cache warm after the first passes;
+- stopped by `timeout -s TERM`: *"Quit asked by the player: the game's delegate answers 1"*,
+  `-run` returned, **`main() returned 0`** — a clean shutdown, which no earlier stage had;
+- the only unimplemented selectors left in 90 s: `-[MlrMTLRenderCommandEncoder useHeaps:count:]`,
+  `+[NSHost currentHost]`, `-[ForgeNSWindow invalidateRestorableState]`, `-[<no class> init]`.
+- a second, 40 s run **without** the trace (`2026-12-17_074811`): `Present frame #1680`, 30.0 fps,
+  and the summary's *guest faults and stalls* section is **empty** — the fix does not depend on
+  `MACHLATOR_TRACE_SIGNALS`.
+
+## Row 7 — play it (open)
+
+The game renders and shuts down cleanly, so the next step is not a crash but a *session*:
+launch it from Game Mode (Steam, the `Machlator DEV` tool) so the window is the player's, press
+through the menu, and watch the frame time. Two things to keep an eye on:
+
+- **30.1 fps steady.** Either the game's own cap in the menu/loading state or a ceiling from the
+  translator — compare with the same window on a Mac, and with `--debug`'s Metal counters
+  (`shader sources dropped`, per-frame `TLV slow path`, `zero-filled large malloc`).
+- **`-[<no class> init]`**: the refusal path answered an object whose **isa is nil**
+  (`receiver 0xaaab22b0cff0 holds (nil) as its isa … no header of the runtime's either`),
+  messaged `init` from `mtl_initRenderer+0x63c` — the same Forge function as the feature-set
+  scan, so something there `alloc`s from a class that came back nil. Harmless so far (the game
+  renders), worth naming while it is cheap.
+
+Party itself no longer needs to initialize: the game renders without crossplay, and the `0009`
+fix means a Party that does start now finds its device information instead of faulting.

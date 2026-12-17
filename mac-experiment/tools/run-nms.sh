@@ -70,6 +70,9 @@ echo "run-nms.sh: rc=$RC"
 {
   echo "== rc=$RC secs=$SECS debug=$DEBUG vela=$VELA trace-signals=$TRACE_SIGNALS"
   echo "== frames presented (0 = none, i.e. the black screen)"
+  frames=$(grep -ac 'Present frame #' "$OUT/run.log" 2>/dev/null)
+  echo "frames presented: ${frames:-0} sample(s) in the log; the last one:"
+  grep -a 'Present frame #' "$OUT/run.log" 2>/dev/null | tail -1 | cut -c1-170 | sed 's/^/  /'
   grep -c 'Frame stall' "$OUT/run.log" 2>/dev/null | sed 's/^/frame-stall samples: /'
   echo "== guest faults and stalls"
   grep -nE 'Caught SIG|CRASH SIGNAL|No first frame|Frame stall:' \

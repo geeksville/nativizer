@@ -198,28 +198,24 @@ as its isa`. The Forge releases its window right after showing it, which a Mac t
 because AppKit keeps a visible window alive.
 
 Gate met: `tools/nms.sh run 45` ends `rc=124` (the timeout) with **no** SIGSEGV, no
-deadlock, no refused class — the game is alive and has moved on to a plain startup stall,
-which is Stage 3's first row (`recon/03-boot-log.md`).
+deadlock, no refused class — the game is alive and has moved on to a plain startup stall
+(since fixed; the rows below are the record).
 
 Once the run no longer dies silently, every iteration is: run → read the log →
 symbolize → smallest fix → repeat. One row per iteration lives in
 `recon/03-boot-log.md` (`#`, date, blocking log line, fix, next blocker).
 
-**First row (open): PlayFab Party.** The feature-set scan that kept the game from ever
-presenting a frame is fixed (`0006`) — the run now renders (`Present frame #840`) and then
-dies ~16 s in inside PlayFab Party's event tracer: `std::string(nullptr)` under
-`EventTracerImpl::SetPlayFabEventCommonFields` (`recon/03-boot-log.md` row 6, with the
-symbolized chain). Next: find what the null is, or keep Party offline properly — the
-`dlsym` stub does not cover a framework the game *links*; that needs the Discord stub's
-whole-image replacement (`resolver.register_host_library_symbol` +
-`dyld.add_host_provided_dylib`) with a Party export table, or a `nms` profile that
-intercepts the few exports the game binds.
+**First row (open): play it.** The PlayFab Party crash is fixed too (`0009`:
+`+[NSDictionary dictionaryWithContentsOfFile:]` implemented, plus the standard
+`/System/Library/CoreServices/SystemVersion.plist` a Mac always has — Party built
+`{"OSVersion", [[dict objectForKey:@"ProductVersion"] UTF8String]}` with no nil check,
+so the unimplemented selector was `std::string(nullptr)`). With `0001`–`0009` the game
+**runs**: a 90 s run presented 3120 frames at 30.1 fps (1.47 M draws, 61 M vertices,
+2.5 GiB RSS), no SIGSEGV, no stall, and `timeout -s TERM` made it quit properly
+("*Quit asked by the player*", `main() returned 0`). Details:
+`recon/03-boot-log.md` row 6.
 
-Worked so far in this stage (one row each in `recon/03-boot-log.md`): the 20 s stall
-(`supportsFeatureSet:`), plus the gaps the guest's own crash handler needed (`-cString`)
-— and the list of remaining unimplemented selectors NMS asks for is in the same file.
-
-Expected work after that, roughly in the order the log will produce it:
+What is left at that row (row 7 in the log):
 
 | Area | What the log will show | Where |
 | --- | --- | --- |
@@ -228,6 +224,8 @@ Expected work after that, roughly in the order the log will produce it:
 | Metal feature queries | an unresolved import or a placeholder answering nil where the engine branches on it | `runtime/graphics/metal/metal_runtime_device_extra.inl` |
 | Shader translation | `AIR …` lines, translation failures, the shader dump dir | `runtime/graphics/metal/air_*`; `#51`'s second commit is the worked example |
 | Pipeline / first frame | `Frame stall: no present …` with new stacks | back to the Stage 1 tooling |
+| Frame rate | a steady **30.1 fps** in the menu/loading state (vsync? the game's own cap? the translator?) — compare with a Mac, and read `--debug`'s Metal counters | `runtime/graphics/metal/`, MangoHud on the device |
+| A session | what only a player finds: the menu, a world, input, saves | Game Mode launch, `recon/03` row 7 |
 
 Notes:
 
