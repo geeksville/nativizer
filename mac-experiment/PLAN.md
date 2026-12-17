@@ -104,8 +104,8 @@ mac-experiment/
 | **0. Loop & plumbing** ✅ | Can we reproduce and capture the failure in ~40 s without Steam? | submodule, `tools/`, `recon/01` | one command reproduces the black screen + symbolized guest stack |
 | **1. Name the fault** ✅ | Which instruction faults, with what address and registers? | diagnostic patch, unstripped build, `recon/02` | faulting `module+offset`, fault address, bad value identified |
 | **2. Fix D1/D2** ✅ | What is wrong, and how do we stop the silent hang? | `patches/nms/fixes/0001`, `patches/nms/debug/0002`–`0003`, tests | run no longer hangs or crashes; log names the next blocker |
-| **3. Iterate to the menu** | What else does The Forge need? | `recon/03` iteration table + fixes | main menu on screen in Game Mode |
-| **4. Playable & measured** | Input, audio, saves, performance? | measurements + `benchmarks.md` | 10-minute session with save/load, numbers recorded |
+| **3. Iterate to the menu** ✅ | What else does The Forge need? | `recon/03` iteration table + fixes | main menu on screen in Game Mode ✅ — menu, warp and the first planet render (`recon/03` rows 5–10) |
+| **4. Playable & measured** 🟡 | Input, audio, saves, performance? | measurements + `benchmarks.md`; **the remaining issues below** | playable on the planet, but R1–R5 are open; the 10-minute measured session comes after R3 |
 | **5. Upstream & package** | Can this ship without a fork? | PRs to Machlator, Armada package bump | device runs a released build with the fix |
 | **6. Generalize** | How do we do the next game in a day? | skill doc + `tools/` generalization | second game triaged with the same loop |
 
@@ -305,6 +305,266 @@ package) with our patches merged upstream.
 - Pick the next target from the gap between upstream's supported list and what
   this device actually runs — and from the games the user plays.
 
+## Remaining issues — after the first playable session (2026-12-17)
+
+The planet renders and the game is playable (30 fps, accurate lighting, clean exit). What is left, in
+the order a player notices it. Each entry keeps the house rule: the symptom, the suspicion, **where**
+it lives, and the next step that would confirm or refute it.
+
+### R1 — Controller button labels show `!`
+
+The UI draws an exclamation point wherever a controller button glyph (A, B, X, Y, …) belongs, so the
+game could not resolve a glyph set for the pad it sees — most likely because the macOS
+controller-identity API is stubbed or answers a value it does not recognise.
+
+- **Where:** `runtime/frameworks/frameworks_core.cpp:3224` — `-[MlrGCController productCategory]`
+  returns a fresh `@"Xbox One"` and `-vendorName` `@"Machlator Virtual Controller"`. On a Mac those
+  are the **GameController framework's constant objects** (`GCProductCategoryXboxOne`,
+  `GCProductCategoryDualSense`, `GCProductCategoryDualShock4`). A game that compares by pointer
+  (`cat == GCProductCategoryXboxOne`) gets NO from every string we synthesise; the log already names
+  the consumer at `frameworks_core.cpp:2346` ("`-productCategory` is compared against
+  `_GCProductCategoryDualSense/DualShock4/XboxOne` for glyphs").
+- **Also check:** the Steam Input path (`linux/host/host_input.cpp`) — in Game Mode the pad is a Steam
+  Input virtual controller, and if the game reads *Steam's* controller type (`ISteamInput` /
+  `GetControllerTypeForHandle`) instead, an unset handle gives the same fallback.
+- **Fix written (`fixes/0014`, 2026-12-17):** `register_framework_shims` now records the object each
+  `_GCProductCategory*` symbol resolves to, and `-[GCController productCategory]` (the mouse and keyboard
+  ones too) hands that same object back — so a pointer comparison matches, as it does on a Mac. The first
+  answer is logged with whether it matched the constant, and `_GCProductCategoryMouse` /
+  `_GCProductCategoryKeyboard` are bound (they were missing). **To confirm on the device:** the button
+  labels should appear, and the run log should say
+  `GCController -productCategory: "Xbox One" (is the framework constant 0x…)`.
+- **If the glyphs are still wrong:** turn the selector logging on and see whether the game asks for
+  something else (`-vendorName`, `+[GCController controllers]`, the connect notifications) or reads
+  Steam's controller type (`ISteamInput` / `GetControllerTypeForHandle`, `linux/host/host_input.cpp`) —
+  in Game Mode a DualSense may reach the game as a Steam Input virtual pad whose *type* picks the glyphs.
+
+**Root cause analysis (2026-12-17, after the `fixes/0014` fix left the glyphs unchanged):** it is not the
+GameController API. NMS draws a button prompt from a **per-controller spec file**, and the `!` is its
+"unidentified pad" case:
+
+```
+Metadata/Input/Devices/TkControllerSpec{Xbox,PS5,DS4,Switch,SwitchPro,Default,KeyboardMac,Mouse}.mXml
+```
+
+`TkControllerSpecDefault` is the one with no button glyphs. The pad is identified three ways:
+
+| Path | What the game uses | What we give it |
+| --- | --- | --- |
+| **Steam Input** — the game ships `GAMEDATA/INPUT/controller_{xboxone,xbox360,ps4,ps5,switch_pro,steamcontroller,…}.vdf`, imports `SteamInput006`, runs `cTkInputManagerSteam` + `SteamInputDeviceConnected_t` callbacks, and carries its own warning "SteamInput failed to initialize. Check that you are running the latest version of the Steam client." | the pad's **type** from the Steam client | only the Steam bridge (`libsteam_api.dylib` → the arm64 `steamclient.so`); **no `SteamInput006` request appears in our run log**, and the bridge logs "Steam host at `<not set>`" |
+| **GameController** — gainput `InputDevicePadImplGCKit`, `-extendedGamepad`, and `isKindOfClass:` against **`GCDualSenseGamepad` / `GCDualShockGamepad` (both imported by the game)**. It *calls* `-productCategory` but **never imports `_GCProductCategory*`**, so the constant-object fix in `fixes/0014` cannot be what selects the glyphs | the pad's class / category | a `GCXboxGamepad` (`productCategory` "Xbox One"); **`GCDualSenseGamepad` / `GCDualShockGamepad` are not registered** |
+| **IOKit HID** — gainput `InputDevicePadImplHID` + `HIDParser{PS4,PS5,Switch}Controller`, `IOHIDManager*` / `IOHIDDevice*` | the HID pad's VID/PID/product | a virtual pad that is already a *known Xbox*: VID `0x045E`, PID `0x028E`, "Xbox 360 Wired Controller" (`iokit_hid.cpp`) |
+
+So the HID identity is already right; the **Steam Input** path is the one that answers nothing, and it is
+the path a Steam build of NMS leans on (`runtime/core/controller_use.hpp` says as much: "Steam Input does
+not count: nothing of it reaches a game here").
+
+**What a real Game-Mode run (2026-12-17 14:41, `machlator-dev`, Steam-launched) shows** — collected from
+`…/compatdata/275850/machlator/logs/last-run.txt` (also proves the collection path for future runs):
+
+- **Steam mode is on in Game Mode**: `Steam mode: the game's own libsteam_api.dylib is used … (SteamAppId
+  275850, Steam host at 127.0.0.1:57343)` and `Steam: Valve's Android client loaded from
+  …/linuxarm64/steamclient.so`. So Steamworks/Steam Input *is* reachable there (the earlier suspicion that
+  Game Mode falls back to the offline shim was wrong).
+- **`-productCategory` is never called** by the game in that run (no log line), and no `SteamInput006`
+  interface request is logged → neither of the two paths I suspected was exercised in 20 s. The run
+  reached `Present frame #960` and exited cleanly (`game returned 0`); at 85.6 fps / GPU 22 % in the menu
+  (so R3 is scene-specific, not a cap).
+- **Machlator's remaining unresolved imports** (printed as a summary) are the notable holes:
+  `CoreImage 10 (10 data)`, `AppKit 6 (6 data)`, `CFNetwork 13 (10 data)`, `CoreGraphics 10 (4 data)`,
+  `CoreServices 7`, `IOKit 8`, `GameKit 2`, `CoreHaptics 1`, `Metal 1`, `libc++ 14`; `CIImage` and
+  `CIContext` are **placeholders that answer nil**, and the `kCIContext*`/`kCIImageColorSpace` option keys
+  are zeroed slots. NMS's button prompts are *images*, so an image path (Core Image / Core Graphics /
+  `NSImage`/`NSBitmapImageRep`) that answers nil is a prime suspect.
+- The 20 `…/controller_base/images/api/knockout/{sd_*,shared_*}_sm.png` opens are **Steam's own client
+  code** (the bridged `steamclient.so` running in-process, Steam Input's HUD skin), not the game's — do
+  not read them as NMS's glyph source.
+- Only 3 unimplemented selectors, none image-related: `-[ForgeNSWindow invalidateRestorableState]`,
+  `-[<no class> init]`, `-[MlrMTLRenderCommandEncoder useHeaps:count:]`.
+
+**Narrowed further from the 4-minute run (`machlator_2026-12-17_14-51-19.log`, `artifacts/logs/run2/`):**
+
+- The `!` is **an image**, not a font glyph — the player describes "an img icon inside a yellow triangle",
+  i.e. NMS's own *"unknown controller"* icon. So the game never decided what kind of pad it has.
+- NMS's icons live in its banks and **all open fine** (`NMSARC.TexAtlas.pak`, `NMSARC.fonts.pak`, …); the
+  only failed opens are absent settings/PlayFab loggers and `openssl.cnf`. Nothing is missing from disk.
+- The 20 `controller_base/images/api/knockout/{sd_*,shared_*}_sm.png` opens are **Valve's own client code**
+  (the bridged `steamclient.so`), proven from the game's string tables: its `__cstring`/`__objc_methname`
+  contain **no** `knockout`, `controller_base`, `shared_button`, `sd_l1` or `images/api` — a game that built
+  those paths would keep the names. That is Steam Input's HUD skin, not NMS's glyphs.
+- The bridge logs **every** `CreateInterface()`; the game's Steamworks asks only for `SteamClient017` and
+  `SteamClient020` and **never `SteamInput006`** → **NMS's Steam Input never comes up.** That matters
+  because Steam Input is the only path that could identify an Xbox pad here: NMS has no Xbox gainput HID
+  parser (only PS4/PS5/Switch) and imports no Xbox GameController class (only `GCDualSenseGamepad` /
+  `GCDualShockGamepad`), while its Steam side ships `controller_xboxone.vdf` / `controller_xbox360.vdf`.
+- `-productCategory` is still never called, and the three unimplemented selectors are unrelated.
+
+- **The diagnostic answered it (run `15-02-41`): `-isKindOfClass:` on GameController classes is never
+  checked** (0 hits in a full run), so NMS does **not** decide the pad's type through GameController at all.
+  Together with "`-productCategory` is never called", the only remaining path that can identify an Xbox pad
+  for this build is **Steam Input** — and that never comes up (above). R1 is therefore a *Steam service*
+  item, not a GameController patch: the work is to make the game's `SteamAPI_Init` / `ISteamInput` succeed
+  through the bridge (the same missing service shows up as PlayFab blocking — see R6/R4).
+
+- **Correction (same day) — the "Steam Input never comes up" inference was wrong.** Steam Input is obtained
+  through `ISteamClient::GetISteamInput` (a **vtable** call, `ISteamClient`+34; `GetISteamGenericInterface` is
+  +12), so the absence of a `CreateInterface(SteamInput006)` line proves nothing. And the bridge's own probe
+  says the client is *healthy*: `Steam check (15 s after start): the game's client is signed in
+  (BLoggedOn yes)` — pipe, user and sign-in all fine. Steam Input is also what moves the player, so it is most
+  likely **live**. The open question is then **what type it reports for this pad**: NMS has glyph sets for
+  Xbox / PS4 / PS5 / Switch only, and a handheld's built-in controls may reach Steam Input as
+  `Generic`/`Unknown` → no glyph set → the triangle icon.
+- **Next evidence (cheap, no code):** Steam keeps its own view of every controller at
+  `~/.local/share/Steam/logs/controller.txt` — type and VID/PID per device. Read that first (it also covers the
+  run that hung). Then test with a **physical Xbox/PS pad**: if the prompts turn into A/B/X, the type is the
+  whole story, and it matches the Mac behaviour.
+
+**ROOT CAUSE FOUND (2026-12-17, evening) — the pad is a Steam Deck to Steam:** Steam's own log
+(`~/.local/share/Steam/logs/controller.txt`) shows the handheld's built-in controls as
+
+```
+!! Controller 15 attributes:
+  Type: 100            (Steam's internal "neptune" = Steam Deck)
+  ProductID: 4848       (0x12F0)
+  Serial: 28de-12f0-2f89db7   (Valve VID 0x28DE)
+```
+and every config Steam applies to it is `…/controller_base/*_neptune.vdf`. Steam Input *is* enabled for the game
+(`Opted-in Controller Mask for AppId 275850: ffff`), so NMS asks Steam Input for the pad's type and gets
+`k_ESteamInputType_SteamDeckController` (14 in Valve's SDK 1.64 `isteaminput.h`). NMS has glyph sets for **Xbox /
+PS4 / PS5 / Switch / SwitchPro only** → no Deck set → its "unknown controller" icon (the yellow triangle) for
+every prompt. On a Mac a real Xbox/PS pad reports as Xbox/PS, which is why it works there.
+
+**Fix implemented (in the runtime, `runtime/frameworks/steam_bridge.cpp`):** the client the game receives has its
+vtable copied with `GetISteamInput` (slot 34) and `GetISteamGenericInterface` (slot 12) patched, so the ISteamInput
+the game asks for is wrapped in turn and its `GetInputTypeForHandle` (slot 37) reports **XboxOne** whenever Steam
+says Steam Deck — the physical buttons on such a handheld are ABXY, so Xbox glyphs are the right set. The real
+Steam answer is logged once (`Steam: GetInputTypeForHandle: Steam says 14 (Steam Deck / Neptune), the game is told
+3`), and `MACHLATOR_CONTROLLER_TYPE=none|xbox360|xboxone|ps4|ps5` overrides the choice. Indices come from the
+verified SDK headers (ISteamClient 38 virtuals, ISteamInput006 48). **Needs one more run to confirm the glyphs
+become A/B/X.**
+
+- **TRUE ROOT CAUSE FOUND AND FIXED (`fixes/0015`, 2026-12-17) — two bugs hid the real cause, and the 20 PNG opens WERE NMS!**
+  1. **Why the first wrapper never saw `ISteamInput`:** `CreateInterface("SteamClient017")` returns `0x…6400` and `CreateInterface("SteamClient020")` returns `0x…6418` — **two distinct objects with distinct vtables**. The previous `wrap_client_vtable()` used `static std::once_flag once`, so it only wrapped `SteamClient017` (which only our own `probe_client_state` called), while NMS's `libsteam_api.dylib` used `SteamClient020` completely unwrapped!
+  2. **Why the glyphs were `!` even when `GetInputTypeForHandle` says XboxOne (`3`):** Disassembling `cTkInputManagerSteam::GetMappedIcon` (`0x10314fb50`), `FindSteamOriginIcon` (`0x10314ff14`), `GetSteamControllerOrigin` (`0x10314fa64`), `LoadSteamInputIcon` (`0x10314fffc`), `Engine::CreateTextureFromMemory` (`0x1013952f4`), and `cEgTextureResource::Load` (`0x101419cac`) revealed the exact pipeline:
+     - `GetMappedIcon` calls `ISteamInput::GetDigitalActionOrigins` (slot 18) / `GetAnalogActionOrigins` (slot 22) and passes the returned `EInputActionOrigin` to `FindSteamOriginIcon`.
+     - `GetSteamControllerOrigin` looks up the origin in NMS's static table at `0x103748680`: XboxOne (`114..152`) has `type=3` (uses NMS's built-in DDS atlas `TkControllerSpecXbox`), whereas **Steam Deck (`333..405`) has `type=8`**.
+     - For `type=8`, `FindSteamOriginIcon` tail-calls `LoadSteamInputIcon`, which calls `ISteamInput::GetGlyphPNGForActionOrigin` (slot 23), `fopen`s the 20 `controller_base/images/api/knockout/{sd_*,shared_*}_sm.png` files (those opens *were* NMS, not Valve!), reads the PNG bytes, and calls `Engine::CreateTextureFromMemory` → `cEgTextureResource::Load`.
+     - `cEgTextureResource::Load` checks for `"DDS "` magic; for non-DDS (PNG) it calls **`cTkTextureBase::Load` (`0x103003f78`), which is literally a single `ret` instruction (`0xd65f03c0`) in NMS's macOS binary!** So PNG loading *always* fails with `"Failed to upload texture map"` → `cTkSmartResHandle::Null` → NMS draws its missing-texture yellow-triangle `!` icon!
+  3. **Fix (`fixes/0015`):** Wrap **every** `ISteamClient*` instance (`SteamClient017`, `SteamClient020`, …) to intercept `ISteamInput006` (slots 12 & 34), and wrap `ISteamInput006` slots **18 (`GetDigitalActionOrigins`)**, **22 (`GetAnalogActionOrigins`)**, and **37 (`GetInputTypeForHandle`)**: translate Steam Deck type (`14`) and any Steam Deck origins (`333..405`) into `XboxOne` (`3`, origins `114..141`) via `ISteamInput::TranslateActionOrigin` (slot 43). `MACHLATOR_CONTROLLER_TYPE=none|auto|xbox360|xboxone|ps4|ps5` overrides.
+  4. **Validated on `odin3` (clean 23-patch build installed to `machlator-dev`):** `SteamClient017`, `SteamClient020`, and `SteamInput006` all wrapped; `ISteamInput origins translated (handle type 3, target 3: e.g. origin 337 -> 118)`; PNG fallback opens dropped from **20 → 1** (only `sd_rtrackpad_click_sm.png`, which has no Xbox equivalent). **Needs one visual check in Game Mode to confirm A/B/X/Y icons appear.**
+
+### R2 — The bottom rows of the picture are offset
+
+The last couple of scanlines are slightly displaced from the lines above them (the player cannot tell
+whether it is a time offset or an x-position offset).
+
+- **Suspicion:** the final present/upscale stage leaves the bottom rows stale or shifted — a
+  render-target/drawable height mismatch (e.g. 1078 vs 1080 rows), FSR/MetalFX writing a rounded-down
+  extent, or the game's banded render leaving its last band's rows from the previous frame.
+- **Where:** `runtime/graphics/metal/metal_runtime_present.inl`, the FSR/MetalFX passes
+  (`runtime/graphics/metal/` upscale + `runtime/third_party/fsr3/`), the swapchain pass's
+  viewport/scissor and the drawable extent, and the game's temporal upscaler (`addTemporalUpscalingEffect`
+  — the same struct the `darwin_aligned_alloc` zero-fill fix touched, `fixes/0013`).
+- **Next:** `machlator_rtdump` the final pass *and* the last presented image, and compare the last 4
+  rows against `machlator_probe`. If the offset moves with the camera it is geometry (the game); if it
+  is static it is a stale-row copy in the present stage. `machlator_probe` (or the swapchain-pass
+  viewport line) then says whether the pass covers the full height.
+
+### R3 — ~42 fps in a scene while neither the CPU nor the GPU is saturated
+
+The player set the game's in-game cap to **60**, and in this scene it ran at about **42 fps** with
+**GPU ≈ 50 % and CPU ≈ 50 %** — so this is *not* the game's cap and not raw throughput. Something
+serialises: neither processor is the limit, yet the frame time is ~23.8 ms.
+
+- **Suspects, in order:**
+  1. **CPU/GPU serialisation** — if the runtime waits for a frame's GPU work before recording the next
+     (or the game's frame-in-flight semaphore blocks), CPU and GPU never overlap and both sit near
+     50 %. The runtime already counts exactly this (`metal_runtime_diag_perf_log.inl` prints
+     "N cmdbufs, max submit->done … ms | CPU stalls: waitUntilCompleted N x … ms", and the Darwin
+     thread line counts Mach `semaphore_signal`/`semaphore_wait` **per frame** and how many blocked).
+  2. **One thread is the bottleneck** — a single game/render thread at 100 % reads as ~12 % of an
+     8-core SoC and ~50 % of a 2-core budget; the headline CPU number will not show it. Needs
+     per-thread CPU (main/render thread vs total).
+  3. **Frame pacing / present cadence** — the vsync pacer's sleep or the present path's semaphores
+     adding a fixed delay per frame (the same area as R2), or gamescope's refresh.
+  4. **A per-frame CPU cost in the translator** — the recording work (draw/dispatch translation,
+     argument encoding) on the game's thread, which the perf diagnostics' "Vulkan calls"/"Record
+     paths" counters and the CPU profiler would name.
+- **Where:** `runtime/graphics/metal/metal_runtime_diag_perf_log.inl` (the frame-pacing line, already
+  printed), `runtime/graphics/metal/metal_runtime_submit_completion.inl` + `metal_runtime.cpp`
+  (semaphore / `waitUntilCompleted` counts), `runtime/frameworks/vsync_pacer.hpp`,
+  `runtime/graphics/metal/*present*`, and the game's own thread layout.
+- **Next:** one run with `MACHLATOR_PERF_DIAG=1` on the same scene, and read the frame-pacing line
+  (cmdbufs/frame, max submit→done, `waitUntilCompleted` stalls, blocked `semaphore_wait`/frame) plus
+  per-thread CPU (main thread vs total). If the GPU is idle *while* the CPU records, or the GPU time
+  is large but overlapped by nothing, the fix is frame pipelining (more frames in flight, no
+  per-frame wait) rather than a faster translator. Only then does the "how much faster?" benchmark
+  matter, and it is measured on this scene at the 60 cap.
+
+### R4 — Networking is not implemented on Linux builds
+
+Every online path is dead: the runtime has **no network provider on Linux**. Only the Android app
+installs one (`android-app/…/HostNet.kt` through `jni_bridge.cpp`), so on a handheld Linux build every
+`NSURLConnection`/`NSURLSession` request answers "not connected to the internet" and every `SecTrust`
+check "not trusted" — `recon/04` §11 recorded the game's own `-1009`. No multiplayer, no crossplay,
+no online discovery, nothing that talks to PlayFab/Hello Games.
+
+- **Where:** `runtime/frameworks/host_net.hpp` — the provider interface, whose own header comment
+  says the runtime itself "has no TLS and does not know Android", and that "without a provider every
+  request fails"; `runtime/frameworks/frameworks_net.inl` (the HTTP + trust consumers),
+  `runtime/frameworks/curl_shims.cpp` (the `libcurl.4.dylib` shim that stands on the same provider),
+  and the Linux launcher (`linux/host/host_main.cpp`) where a provider must be installed
+  (the Android side's `set_host_net` equivalent).
+- **Plan:** add a Linux `host_net` provider — libcurl with a TLS backend and the system CA store
+  (`/etc/ssl/certs`, which the device has), wired at launcher start; a `SecTrust` that validates
+  against the same store; then validate with one plain GET and one TLS GET from inside the game and
+  re-test its online services. Decide first whether to link the system libcurl or vendor one (the
+  device's Steam runtime ships its own).
+- **Impact:** this is the largest remaining **feature** item, and it is upstream-relevant on its own
+  (upstream calls the same two pieces `host_http` / `host_trust`).
+
+### R5 — "save game free space low … 0 mb available" at startup — ✅ FIXED (`fixes/0016`, 2026-12-17)
+
+The game raised a warning dialog at startup quoting a path on the SD card with **0 MB** free even though
+`df` shows 301 GB available.
+
+- **Root cause (confirmed by disassembling `GetStorageStatsForge` at `0x10316de84`):** NMS does **not** import
+  `_statvfs` or `_statfs`. `GetStorageStatsForge` calls `[[NSFileManager defaultManager]
+  attributesOfFileSystemForPath:@"/" error:&err]` (literally hardcoded `@"/"`!) and reads both
+  `NSFileSystemFreeSize` and `NSFileSystemSize`. Two bugs combined:
+  1. On Armada OS (immutable ostree/bootc/composefs root), `statvfs("/")` returns **`total=0.0 GB, avail=0.0 GB`**
+     (while `/var/home/armada` has 103.7 GB free and `/run/media/armada/sd512` has 300.2 GB free).
+  2. `_NSFileSystemSize` was missing from `darwin_compat_shims.cpp` (only `_NSFileSystemFreeSize` was
+     registered), so it was bound to a zeroed slot and `objectForKey:` returned `nil` → `0`.
+- **Fix (`fixes/0016`):** Register `_NSFileSystemSize` in `darwin_compat_shims.cpp`, and in
+  `-[NSFileManager attributesOfFileSystemForPath:error:]` (`frameworks_core_extra.inl`) fall back to
+  `statvfs($HOME)` when querying `"/"` yields `f_bavail == 0` and `$HOME` has free blocks.
+- **Validated on `odin3`:** `_NSFileSystemSize` resolves cleanly (no `UNRESOLVED` warning), and the log
+  prints `-[NSFileManager attributesOfFileSystemForPath:'/' -> '/run/media/armada/sd512/steamapps/compatdata/275850/machlator/home']: total=480187 MiB, free=307303 MiB`.
+
+### R6 — The game hangs on exit (first seen 2026-12-17 15:02) — ROOT CAUSE IDENTIFIED
+
+The player quit and the process stayed alive: minutes later the runtime (`MainThread`,
+`machlator --data /run/media/…/compatdata/275850/machlator`) was still running, together with the launch
+chain around it (`bwrap`, `vela-launch`, `pw-audio-namespace`, `reaper`). Note this launch went through the
+**Vela kit** (its `bwrap` overlay binds `OptiScaler` / `amd_fidelityfx_*.dll` / `dxgi.dll` into the game's
+`Binaries`), unlike our off-Steam probes, which set `VELA=off`.
+
+- **Root cause (symbolized from `run3`'s stall sample `machlator_2026-12-17_15-02-41.log`):**
+  - `MainThread` (`tid 182212`) is blocked inside `cGcApplicationShutdownState::Update` →
+    `cGcMatchmakingPlayfab::Release` → `PartyCleanup` → `BumblelionImpl::Destroy` → `ChatManager::Shutdown` →
+    `BumblelionThread::WakeAndWaitForCleanup` → `BumblelionWaitForExitAndCloseThread` → **`std::thread::join()`**.
+  - Meanwhile, **`tid 182365`** (the PlayFab Party worker thread that `MainThread` is joining!) crashed
+    inside glibc `malloc`/`free` (`libc abort()` → `raise(SIGABRT)`) during shutdown, entered NMS's own
+    `HandleSignal(int)+0xd5c`, and is **sleeping forever in `nanosleep()`** inside `HandleSignal` instead of
+    exiting — so `MainThread`'s `std::thread::join()` never returns!
+  - Note: Machlator's existing `playfab_party_stub.cpp` only intercepts `dlsym` (`dlopen`ed Unity bundles),
+    not a statically linked `PlayFabPartyMac.framework` (`LC_LOAD_DYLIB`).
+- **Next:** Either (a) find why `tid 182365` triggered `abort()` in glibc heap teardown during `PartyCleanup`
+  (run with `MACHLATOR_TRACE_SIGNALS=1` on exit — our `debug/0002` per-thread watchdog will catch `SIGABRT` in
+  `HandleSignal` and dump the faulting frame + exit cleanly), or (b) stub the linked `PlayFabPartyMac`
+  framework offline via `add_host_provided_dylib` (only if we don't want PlayFab Party active once R4 lands).
+
 ## Risks and how they are handled
 
 | Risk | Handling |
@@ -354,12 +614,23 @@ mac-experiment/tools/nms.sh steam
 
 ## Immediate next actions
 
-1. Write `tools/build-machlator.sh` and produce the first unstripped build
-   (Stage 1, task 1) — nothing else can be named without it.
-2. Write `patches/nms/0001-signals-trace-guest-fatal-signals.patch` and capture
-   `recon/02`.
-3. Meanwhile read `runtime/objc` and `frameworks_core.cpp`'s `NSWindow`/`NSApp`
-   code with the `[mainWindow level]` hypothesis in hand, and draft the unit test
-   the fix will need.
-4. Reply to `K1rAQu/Machlator#57` with the symbolized stack we already have — it
-   is useful to the author today, before any fix exists.
+The build now carries both patch series (`pr-nms-boots` = `patches/nms/fixes/`,
+`pr-nms-debug` = `patches/nms/debug/`) and the game is playable on the planet. In order:
+
+1. **R6 and R1 look like one service problem.** The game's Steam layer never comes up (`SteamClient017/020`
+   then nothing — no `SteamInput006`), so Steam Input (whose reported type picks the pad's glyph set, R1),
+   PlayFab's teardown (R6) and any online service (R4) are all missing. Add bridge logging around
+   `SteamAPI_Init` / pipe creation / `GetISteamInput` and fix what it names. **Or, first, the R6 control:**
+   quit with `VELA=off` (and once with Armada's `machlator` package) to see whether the hang is Vela's.
+2. **R5** — read the game's arm64 Mach-O undefined symbols for `_statvfs`/`_statfs` (decisive) and widen
+   `DarwinStatvfs` if it calls it.
+2. **R3** — settle the 30 fps question (the game's own cap vs the display refresh we report) before
+   any performance work or benchmark means anything.
+3. **R2** — `machlator_rtdump` the final pass and one presented frame; the last 4 rows say whether the
+   present stage or the game owns the offset.
+4. **R4** — the Linux `host_net` provider (libcurl + TLS + the system CA store). The largest item,
+   and the one upstream would take as its own PR (`host_http` / `host_trust`).
+5. **Upstream (Stage 5)** — the two PRs are pushed with the reviewer's feedback folded in; keep
+   `K1rAQu/Machlator#57` updated with logs, then the Armada package bump.
+6. Keep the loop honest: every fix above starts as a log line in `recon/` and ends as a numbered
+   patch in `patches/nms/fixes/` or `patches/nms/debug/`.

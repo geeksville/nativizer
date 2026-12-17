@@ -73,6 +73,9 @@ of them are in the patches below:
 | `0011-metal-return-real-air.arg_name-and-MTLDataType-from-.patch` | `-[MTLFunction vertexAttributes]` returns real `air.arg_name` / `air.arg_type_name` (via `air::air_vertex_attributes`) and the `MTLDataType`. NMS's `createFunction` matches each attribute's `-name` against its semantic table, so synthetic `"attribute<n>"` names left every semantic unmapped and every 3D PSO bound zeros | **validated**: `Vertex input: ... b31.0.0` warnings **0**; planet terrain, flora and character geometry render |
 | `0012-metal-use-full-0.30-varying-Location-pool-when-a-sta.patch` | Unknown varying names take the full `0..30` Location pool with linear probing when a stage declares no known varying names (NMS's `generated(...)` varyings), while stages that mix known names keep `20..30` | **validated**: **0** duplicate Locations and **0** VS/FS mismatches over all 285 NMS pairs |
 | `0013-darwin-zero-fill-darwin_aligned_alloc-allocations.patch` | `darwin_aligned_alloc` zero-fills, as macOS `libmalloc`'s fresh blocks are: glibc hands back recycled tcache chunks with a safe-linked mangled pointer at `+0`, which ARC's `objc_release` then followed | **validated**: no `addTemporalUpscalingEffect` SIGSEGV during startup or planet transitions |
+| `0014-frameworks-GCController-productCategory-answers-the-.patch` | `-[GCController productCategory]` (and the mouse / keyboard ones) answer the **framework's own constant object**. `_GCProductCategory*` were bound to one string while `-productCategory` returned another, so a game comparing the category by pointer — which a Mac allows — matched nothing and fell back to a missing-glyph placeholder. Also binds `_GCProductCategoryMouse` / `_GCProductCategoryKeyboard` (they were missing, so a game importing them read an unresolved stub address) | correct behaviour, **kept** (not what NMS's glyphs needed; see `0015`) |
+| `0015-steam-translate-Steam-Deck-input-type-and-action-ori.patch` | Wraps every `ISteamClient*` returned by `CreateInterface("SteamClient*")` (not just the first — e.g. `SteamClient017` and `SteamClient020` are distinct objects) to intercept `ISteamInput006` (slots 12/34) and translate Steam Deck / Neptune controller type (slot 37) and digital/analog action origins (slots 18/22, origins `333..405`, via `TranslateActionOrigin` slot 43) to XboxOne (`3`). On macOS NMS has no DDS glyph atlas for Steam Deck origins and its `cTkTextureBase::Load` is a stub `ret`, so Steam's PNG fallback fails and renders `!` | **validated in Steam bridge run**: `SteamClient017`, `SteamClient020`, `SteamInput006` wrapped; origins translate (`337 -> 118`); PNG fallback opens drop **20 → 1** (only Steam Deck trackpad click); visual check in Game Mode pending |
+| `0016-foundation-register-_NSFileSystemSize-and-handle-rea.patch` | Registers `_NSFileSystemSize` alongside `_NSFileSystemFreeSize` in Foundation, and in `-[NSFileManager attributesOfFileSystemForPath:error:]` falls back to `statvfs($HOME)` when querying `"/"` yields `f_bavail == 0` (read-only composefs/ostree/bootc root on Armada/SteamOS/Bazzite) | **validated on `odin3`**: `_NSFileSystemSize` resolves cleanly; `attributesOfFileSystemForPath:'/'` reports `total=480187 MiB, free=307303 MiB` instead of `0 MiB` (fixes R5 "0 mb available" dialog) |
 
 ## `debug/` — the developer/diagnostic switches (`pr-nms-debug`)
 
@@ -103,6 +106,8 @@ the numbers changed. Old (flat) -> new:
 | 0008 | `fixes/0005` | | 0018 | `fixes/0011` |
 | 0009 | `fixes/0006` | | 0019 | `fixes/0012` |
 | 0010 | `debug/0004` | | 0020 | `fixes/0013` |
+
+(`fixes/0014`, the GameController category fix for R1, is new — it has no number in the flat series.)
 
 Notes that apply to both series:
 

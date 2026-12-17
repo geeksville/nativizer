@@ -84,7 +84,7 @@ fi
 
 # --- build ---------------------------------------------------------------------------------------------
 echo "build-machlator.sh: compiling (ninja -j$jobs)"
-$docker run --rm -v "$src:/src" -w /src "$image" python3 linux/build_linux.py -j "$jobs" || {
+$docker run --rm -v "$src:/src:Z" -w /src "$image" python3 linux/build_linux.py -j "$jobs" || {
   echo "build-machlator.sh: build failed" >&2; exit 1; }
 
 name=machlator-$base7
