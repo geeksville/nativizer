@@ -1,4 +1,4 @@
-From cdef4cf879fa14f375fd438bf935fc03a5c042ec Mon Sep 17 00:00:00 2001
+From fd4abe42ee7c42be97e91b436feb16127d4ce955 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 10:07:07 -0800
 Subject: [PATCH] metal: constant tables in one-member aggregates, static-init
@@ -37,8 +37,8 @@ Shader cache v70.
  runtime/graphics/metal/air_lower.hpp          |   4 +
  .../graphics/metal/air_lower_interface.cpp    |  45 +++++--
  runtime/graphics/metal/air_module.hpp         |   3 +
- runtime/graphics/metal/metal_shaders.hpp      |   5 +-
- 6 files changed, 221 insertions(+), 30 deletions(-)
+ runtime/graphics/metal/metal_shaders.hpp      |   4 +
+ 6 files changed, 221 insertions(+), 29 deletions(-)
 
 diff --git a/runtime/graphics/metal/air_decode.cpp b/runtime/graphics/metal/air_decode.cpp
 index a839380..dabcbd5 100644
@@ -422,21 +422,20 @@ index 8e02e48..73b959d 100644
  
  // Decodes the function's bitcode (fn.air_bitcode) into `mod`; false with the reason in out_error.
 diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
-index 43891ea..fe89169 100644
+index 43891ea..8e32ad9 100644
 --- a/runtime/graphics/metal/metal_shaders.hpp
 +++ b/runtime/graphics/metal/metal_shaders.hpp
-@@ -492,7 +492,10 @@ bool translate_linked_vertex_to_spirv(
+@@ -492,6 +492,10 @@ bool translate_linked_vertex_to_spirv(
  //      arrays of textures as parameters, [[texture(64..127)]], varyings without [[user()]] linked by name.
  // v69 (2026-12-17, No Man's Sky): air.fmin3 / air.fmax3 (their .f16 and .v4f16 forms: the game's stageMain fragment
  //      shaders failed to translate and drew nothing, a black screen) and a wider value stored into a 16-bit local.
--constexpr uint32_t kShaderCacheVersion = 69;
-+// v70 (2026-12-17, No Man's Sky): a global's initializer wrapped in a one-member aggregate (SPIRV-Cross's constant
-+//      arrays: "aggregate of 1, type kind 7" left uninitialized, 676 stageMain variants a run), a static initializer's
-+//      whole-global copies (their destination takes the source's initializer), and [[front_facing]] as int or float.
-+constexpr uint32_t kShaderCacheVersion = 70;
++//      (2026-12-17, No Man's Sky, still v69): a global's initializer wrapped in one-member aggregates (SPIRV-Cross's
++//      constant arrays: "aggregate of 1, type kind 7"), a static initializer's whole-global copies and its stores/
++//      loads through pointers it does not resolve, [[front_facing]] of any declared type, and no warning for a global
++//      the body never names.
+ constexpr uint32_t kShaderCacheVersion = 69;
  
  // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
- // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +
 -- 
 2.56.1
 

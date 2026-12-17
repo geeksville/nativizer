@@ -3,6 +3,10 @@
 One row per iteration: what the run said, what was fixed, what came next. The runs are
 `tools/nms.sh run 40` against `machlator-dev` (the submodule + `patches/nms/`, unstripped).
 
+> Patch numbers in this log are from the first flat series (`0001`..`0020`). It was later split
+> into `patches/nms/fixes/` (`pr-nms-boots`) and `patches/nms/debug/` (`pr-nms-debug`);
+> `patches/nms/README.md` has the old -> new map.
+
 | # | Date | Blocking line | Fix | Next |
 | --- | --- | --- | --- | --- |
 | 1 | 2026-12-17 | `Caught SIGSEGV` at `[mainWindow level]`, then `HandleSignal` deadlocks (`recon/01`) | the trace (`patches/nms/0001`) | a way to see the fault |

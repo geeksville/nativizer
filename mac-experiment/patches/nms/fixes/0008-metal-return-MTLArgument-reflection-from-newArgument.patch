@@ -1,4 +1,4 @@
-From ecd4cebbc873e348f264525e6fac0a62fe9caf87 Mon Sep 17 00:00:00 2001
+From 5101f6496b35b3a1727e71c607bbbf69ac0726be Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 09:06:44 -0800
 Subject: [PATCH] metal: return MTLArgument reflection from

@@ -1,4 +1,4 @@
-From e334c3f767cdd4ca49b13bcad50943c92575f5db Mon Sep 17 00:00:00 2001
+From 13ec4391cc13405ff1b559dc8527bbde9cca790a Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 07:11:39 -0800
 Subject: [PATCH] signals: end the process when a guest crash handler never
@@ -15,19 +15,26 @@ within 2 s: the process is ended here" and exits with 128 + signal. A stuck gues
 handler is then a reported crash instead of a hang - which is what a player sees as a
 window that never goes away.
 
+The watchdog belongs to MACHLATOR_TRACE_SIGNALS=1 and is armed only there: a build
+without the trace never starts it and never arms a watch. A watch is armed only for the
+signals a handler is likely to wait on for ever (SIGSEGV, SIGBUS, SIGABRT) - one that
+recovers by siglongjmp (a probe: "is this memory readable") never returns through our
+frame and must not leave a watch armed - and there is one watch slot per thread, so a
+second thread entering a handler neither overwrites nor disarms the first.
+
 The report's closing sentence is now the caller's (report_fault(..., follow_up)): the
 trace says the guest handler still runs, the watchdog says it did not return, and the
 runtime's own handler keeps its tombstone line. The thread is started where a fatal
 handler is installed, never from a handler; the handler side only stores a few words and
 a copy of the siginfo / ucontext, which is async-signal-safe.
 ---
- runtime/darwin/darwin_signals.cpp | 69 ++++++++++++++++++++++++++++++-
- runtime/game/game_runner.cpp      | 17 ++++----
- runtime/game/game_runner.hpp      |  9 ++--
- 3 files changed, 81 insertions(+), 14 deletions(-)
+ runtime/darwin/darwin_signals.cpp | 102 +++++++++++++++++++++++++++++-
+ runtime/game/game_runner.cpp      |  17 +++--
+ runtime/game/game_runner.hpp      |   9 +--
+ 3 files changed, 114 insertions(+), 14 deletions(-)
 
 diff --git a/runtime/darwin/darwin_signals.cpp b/runtime/darwin/darwin_signals.cpp
-index b785d60..3b191f5 100644
+index b785d60..8bdd0ff 100644
 --- a/runtime/darwin/darwin_signals.cpp
 +++ b/runtime/darwin/darwin_signals.cpp
 @@ -1,5 +1,6 @@
@@ -46,44 +53,61 @@ index b785d60..3b191f5 100644
  
  #include "../core/logger.hpp"
  #include "../game/game_runner.hpp"  // report_fault: the runtime's crash report for a guest-handled fatal signal
-@@ -138,6 +141,8 @@ bool g_guest_thunked[65] = {};
+@@ -138,6 +141,12 @@ bool g_guest_thunked[65] = {};
  bool g_trace_logged[65] = {};
  void guest_signal_thunk(int lsig, siginfo_t* info, void* uctx);
  void guest_fault_trace_thunk(int lsig, siginfo_t* info, void* uctx);
-+// Watches a guest fatal-signal handler that never returns (defined with the handler entry below).
++// Watches a guest fatal-signal handler that never returns (defined with the handler entry below). Only armed with
++// MACHLATOR_TRACE_SIGNALS=1: darwin_sigaction sets g_watch_guest_handlers.
 +void start_guest_handler_watchdog();
++// Set by darwin_sigaction below (never from a handler) and read by the handler entry; the arming is opt-in with
++// the trace. Declared here because the definition is with the handler entry, further down.
++extern std::atomic<bool> g_watch_guest_handlers;
  
  }  // namespace
  
-@@ -148,6 +153,7 @@ extern "C" int darwin_sigaction(int sig, const DarwinSigaction* act, DarwinSigac
+@@ -148,6 +157,10 @@ extern "C" int darwin_sigaction(int sig, const DarwinSigaction* act, DarwinSigac
      // report is written before the handler runs (the report says so; the handler itself still runs unchanged).
      const bool trace_guest = fatal && act && is_probe_handler(act) && trace_guest_faults();
      if (fatal) {
-+        start_guest_handler_watchdog();  // a guest fatal handler may not return: see guest_handler_watchdog
++        if (trace_guest_faults()) {
++            g_watch_guest_handlers.store(true, std::memory_order_relaxed);
++            start_guest_handler_watchdog();  // a guest fatal handler may not return: guest_handler_watchdog
++        }
          const DarwinSigaction previous = g_guest_fatal_actions[lsig];
          if (act) {
              if (!g_runtime_fatal_saved[lsig]) {
-@@ -344,6 +350,60 @@ uint8_t* find_frame_record(ucontext_t* uc, uint32_t want_magic, uint32_t min_siz
+@@ -344,6 +357,81 @@ uint8_t* find_frame_record(ucontext_t* uc, uint32_t want_magic, uint32_t min_siz
  
  std::atomic<uint64_t> g_guest_faults_handled{0};
  
 +// --- A guest crash handler that never returns ----------------------------------------------------------------------
-+// The guest's own handler for a fatal signal may block for ever: No Man's Sky 4.70's HandleSignal waits in
++// A guest's own handler for a fatal signal may block for ever: No Man's Sky 4.70's HandleSignal waits in
 +// pthread_mutex_lock, and the game then shows a black window with nothing in the log (mac-experiment/recon/01). Two
 +// seconds after such a handler was entered, the watchdog writes the runtime's report (when the trace did not already),
-+// says the handler did not return and ends the process - a reported crash instead of a hang. The handler side only
-+// stores a few words and a copy of the siginfo / ucontext (async-signal-safe); the thread itself is started from
-+// darwin_sigaction, never from a handler.
++// says the handler did not return and ends the process - a reported crash instead of a hang.
++//
++// Part of MACHLATOR_TRACE_SIGNALS=1: a build without the trace never arms a watch (g_watch_guest_handlers, set from
++// darwin_sigaction), so it can never end a run over a handler that does not come back. A watch is armed only for the
++// signals a handler is likely to wait on for ever (SIGSEGV, SIGBUS, SIGABRT) - a probe handler (SIGILL / SIGTRAP for a
++// CPU-feature test) recovers by siglongjmp and never returns through our frame, so it must not leave one armed. The
++// watch is per thread (a free slot of g_watch): a second thread entering a handler does not overwrite or disarm the
++// first. The handler side only stores a few words and a copy of the siginfo / ucontext (async-signal-safe); the thread
++// itself is started from darwin_sigaction, never from a handler.
 +constexpr int64_t kGuestHandlerLimitNs = 2'000'000'000LL;
++constexpr int kMaxWatchedGuestHandlers = 8;
 +struct GuestHandlerWatch {
-+    std::atomic<pid_t> tid{0};      // thread inside a guest fatal-signal handler; 0 = none
-+    std::atomic<int64_t> since{0};  // CLOCK_MONOTONIC ns when it entered
++    std::atomic<int64_t> deadline{0};  // CLOCK_MONOTONIC ns the handler must return by; 0 = free, 1 = being armed
 +    std::atomic<int> sig{0};
 +    siginfo_t info{};
 +    ucontext_t uctx{};
 +};
-+GuestHandlerWatch g_watch;
++GuestHandlerWatch g_watch[kMaxWatchedGuestHandlers];
 +std::atomic<bool> g_watch_started{false};
++// Set once from darwin_sigaction (never from a handler) when MACHLATOR_TRACE_SIGNALS=1 is on; the handler side reads it
++// to decide whether to arm a watch. An atomic so the handler's thread sees the writer's store.
++std::atomic<bool> g_watch_guest_handlers{false};
++thread_local int t_watch_slot = -1;  // slot arm_guest_handler_watch took on this thread, -1 = none
 +
 +int64_t monotonic_ns() {
 +    timespec ts{};
@@ -93,16 +117,17 @@ index b785d60..3b191f5 100644
 +
 +void guest_handler_watchdog() {
 +    for (;;) {
-+        if (g_watch.tid.load(std::memory_order_acquire) == 0 ||
-+            monotonic_ns() - g_watch.since.load(std::memory_order_acquire) < kGuestHandlerLimitNs) {
-+            usleep(50 * 1000);
-+            continue;
++        const int64_t now = monotonic_ns();
++        for (int i = 0; i < kMaxWatchedGuestHandlers; ++i) {
++            const int64_t deadline = g_watch[i].deadline.load(std::memory_order_acquire);
++            if (deadline <= 1 || now < deadline) continue;  // 0 = free, 1 = being armed
++            const int sig = g_watch[i].sig.load(std::memory_order_relaxed);
++            machlator::game::report_fault(sig, &g_watch[i].info, &g_watch[i].uctx,
++                                          "  (the guest's crash handler did not return within 2 s: the process is ended "
++                                          "here, the log above is all there is)\n");
++            _exit(128 + sig);
 +        }
-+        const int sig = g_watch.sig.load(std::memory_order_acquire);
-+        machlator::game::report_fault(sig, &g_watch.info, &g_watch.uctx,
-+                                     "  (the guest's crash handler did not return within 2 s: the process is ended "
-+                                     "here, the log above is all there is)\n");
-+        _exit(128 + sig);
++        usleep(50 * 1000);
 +    }
 +}
 +
@@ -111,42 +136,57 @@ index b785d60..3b191f5 100644
 +    std::thread(guest_handler_watchdog).detach();
 +}
 +
++// Takes a free slot and publishes the deadline last, so the watchdog never reads a half-written entry (1 = claimed).
 +void arm_guest_handler_watch(int lsig, siginfo_t* info, void* uctx) {
-+    g_watch.sig.store(lsig, std::memory_order_relaxed);
-+    if (info) std::memcpy(&g_watch.info, info, sizeof(siginfo_t));
-+    if (uctx) std::memcpy(&g_watch.uctx, uctx, sizeof(ucontext_t));
-+    g_watch.since.store(monotonic_ns(), std::memory_order_relaxed);
-+    g_watch.tid.store(static_cast<pid_t>(syscall(SYS_gettid)), std::memory_order_release);
++    for (int i = 0; i < kMaxWatchedGuestHandlers; ++i) {
++        int64_t expect = 0;
++        if (!g_watch[i].deadline.compare_exchange_strong(expect, 1, std::memory_order_acq_rel)) continue;
++        g_watch[i].sig.store(lsig, std::memory_order_relaxed);
++        if (info) std::memcpy(&g_watch[i].info, info, sizeof(siginfo_t));
++        if (uctx) std::memcpy(&g_watch[i].uctx, uctx, sizeof(ucontext_t));
++        t_watch_slot = i;
++        g_watch[i].deadline.store(monotonic_ns() + kGuestHandlerLimitNs, std::memory_order_release);
++        return;
++    }
 +}
 +
-+void disarm_guest_handler_watch() { g_watch.tid.store(0, std::memory_order_release); }
++void disarm_guest_handler_watch() {
++    if (t_watch_slot < 0) return;
++    g_watch[t_watch_slot].deadline.store(0, std::memory_order_release);
++    t_watch_slot = -1;
++}
 +
  // Entry of every guest signal handler (darwin_sigaction): the handler gets the Darwin signal number and, with
  // SA_SIGINFO, Darwin's siginfo_t and a ucontext_t with the interrupted thread's registers (read-only: what the handler
  // changes there is not written back; only faults in JIT code are resumed from a changed context, guest_fault_dispatch).
-@@ -357,8 +417,11 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
+@@ -357,8 +445,16 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
      }
      const int saved_errno = errno;
      const int dsig = linux_sig_to_darwin(lsig);
-+    const bool fatal = runtime_keeps_signal(lsig);
++    // Armed only with MACHLATOR_TRACE_SIGNALS=1 (g_watch_guest_handlers), and only for the signals a guest handler
++    // is likely to wait on for ever (No Man's Sky's HandleSignal does it on SIGSEGV): a probe handler (SIGILL /
++    // SIGTRAP for a CPU-feature test) recovers by siglongjmp and never comes back through this frame, so it must not
++    // leave a watch armed.
++    const bool watched = g_watch_guest_handlers.load(std::memory_order_relaxed) &&
++                         (lsig == SIGSEGV || lsig == SIGBUS || lsig == SIGABRT);
      if (!(act.sa_flags & 0x0040 /* SA_SIGINFO */)) {
-+        if (fatal) arm_guest_handler_watch(lsig, info, uctx);
++        if (watched) arm_guest_handler_watch(lsig, info, uctx);
          reinterpret_cast<void (*)(int)>(act.handler)(dsig);
-+        if (fatal) disarm_guest_handler_watch();
++        if (watched) disarm_guest_handler_watch();
          errno = saved_errno;
          return;
      }
-@@ -403,7 +466,9 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
+@@ -403,7 +499,9 @@ void call_guest_handler(int lsig, siginfo_t* info, void* uctx) {
  #else
      (void)uctx;
  #endif
-+    if (fatal) arm_guest_handler_watch(lsig, info, uctx);
++    if (watched) arm_guest_handler_watch(lsig, info, uctx);
      reinterpret_cast<void (*)(int, DarwinSiginfo*, DarwinUcontext*)>(act.handler)(dsig, &dinfo, &duc);
-+    if (fatal) disarm_guest_handler_watch();
++    if (watched) disarm_guest_handler_watch();
      errno = saved_errno;
  }
  
-@@ -415,7 +480,9 @@ void guest_signal_thunk(int lsig, siginfo_t* info, void* uctx) { call_guest_hand
+@@ -415,7 +513,9 @@ void guest_signal_thunk(int lsig, siginfo_t* info, void* uctx) { call_guest_hand
  // (Mono's NullReferenceException), not reported. A handler that hangs (No Man's Sky's does) leaves the report.
  void guest_fault_trace_thunk(int lsig, siginfo_t* info, void* uctx) {
      if (guest_fault_dispatch(lsig, info, uctx)) return;
@@ -229,3 +269,6 @@ index 493a661..b10425d 100644
  
  // The overlay's "HDR output" switch while the game runs (RunnerConfig::hdr_output is the value at start). On: an HDR10
  // swapchain when the phone can show it and the game asks for HDR (the game may only ask after it is told the screen's
+-- 
+2.56.1
+

@@ -1,4 +1,4 @@
-From 27616a19d9edcdda7133e3fd420cf0af759bbb39 Mon Sep 17 00:00:00 2001
+From 531c76db60711f02b1edf2fa3caf87d4aa95e34d Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 06:25:44 -0800
 Subject: [PATCH] signals: report a guest-handled fatal signal before the guest
@@ -287,3 +287,6 @@ index 17cf35d..493a661 100644
  // The overlay's "HDR output" switch while the game runs (RunnerConfig::hdr_output is the value at start). On: an HDR10
  // swapchain when the phone can show it and the game asks for HDR (the game may only ask after it is told the screen's
  // EDR headroom again, e.g. in its own HDR menu); off: NSScreen EDR 1.0, the swapchain goes back to SDR and a PQ frame
+-- 
+2.56.1
+

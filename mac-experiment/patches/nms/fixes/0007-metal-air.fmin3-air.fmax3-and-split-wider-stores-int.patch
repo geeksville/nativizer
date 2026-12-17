@@ -1,4 +1,4 @@
-From 76d48fe2ac889d926689aa31d07b9f919da9981f Mon Sep 17 00:00:00 2001
+From 3d6e0aa7e88ff9cbbaffd4dd9e3baa7c281b3907 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:13:09 -0800
 Subject: [PATCH] metal: air.fmin3 / air.fmax3, and split wider stores into

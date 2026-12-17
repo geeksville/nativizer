@@ -103,7 +103,7 @@ mac-experiment/
 | --- | --- | --- | --- |
 | **0. Loop & plumbing** ✅ | Can we reproduce and capture the failure in ~40 s without Steam? | submodule, `tools/`, `recon/01` | one command reproduces the black screen + symbolized guest stack |
 | **1. Name the fault** ✅ | Which instruction faults, with what address and registers? | diagnostic patch, unstripped build, `recon/02` | faulting `module+offset`, fault address, bad value identified |
-| **2. Fix D1/D2** ✅ | What is wrong, and how do we stop the silent hang? | `patches/nms/0002–0005`, tests | run no longer hangs or crashes; log names the next blocker |
+| **2. Fix D1/D2** ✅ | What is wrong, and how do we stop the silent hang? | `patches/nms/fixes/0001`, `patches/nms/debug/0002`–`0003`, tests | run no longer hangs or crashes; log names the next blocker |
 | **3. Iterate to the menu** | What else does The Forge need? | `recon/03` iteration table + fixes | main menu on screen in Game Mode |
 | **4. Playable & measured** | Input, audio, saves, performance? | measurements + `benchmarks.md` | 10-minute session with save/load, numbers recorded |
 | **5. Upstream & package** | Can this ship without a fork? | PRs to Machlator, Armada package bump | device runs a released build with the fix |
@@ -146,7 +146,7 @@ Done:
    `artifacts/build/machlator-<base7>-patched`; `--install` puts it on the device
    as the **second** compat tool `machlator-dev` ("Machlator DEV (macOS arm64)",
    its own `compatibilitytool.vdf` id) so the Armada `0.4.25-1` package stays.
-2. ✅ **`patches/nms/0001-signals-report-a-guest-handled-fatal-signal-before-t.patch`**
+2. ✅ **`patches/nms/debug/0001-signals-report-a-guest-handled-fatal-signal-before-t.patch`**
    (author `Kevin Hester <kevinh@geeksville.com>`) — `MACHLATOR_TRACE_SIGNALS=1`
    (off by default): for a fatal signal a guest installed with a plain
    `handler(int)`, `darwin_signals.cpp` installs `guest_fault_trace_thunk`, which

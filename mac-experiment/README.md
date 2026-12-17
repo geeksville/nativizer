@@ -16,7 +16,7 @@ currently showing a black screen.
 | `recon/01-baseline-triage-2026-12-17.md` | What the first evening found: the symbolized crash stack, the deadlocking guest handler, what was excluded (Vela, Steam chain, driver) |
 | `recon/02-fault-2026-12-17.md` | **Stage 1 result**: the runtime's own fault report and its symbolization — the SIGSEGV is in `mlr_objc_lookup_imp` (objc dispatch), `cur->methods.find("level")` on a class pointer the runtime never created; **Stage 2**: the four fixes and what the logs then showed (the window was freed) |
 | `recon/03-boot-log.md` | Stage 3's iteration log: every blocker between "no longer crashes" and the menu; the open one is the startup stall |
-| `patches/nms/` | Five patches (trace, objc class walks, AppKit window reference, crash-handler watchdog, probe scoping), authored as Kevin Hester; `README.md` there tracks their state |
+| `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself), split into `fixes/` (`pr-nms-boots`) and `debug/` (`pr-nms-debug`); `README.md` there tracks both, with the reviewer's feedback applied |
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
@@ -36,7 +36,7 @@ tools/nms.sh symbolize 0x3171108 0x3debf4
 #   0x3171108 -> -[WindowNotificationHelper initialize:]+0x1ec
 #   0x3debf4  -> HandleSignal(int)+0x188
 
-# a runtime that reports a guest-handled fault (patches/nms/0001), unstripped, as
+# a runtime that reports a guest-handled fault (patches/nms/debug/0001), unstripped, as
 # the "Machlator DEV (macOS arm64)" compat tool; then run it with the trace on
 tools/build-machlator.sh --install
 TRACE_SIGNALS=1 \

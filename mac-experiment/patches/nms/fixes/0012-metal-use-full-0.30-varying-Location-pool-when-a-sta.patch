@@ -1,4 +1,4 @@
-From 365f9172c02a889be97fc45004fd1a42e382cac1 Mon Sep 17 00:00:00 2001
+From b641c02d8e66a66317fe2fd00419a9425ee2ba9f Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 13:06:34 -0800
 Subject: [PATCH] metal: use full 0..30 varying Location pool when a stage has
@@ -28,8 +28,8 @@ the exported series).
 ---
  runtime/graphics/metal/air_lower.cpp     |  1 -
  runtime/graphics/metal/air_lower.hpp     | 12 ++++++++----
- runtime/graphics/metal/metal_shaders.hpp |  8 ++++++--
- 3 files changed, 14 insertions(+), 7 deletions(-)
+ runtime/graphics/metal/metal_shaders.hpp |  3 +++
+ 3 files changed, 11 insertions(+), 5 deletions(-)
 
 diff --git a/runtime/graphics/metal/air_lower.cpp b/runtime/graphics/metal/air_lower.cpp
 index 74d48b9..ad7e83c 100644
@@ -84,24 +84,19 @@ index 92cc970..35f7d59 100644
                  loc = s;
                  if (clashed) (*clashed)[i] = true;
 diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
-index 5c362ac..8e97c9c 100644
+index 8e32ad9..1d7f171 100644
 --- a/runtime/graphics/metal/metal_shaders.hpp
 +++ b/runtime/graphics/metal/metal_shaders.hpp
-@@ -494,8 +494,12 @@ bool translate_linked_vertex_to_spirv(
- //      shaders failed to translate and drew nothing, a black screen) and a wider value stored into a 16-bit local.
- // v70 (2026-12-17, No Man's Sky): a global's initializer wrapped in a one-member aggregate (SPIRV-Cross's constant
- //      arrays: "aggregate of 1, type kind 7" left uninitialized, 676 stageMain variants a run), a static initializer's
--//      whole-global copies (their destination takes the source's initializer), and [[front_facing]] as int or float.
--constexpr uint32_t kShaderCacheVersion = 70;
-+//      whole-global copies and unresolved-pointer skips, and [[front_facing]] of any declared type.
-+// v71 (2026-12-17, No Man's Sky): unknown varying names use the full 0..30 Location pool with linear probing when a
-+//      stage has no known varying names (0 duplicate SPIR-V Locations, 0 VS/FS mismatches across all NMS pairs), and
-+//      wider (32/64-bit) stores into 16-bit local allocas split across all fitting lanes (fixing uninitialized y/z
-+//      normals in terrain/PBR shaders).
-+constexpr uint32_t kShaderCacheVersion = 71;
+@@ -496,6 +496,9 @@ bool translate_linked_vertex_to_spirv(
+ //      constant arrays: "aggregate of 1, type kind 7"), a static initializer's whole-global copies and its stores/
+ //      loads through pointers it does not resolve, [[front_facing]] of any declared type, and no warning for a global
+ //      the body never names.
++//      (2026-12-17, No Man's Sky, still v69): unknown varying names take the full 0..30 Location pool (linear probing
++//      on collision) when a stage has no known varying names: 0 duplicate Locations and 0 VS/FS mismatches over NMS's
++//      285 vertex/fragment pairs.
+ constexpr uint32_t kShaderCacheVersion = 69;
  
  // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
- // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +
 -- 
 2.56.1
 

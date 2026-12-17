@@ -1,4 +1,4 @@
-From 993bb2f7b32573b3b8443c9928e8e4c98aef5a4a Mon Sep 17 00:00:00 2001
+From 718144060eec22dc4b8cc3fa56fca88e32f9a193 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 07:31:41 -0800
 Subject: [PATCH] playfab: the offline Party stub covers the framework name No
@@ -31,3 +31,6 @@ index fb4bbc6..581a83d 100644
  }
  
  }  // namespace machlator::darwin
+-- 
+2.56.1
+

@@ -1,4 +1,4 @@
-From f7f281dc744fe79c1a15cae33f9f6354ca4ea2f9 Mon Sep 17 00:00:00 2001
+From d66c6a5d28cbde87e5fbf8ae4db3a083d35ab733 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 13:06:11 -0800
 Subject: [PATCH] metal: MACHLATOR_SHADER_AUDIT and per-shader AIR2SPV warning
@@ -123,10 +123,10 @@ index d9d64fb..b114b71 100644
      fg_eco::g_on.store(opts.mtlfx_fg_eco, std::memory_order_relaxed);
      heapmem::g_on.store(opts.heap_placement, std::memory_order_relaxed);
 diff --git a/runtime/graphics/metal/metal_runtime_core_state.inl b/runtime/graphics/metal/metal_runtime_core_state.inl
-index f010d6d..bdbea01 100644
+index 9ccd3fa..a8d4ee2 100644
 --- a/runtime/graphics/metal/metal_runtime_core_state.inl
 +++ b/runtime/graphics/metal/metal_runtime_core_state.inl
-@@ -464,6 +464,9 @@ std::atomic<uint64_t> g_rp_log_count{0};
+@@ -467,6 +467,9 @@ std::atomic<uint64_t> g_rp_log_count{0};
  
  MetalDebugOptions g_debug_opts;
  
@@ -282,10 +282,10 @@ index 60fdc93..5ca59a2 100644
      note_subgroup_use(fn, out_spirv);
      const size_t words_before = out_spirv.size();
 diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
-index fe89169..5c362ac 100644
+index 2a3d7e8..394d7e6 100644
 --- a/runtime/graphics/metal/metal_shaders.hpp
 +++ b/runtime/graphics/metal/metal_shaders.hpp
-@@ -598,6 +598,18 @@ uint32_t record_gpu_fault_shader(const std::string& tag, const std::string& cont
+@@ -593,6 +593,18 @@ uint32_t record_gpu_fault_shader(const std::string& tag, const std::string& cont
  // Minimal valid stage module: vertex = degenerate position, fragment = magenta, compute = empty.
  std::vector<uint32_t> build_stub_spirv(ShaderStage stage);
  

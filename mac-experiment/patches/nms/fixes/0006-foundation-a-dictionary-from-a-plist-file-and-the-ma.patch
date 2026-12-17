@@ -1,4 +1,4 @@
-From d50a81e7a4d155da143cd6c8d4521817e0d1768e Mon Sep 17 00:00:00 2001
+From a492a3ddcbc480ef1790b8f68dd135ec0ba5789a Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 07:41:59 -0800
 Subject: [PATCH] foundation: a dictionary from a plist file, and the macOS

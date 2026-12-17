@@ -1,4 +1,4 @@
-From 78fe5cac7060fd4301c704d58a21a6abbda0eed7 Mon Sep 17 00:00:00 2001
+From dec00ef045dc89c76dc6d1d2fcbacf85701cb20e Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 10:07:07 -0800
 Subject: [PATCH] frameworks: implement NSHost (currentHost, name,

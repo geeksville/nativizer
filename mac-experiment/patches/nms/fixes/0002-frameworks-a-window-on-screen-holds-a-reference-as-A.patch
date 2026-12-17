@@ -1,4 +1,4 @@
-From 91f959e4cc6f4d8652defd49c3ce49170fe3a7a7 Mon Sep 17 00:00:00 2001
+From 509b1d89bed6b64d2feaea19bd09ec3a2a2c1f88 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 07:09:06 -0800
 Subject: [PATCH] frameworks: a window on screen holds a reference, as AppKit's
@@ -95,3 +95,6 @@ index 1076002..4b36e28 100644
          }
      }));
      objc::register_method(g_cls_nswindow, "isVisible", reinterpret_cast<objc::IMP>(+[](objc::ObjcObject* w, objc::SEL) -> bool {
+-- 
+2.56.1
+

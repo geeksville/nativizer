@@ -1,4 +1,4 @@
-From 93744d83a59b0110eec4e2761051d84c948ca229 Mon Sep 17 00:00:00 2001
+From 06f6e2091666c2c19f8346e53428e2b831a4f63a Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:16:18 -0800
 Subject: [PATCH] metal: MACHLATOR_BINDLESS_FALLBACK=magenta paints

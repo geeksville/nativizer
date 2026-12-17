@@ -3,6 +3,10 @@
 Stage 3's remaining bug. The game *runs*: it presents 30 fps, draws, plays audio, quits
 cleanly. What the player sees is a black window. This file is the measurement record.
 
+> Patch numbers here are from the first flat series (`0001`..`0020`). It was later split into
+> `patches/nms/fixes/` (`pr-nms-boots`) and `patches/nms/debug/` (`pr-nms-debug`);
+> `patches/nms/README.md` has the old -> new map.
+
 Runs referenced (logs pulled into `artifacts/`, git-ignored):
 
 | Run | What it is |

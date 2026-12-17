@@ -58,7 +58,8 @@ git -C "$src" add -A
 git -C "$src" commit -qm "machlator $base7 (upstream) baseline"
 if [ "$apply_patches" = 1 ]; then
   shopt -s nullglob
-  patches=("$exp"/patches/nms/[0-9]*.patch)
+  # fixes/ first (the engine fixes: objc, frameworks, metal), then debug/ (the MACHLATOR_* developer switches).
+  patches=("$exp"/patches/nms/fixes/[0-9]*.patch "$exp"/patches/nms/debug/[0-9]*.patch)
   shopt -u nullglob
   for p in "${patches[@]}"; do
     echo "  applying $(basename "$p")"

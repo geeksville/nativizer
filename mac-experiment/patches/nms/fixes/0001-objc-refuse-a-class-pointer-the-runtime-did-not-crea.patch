@@ -1,4 +1,4 @@
-From 3ef24f3b6e93d244bb939da3700b3ee70e6d8838 Mon Sep 17 00:00:00 2001
+From 332c89accefdcc963ee67ad46f40b2dfa594c398 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 06:59:51 -0800
 Subject: [PATCH] objc: refuse a class pointer the runtime did not create, and
@@ -669,3 +669,6 @@ index 0000000..c221f2d
 +
 +if __name__ == "__main__":
 +    sys.exit(main())
+-- 
+2.56.1
+

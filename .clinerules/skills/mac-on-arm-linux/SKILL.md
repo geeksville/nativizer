@@ -7,7 +7,7 @@ description: Build, deploy, patch and debug macOS arm64 games running under Mach
 
 Machlator executes the game's **native arm64 Mach-O** directly on ARM64 Linux — no CPU emulation. It supplies the Darwin ABI, ObjC runtime, Foundation/AppKit shims, and translates Metal (AIR bitcode) to Vulkan (SPIR-V -> Turnip/Adreno).
 
-Worked example in this repo: `mac-experiment/` (No Man's Sky 4.70 on Odin 3 / Armada OS), with `PLAN.md`, `tools/`, `patches/nms/0001..0014`, and evidence in `recon/01..04`.
+Worked example in this repo: `mac-experiment/` (No Man's Sky 4.70 on Odin 3 / Armada OS), with `PLAN.md`, `tools/`, `patches/nms/fixes/0001..0013` + `patches/nms/debug/0001..0007`, and evidence in `recon/01..04`.
 
 Not this skill: `target-container-build` (rebuilding Mesa/Wine/Proton on-device), `debug-stacked-runtimes` (FEX/Wine/JVM/Mesa), `reverse-engineering` (reimplementing vendor JNI libs), `benchmarking` (A/B performance claims).
 
@@ -61,7 +61,7 @@ Work strictly one blocker at a time in this order:
 ### Stage A — Crashes, guest signal handlers & deadlocks
 - **Symptom:** black screen with 0 frames, `Caught SIGSEGV`, and process hangs instead of exiting.
 - **Why:** games install their own `signal(SIGSEGV, HandleSignal)` which can deadlock (e.g. `pthread_mutex_lock` in crash reporter), hiding the real PC and making the hang look like a freeze.
-- **Tool:** `MACHLATOR_TRACE_SIGNALS=1` (`patches/nms/0001`+`0004`+`0005`) writes Machlator's full fault report (registers, PC/LR, guest + host stack, memory around registers) *before* entering the guest handler, and kills hung fatal handlers (SEGV/BUS/ABRT only — **never** watchdog SIGILL/SIGTRAP because HttpClient/PlayFab/JVM run `SIGILL` CPU-feature probes and leave via `siglongjmp`) after 2 s (`_exit(128+sig)`).
+- **Tool:** `MACHLATOR_TRACE_SIGNALS=1` (`patches/nms/debug/0001`+`0002`+`0003`) writes Machlator's full fault report (registers, PC/LR, guest + host stack, memory around registers) *before* entering the guest handler, and kills hung fatal handlers (SEGV/BUS/ABRT only — **never** watchdog SIGILL/SIGTRAP because HttpClient/PlayFab/JVM run `SIGILL` CPU-feature probes and leave via `siglongjmp`) after 2 s (`_exit(128+sig)`). The watchdog is armed only under that trace, and one watch slot per thread.
 - **Symbolizing:** many macOS binaries (and bundled `.framework`s!) keep huge `LC_SYMTAB` tables (NMS: 1.17 M symbols; `PlayFabPartyMac`: 301 k symbols). Use `tools/symbolize.py` on the device (the 31 GB binary stays there; `__TEXT` starts at offset 0 of the arm64 fat slice, so `guest_vm = 0x100000000 + offset`) and pipe `__Z` → `_Z` through `c++filt` on the workstation.
 - **Disassembling guest code:** read the arm64 slice of the Mach-O fat binary (`cputype == 0x0100000c`), grab the exact bytes over ssh, and disassemble locally with `capstone` (in `/tmp/venv/bin/python`). Decode `bl` targets directly against the Mach-O symtab (`_objc_msgSend$<selector>` stubs make ObjC call sequences trivial to read without a debugger).
 

@@ -1,4 +1,4 @@
-From 3ba403e8d5bec177228e6ea78f8dfed16ced867c Mon Sep 17 00:00:00 2001
+From f9d38b2e2e0aacf40150dfa9fc3be0de6bb69567 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:00:19 -0800
 Subject: [PATCH] linux: MACHLATOR_PERF_DIAG reaches the launcher's perf

@@ -1,4 +1,4 @@
-From c1cc48a5c0ac6b0fd408ac0f9607755b60183312 Mon Sep 17 00:00:00 2001
+From c82acb3d326730f9ba34f320894f3c6243c9f6bf Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 13:06:18 -0800
 Subject: [PATCH] metal: return real air.arg_name and MTLDataType from
