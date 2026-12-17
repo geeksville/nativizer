@@ -65,7 +65,40 @@ exactly onto that commit).
 | never free the submit at all (leaky control) | survives - this is what proved the *timing* hypothesis, but it is a leak, not a fix |
 | give the batch an extra submit ref, released in the deferred teardown | **implementation failed**: hangs on the loading screen, then SIGSEGV, and no submit is ever freed (`FREE` = 0) |
 | hand the flush job's reference over to the batch teardown (pristine driver + `fd_submit_sp_release_flush_ref()`) | **implementation failed**: crashes with no user action, at `flush_deferred_submits+0x130` - i.e. *inside* the driver's own submit/flush accounting, whose reference drop turns out to be load-bearing |
+| `should_defer()` forced to return `false` (no submit merging/deferral at all) | **crash unchanged**: the same thread (`gdrv0`), the same signature (`ht->table` NULL, fault at `NULL + idx*24 + 4`). So merging/deferral is *not* involved - the lifetime gap exists without any merging |
 | `tc_unflushed_batch_token` + `threaded_context_flush()` from the teardown | **rejected**: draining through the frontend flush from the teardown itself is re-entrant with batch maintenance - instant `failed to clear current context` and an early crash on device; waiting for the worker while holding the context locks is a deadlock hazard |
+
+## Contexts and threads, measured
+
+Asked by the mesa dev, so it is measured rather than assumed: `fd_context_init()` and
+`fd_context_flush()` were instrumented with thread ids (the logger is `tools/mesa-instrument-contexts.py`,
+run via `tools/eden-ctx-run.sh`; a run also had `should_defer()` forced false to rule merging out).
+
+* **There is one live `pipe_context` in the game process.** It is *re-created* during startup - two
+  creations of one context pointer and one of another, matching the window resize in the game's own
+  log. The only other context on the machine belongs to wine's `explorer.exe` (a different process),
+  so "context A flushing context B's batch" inside the game is ruled out;
+* that single context is flushed by **two different threads**: the render thread (2294-9751 flushes
+  depending on session length) and the **tc worker `gdrv0`** (17). So the one-thread-at-a-time rule
+  holds as turn-taking between the threads, but a submit's *lifetime* spans those turns - the app
+  thread's flush path can destroy a submit whose recorded work the worker has not executed yet, which
+  is exactly the gap this patch closes;
+* in every crash core the faulting thread is the **tc worker**, and the last driver call logged before
+  the fault is a flush by that same worker;
+* mutual exclusion was then **measured** rather than argued: a per-context in-flight counter (made
+  leak-free - it brackets every exit, including the function's early `return`) logged **zero
+  `CTXOVERLAP` events** across startup and play (205 flushes: 191 on the render thread, 11 on the
+  worker). So the one-thread-at-a-time rule is respected, and the violated invariant is the submit's
+  *lifetime*. Consistent with that, this patch adds **no locking** and removes the crash - a
+  two-threads-at-once violation would still crash with it;
+* the gallium `trace` driver route is **not available in this Mesa release**: `tools/mesa-sym-build.sh`
+  takes `GALLIUM_DRIVERS` and now always reconfigures (needed, because a changed driver list otherwise
+  never reaches meson), and `GALLIUM_DRIVERS=freedreno,trace` is then correctly refused with
+  `Value "trace" for option "gallium-drivers" is not in allowed choices: "all, auto, asahi, crocus,
+  d3d12, ethosu, etnaviv, freedreno, i915, iris, lima, llvmpipe, nouveau, panfrost, r300, r600,
+  radeonsi, rocket, softpipe, svga, tegra, v3d, vc4, virgl, zink"` - the driver was removed upstream,
+  so a gallium-trace capture would need a different Mesa version or out-of-driver plumbing (apitrace).
+  The in-driver logging used above is the nearest equivalent available here.
 
 ## Where the fix belongs (what the alternatives tell us)
 

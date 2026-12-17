@@ -64,7 +64,7 @@ EGL_PLATFORM=surfaceless MESA_GLTHREAD=true GALLIUM_THREAD=1 ./repro \
 ```
 
 Expected: with the bug, a crash (exit 139) in `hash_table_search()` on `gdrv0`;
-with [`0001-freedreno-...patch`](0001-freedreno-fix-submit-ring-use-after-free-raced-by-the-threaded-context.patch)
+with [`0001-freedreno-...raced-by-th.patch`](0001-freedreno-fix-submit-ring-use-after-free-raced-by-th.patch)
 applied, it runs to completion (`[repro] survived: ...`).
 
 ## Bracketing the mechanism (why each ingredient matters)
@@ -85,6 +85,10 @@ applied, it runs to completion (`[repro] survived: ...`).
 | `run.sh` | runs it with the threaded context enabled |
 | `0001-*.patch` | the fix, as a GitLab-ready commit (`git am`-able) |
 | `MR-description.md` | draft merge-request text |
+| `fix-rationale.md` | why the fix is shaped this way, and every alternative that was tried |
+| `rob-response.md` | answers to the reviewer's questions (contexts, threads, merging, a trace) |
+| `symbolised-stacks-20261216.md` | all-thread dump at the SIGSEGV, symbolised |
+| `make-patch.sh` | regenerate `0001-*.patch` with your own git identity |
 
 The bundled `0001-*.patch` has its author identity redacted (repo rule: no
 personal data in commits). Run `./make-patch.sh` to regenerate it with your own

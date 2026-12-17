@@ -1,0 +1,187 @@
+# Response to review: contexts, threading, merging, and a trace
+
+*Answers to the review questions on the proposed
+[`0001-freedreno-fix-submit-ring-use-after-free-raced-by-th.patch`](0001-freedreno-fix-submit-ring-use-after-free-raced-by-th.patch).*
+
+Everything below was measured on the reporter's device (Adreno 830, Armada OS, kernel 7.2.6, Mesa
+26.3.1 *and* Mesa `main`/27.0.0-devel, Eden Crafters running as a Windows depot through
+Proton/arm64ec/FEX). Short answers first, then the longer version with what I think is going on.
+
+## Short answers
+
+| question / idea | answer |
+| --- | --- |
+| **Are there multiple `pipe_context`s?** | **No.** Exactly **one live context in the game process**. It is re-created during startup (two creations of one context pointer and one of another, matching the window-resize in the game's own log). The only other context on the machine belongs to wine's `explorer.exe`, a **different process**. So "ctx A flushes ctx B's batch" is ruled out inside the game. |
+| **More than one thread in a ctx at a time?** | **Not observed.** A per-context in-flight counter (leak-free, see below) logged **zero overlaps** across startup and play. The rule holds as written. |
+| **So how does the flush race the draws?** | Because the **teardown is not a recorded tc call**, so the one-thread-at-a-time rule does not cover it. The batch/submit teardown happens on the app thread *directly inside the driver* (`fd_batch_destroy()` -> `cleanup_submit()` -> `fd_submit_del()` -> `fd_submit_sp_destroy()`), and the flush path drops the last reference too (`fd_submit_sp_flush()` -> `flush_deferred_submits()` -> `flush_submit_list()` -> `fd_submit_del()`), while the tc worker is still **draining already-recorded calls** for that same batch. At the fault **no other thread is inside Mesa at all** - the freeing thread had already returned. It is a lifetime bug, not a lock bug. |
+| **Batch is 1-shot; submit may outlive the batch** | Agreed, and that part is not the problem. The submit holds the `bo_table`, and the submit does outlive the batch - what is missing is the mirror-image guarantee: nothing keeps the **submit** alive while its **rings** are being walked. The worker dereferences `ring->submit` and then `submit->bo_table`, so the lifetime that has to be pinned is "as long as any ring of this submit can still be walked". |
+| **After a flush we should not be recording more draws to it** | I have **not** observed the crash arising from that, and it is not needed to explain the signature (the fault is a walk of a submit that is already *destroyed*, with the freeing thread long gone). I am not claiming it does not happen - a recording is what would show it; see the trace item below. |
+| **Rule out submit merging: make `should_defer()` always return false** | **Done - crash unchanged.** Same thread (`gdrv0`), same signature (`ht->table` NULL, fault at `NULL + idx*24 + 4`, same `fd_bo` as the key). Worth noting *why* it survives: the submit **queue** (`flush_deferred_submits()`, `flush_submit_list()`, and the util_queue job that drops the last reference) is a separate mechanism from `should_defer()`'s batching of draw calls into one batch/submit, and it is still there with merging off. So deferral/merging is exonerated, and the "make merging not happen" direction cannot be the fix. |
+| **Try apitrace (java + fex)** | Not done, and the in-driver alternative is **unavailable in this Mesa**: `-Dgallium-drivers=trace` is refused (`"trace" is not in allowed choices: all, auto, asahi, crocus, d3d12, ethosu, etnaviv, freedreno, i915, iris, lima, llvmpipe, nouveau, panfrost, r300, r600, radeonsi, rocket, softpipe, svga, tegra, v3d, vc4, virgl, zink`) - the driver was removed upstream. So a capture needs either an older Mesa or out-of-driver plumbing (an ARM64 `apitrace` for the FEX/JVM combination). I substituted in-driver logging, which is what produced the free/use stacks and the counters below. If a 10-20 s capture is still worth having for your own understanding of the app, I am happy to go build that - it is a port/plumbing question, not a mystery. |
+
+## What was measured
+
+### Contexts and threads
+
+`fd_context_init()` and `fd_context_flush()` were instrumented (logging only, no behaviour change) to
+record context pointer, tid and flush direction, plus a per-context in-flight counter:
+
+| observation | value |
+| --- | --- |
+| live `pipe_context`s in the game process | **1** (the same pointer is re-created during startup: 2 creations of one pointer, 1 of another) |
+| contexts elsewhere | 1, in wine's `explorer.exe` - a different process, so it cannot share a batch with the game |
+| threads flushing that context | **2**: the render/swap thread (2294 flushes in a short session, 9751 in a long one) and the tc worker `gdrv0` (17) |
+| simultaneous entries into the context | **0** (in-flight counter; 205 flushes - 191 render thread, 11 worker, 3 other-process) |
+| threads inside Mesa at the fault (both cores) | **1** - the worker; every other thread parked outside the driver |
+
+The counter is worth one sentence because the first version of it lied: it was incremented on entry and
+decremented on the function's `out:` label, and `fd_context_flush()` has an early `return` that skips
+that - so it reported overlaps that were not real. The version the numbers above come from brackets
+every exit, including the early return. That is the difference between "measured" and "argued".
+
+So: one context, two threads using it in turn, never at the same time. That is exactly the guarantee
+you described, and it holds. The invariant that is broken is elsewhere.
+
+### The fault, and the two sides of it
+
+From two independent cores (the distro build and a local build of the same source; on Mesa `main` the
+same signature reproduces):
+
+```
+thread          gdrv0 (tc worker, u_threaded_context)
+x22 (ht)        submit->bo_table           (non-NULL heap pointer, stale)
+x1  = [ht + 8]  ht->table == NULL
+ht->size        0x49                       (plausible stale contents)
+pc              hash_table_search+0x84  <-  fd_ringbuffer_sp_attach_bo_nonobj+0x94
+fault address   NULL + idx*24 + 4          ("entry->present")
+key (fd_bo)     0x39b0ad12073615b          (the same in both builds)
+```
+
+Both directions of the race were captured with the instrumentation (full all-thread dumps in
+`symbolised-stacks-20261216.md`):
+
+* **release**, from the flush path: `fd_submit_sp_flush()` -> `flush_deferred_submits()` ->
+  `flush_submit_list()` -> `fd_submit_del()` -> `fd_submit_sp_destroy()`; the same teardown is also
+  reached from the app thread's batch destruction (`__fd_batch_destroy_locked()` -> `cleanup_submit()`
+  -> `fd_submit_del()`);
+* **use**, from a `SwapBuffers` on another thread: `loader_dri3_swap_buffers_msc()` -> `dri_flush()`
+  -> `st_context_flush()` -> `tc_flush()` -> `_tc_sync()` -> `tc_batch_execute()` -> `fd_draw_vbo()`
+  -> `fd_context_batch_draw()` -> `fd_batch_from_fb()` -> `alloc_batch_locked()` -> `fd_batch_create()`
+  -> `fd_ringbuffer_sp_attach_bo_nonobj()`.
+
+The crash cores show the **worker** as the victim of the same mechanism (`#6 tc_batch_execute()` at the
+bottom of its stack), so the ordering is "flush/teardown first, worker's recorded calls second" - the
+worker is executing work recorded *before* the teardown, not entering the context alongside it.
+
+Over ~2 minutes of the gameplay that crashes: **1302 submit teardowns** and up to **2680 uses** that
+address-match a submit destroyed earlier. Treat the second number as an upper bound - the detector
+matches the freed pointer, so recycled addresses inflate it - but a couple of pairs were verifiably on
+a different thread from the free, and the cores are unambiguous. This is not a rare race.
+
+## In depth: what I think is actually wrong
+
+### 1. The missing guarantee is a lifetime, and it is the *rings* that need it
+
+The comment in `check_append_bo()` states the rule the driver is relying on:
+
+> it is legal to use the same bo on different threads for different submits. But it is not legal to use
+> the same submit from different threads.
+
+In practice the second half is not enforced by anything - it is *assumed*. The submit's lifetime is
+decided by reference accounting that has nothing to do with "am I still being walked":
+`fd_submit_sp_destroy()` frees both BO hash tables **and** recycles the ring slab pool on *any*
+last-unref, and the last unref arrives from (a) the batch teardown (`cleanup_submit()`) or (b) the
+submit-queue job that `fd_submit_sp_flush()` ref'd and `fd_submit_sp_flush_cleanup()` drops from a
+util_queue job. Neither of those is a barrier with respect to the tc worker still draining recorded
+calls for that batch: they are different queues, and "the driver flush has returned" does not mean "the
+tc worker is done with this batch". That is the whole bug in one sentence, I think.
+
+It also explains why the symptom lands in `bo_table`: `fd_ringbuffer_sp_attach_bo_nonobj()` is the
+place on the recorded path that reaches back into the submit (`ring->submit` -> `submit->bo_table`), so
+it is the first thing to trip once the submit is gone. The **ring** is the object whose use must be
+safe, which is why the fix pins the submit from the rings rather than trying to make any particular
+teardown path smarter.
+
+### 2. Why "add a lock" is not the fix, and why the fix is additive
+
+If the bug were two threads inside one context, a lock would help. But the counter says they never are,
+the fault happens when the *other* thread is not in Mesa at all, and forcing `should_defer()` false -
+removing the deferral window entirely - changes nothing. So the fix cannot be "don't merge" and it
+cannot be "serialise the context"; what is missing is an owner for the submit that outlives every walk
+of its rings, and that owner has to be added **around** the existing release points rather than
+replacing them.
+
+I tried the two obvious "move the release" shapes first, and they are informative rather than noise:
+
+* give the *batch* an extra reference to its submit, released in the deferred teardown: hangs on the
+  loading screen, then SIGSEGVs, and no submit is ever freed (`FREE` = 0). A driver flush is not a
+  barrier with respect to the other queue, so batch-level ownership releases too early - by the time
+  the flush job drops its reference, the batch may already have dropped its own, which is exactly the
+  failing case we measured;
+* hand the flush job's reference over to the batch teardown: crashes with no user action, at
+  `flush_deferred_submits+0x130` - *inside* the driver's own submit/flush accounting, whose reference
+  drop turns out to be load-bearing.
+
+Both fail elsewhere in the driver, and that is the useful signal: the release points cannot simply be
+moved. So the patch defers the batch teardown (goes out of the window in which frontend flushes can
+still reference the batch, drained at the top of `fd_context_flush()`) **and** gives the rings a
+reference (`fd_submit_ref()` in `fd_submit_sp_new_ringbuffer()`, dropped in
+`fd_ringbuffer_sp_destroy()`, with the submit's own `primary`/`suballoc_ring` unpinned just before it
+releases them to break the cycle). The second half is what covers the paths a flush cannot bracket, and
+it covers *every* last-unref path rather than the two known today. Both halves were verified necessary
+on device; each alone still crashes like stock.
+
+### 3. On "we shouldn't be recording more draws to it after a flush"
+
+I am not contradicting that - I simply have not measured it, and this crash does not need it: the
+bo-table being searched belongs to a submit whose destruction has already *completed*, on a thread that
+has already returned, and the worker's walk comes from calls recorded *before* that teardown. If draws
+are also being recorded into a flushed batch, that would be a second, independent bug and worth its own
+report. It is the reason I went hunting for a trace: a capture shows *app* behaviour, and everything
+above is *driver* behaviour.
+
+### 4. If you would prefer a different shape
+
+Fixing the invariant at the rings is where the worker's dereference is, but "a batch/submit must not be
+torn down while its recorded work is outstanding" (a tc-side fence, or quiescing before release) is
+defensible too - `symbolised-stacks-20261216.md` gives both ends of the pair. My reason for not doing it
+that way is in section 2: the release points are load-bearing, and a frontend-only rule does not bracket
+the *async* worker, which is the victim in both cores. I am happy to rework it in whichever direction
+you prefer; the facts in this document are independent of the shape.
+
+## Open items (stated rather than hidden)
+
+* **Reclamation under churn.** With the fix in place, frees move to the death of a batch/ring, and in a
+  short session the instrumentation recorded `FREE` = 0 during the played part. That is the *expected*
+  shape rather than a leak - destruction now happens when a batch (and with it its rings) is finally
+  destroyed, and freedreno's batch cache keeps batches around - but it does mean "the deferred submits
+  are actually reclaimed" is still a soak, not a redesign. The memory effect I did measure: RSS over a
+  ~4 minute instrumented session went 1.47 GB (start) -> 2.68 GB (loading / JIT warm-up) -> 2.27 ->
+  1.69 -> **1.41 GB while still running**, then a clean exit and no new core. No monotonic growth.
+* **A standalone reproducer.** I wrote one (`repro.c` in this directory) and it provably reaches the
+  driver (it prints `freedreno` / `Adreno (TM) 830` at startup), but it does **not** reproduce this
+  crash: plain render-target churn survived 16.3M iterations, and adding real texture uploads +
+  stream-buffer churn trips a *different* abort (`malloc(): unaligned tcache chunk detected`, exit 134)
+  that also happens with `GALLIUM_THREAD=0`. It looks like a separate freedreno heap-corruption symptom
+  and a candidate for a second report, if that is interesting to you. The reproduction I have is the
+  game plus the leak/AB diagnostics.
+* **Mesa `main` is not fixed.** I built `main` (27.0.0-devel, freedreno-only, aarch64) and ran the same
+  app with the whole GL stack from that build (verified from `/proc/<pid>/maps`): identical crash,
+  identical call site, same `fd_bo` key. So the newer flush serialisation work (`flush_mtx`/`flush_cnd`,
+  `fd_submit_sp_flush_execute`, `fence_lock`) is adjacent but does not cover this.
+* **`GALLIUM_THREAD=0`** (no worker) and **`MESA_GLTHREAD=false`** (no threaded context) both avoid the
+  crash - diagnostic only; with the worker gone the app stalls in the render thread. That is what
+  pointed at the worker first.
+* **Trace.** As above: it wants an ARM64 apitrace, or a Mesa that still has the gallium `trace` driver.
+  Happy to do either if it would help you.
+
+## How to reproduce, and disclosure
+
+Everything quoted here is from the reporter's device, and the tooling lives in the reporter's tree:
+`tools/mesa-instrument-submit-free.py` (the `FREE`/`USE` logging),
+`tools/mesa-instrument-contexts.py` (contexts, threads, the overlap counter),
+`tools/mesa-sym-build.sh` (the symbolised build; takes `GALLIUM_DRIVERS`),
+`tools/core-notes-analysis.py` and `tools/mesa-stack-symbolise.py` (cores to named stacks).
+
+The crash analysis and the first draft of the change came out of a session with an AI coding
+assistant; I directed and reviewed it, and I built and tested every line on the hardware above.

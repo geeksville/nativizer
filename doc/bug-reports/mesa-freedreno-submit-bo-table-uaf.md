@@ -3,6 +3,16 @@
 *SIGSEGV inside `hash_table_search()`, reached from `fd_ringbuffer_sp_attach_bo_nonobj()`,
 on the `gdrv0` threaded-context worker; `GALLIUM_THREAD=0` avoids the crash.*
 
+> **Companion documents** (in `mesa-freedreno-submit-bo-table-uaf/`):
+> [`rob-response.md`](mesa-freedreno-submit-bo-table-uaf/rob-response.md) answers the reviewer's
+> questions (how many contexts, threads per context, merging, a trace);
+> [`fix-rationale.md`](mesa-freedreno-submit-bo-table-uaf/fix-rationale.md) is the fix rationale plus
+> every alternative that was built and measured;
+> [`symbolised-stacks-20261216.md`](mesa-freedreno-submit-bo-table-uaf/symbolised-stacks-20261216.md)
+> has the all-thread dumps; [`MR-description.md`](mesa-freedreno-submit-bo-table-uaf/MR-description.md)
+> is the MR draft, and [`README.md`](mesa-freedreno-submit-bo-table-uaf/README.md) documents the
+> standalone reproducer.
+
  Note:this bug was investigated and proposed fix was substantially aided by AI (deepseek-v4.1-flash) 
  but I'm a 'real' sw-eng and oversaw/directed this investigation over a period of hours today.  
  
