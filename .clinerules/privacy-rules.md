@@ -16,6 +16,13 @@ cost a history rewrite. Read this before writing any "captured value" into a doc
 Linux depot `1169045`, `buildid 27112537`, game version `1.4.0`, achievement /
 stat names, workshop item IDs, file hashes, ELF symbol and dependency dumps.
 
+**Also not covered: git identity.** The owner's own name and e-mail in git
+metadata — commit author/committer, patch headers, `Signed-off-by` — are
+**wanted**, not to be redacted: patches go upstream under
+`Kevin Hester <kevinh@geeksville.com>`. Rules 1–3 are about *other people's*
+identifiers captured from Steam and game logs; the guard does not (and must not)
+flag the owner's own git identity.
+
 ## Rules
 
 1. **Redact at capture time.** Never commit an account identifier, not even in a

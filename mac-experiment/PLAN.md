@@ -139,24 +139,24 @@ state at the fault, from the runtime.
 
 Tasks:
 
-1. **`tools/build-machlator.sh`** — build an unstripped runtime from the
-   submodule (+ `patches/`) with upstream's own cross image:
-   `docker build -t machlator-linux-cross:3 linux/docker`, then
-   `docker run --rm -v $PWD:/src -w /src machlator-linux-cross:3 python3
-   linux/build_linux.py` (no `--package`, so `linux/out/machlator` keeps its
-   symbols). Copy the binary into `artifacts/build/` and install it on the
-   device as a **second** compat tool (`compatibilitytools.d/machlator-dev/`,
-   with its own `machlator-tool`/`*.vdf`) so the user's `machlator` stays
-   untouched.
-2. **`patches/nms/0001-signals-trace-guest-fatal-signals.patch`** — an opt-in
-   switch (`MACHLATOR_TRACE_SIGNALS=1`, off by default, documented) that *keeps*
-   a guest's plain fatal-signal handler aside as well, writes the runtime's own
-   `[CRASH SIGNAL …]` report (PC, LR, x0–x28, fault address, guest call chain,
-   `describe_addr`), and then chains to the guest handler so the game's
-   behaviour is unchanged. It reuses the runtime's existing report path, so the
-   patch is small.
-3. Re-run with `MACHLATOR_BIN=<dev build>` and `MACHLATOR_TRACE_SIGNALS=1`,
-   symbolize both sides (`tools/nms.sh symbolize --machlator … --log …`).
+1. ✅ **`tools/build-machlator.sh`** — builds an unstripped runtime from a *copy* of
+   the submodule (`git archive` + `git am patches/nms/*.patch`) in upstream's own
+   cross image (`linux/docker`, amd64 → aarch64, `python3 linux/build_linux.py`
+   without `--package`, so `linux/out/machlator` keeps `.symtab`). Result
+   `artifacts/build/machlator-<base7>-patched`; `--install` puts it on the device
+   as the **second** compat tool `machlator-dev` ("Machlator DEV (macOS arm64)",
+   its own `compatibilitytool.vdf` id) so the Armada `0.4.25-1` package stays.
+2. ✅ **`patches/nms/0001-signals-report-a-guest-handled-fatal-signal-before-t.patch`**
+   (author `Kevin Hester <kevinh@geeksville.com>`) — `MACHLATOR_TRACE_SIGNALS=1`
+   (off by default): for a fatal signal a guest installed with a plain
+   `handler(int)`, `darwin_signals.cpp` installs `guest_fault_trace_thunk`, which
+   writes the runtime's crash report (`report_fault`, the body of `crash_handler`
+   moved into a reusable function) and then runs the guest handler unchanged. JIT
+   faults the guest turns into exceptions are still dispatched, not reported; the
+   report says the guest handler still runs after it.
+3. ⏳ Re-run with `MACHLATOR_BIN=<dev build>` and `TRACE_SIGNALS=1`
+   (`tools/nms.sh run 90 MACHLATOR_BIN=…`), symbolize both sides
+   (`tools/nms.sh symbolize --machlator … --log …`).
 4. Fallback if the report is not enough (fault inside libc++ code without frame
    pointers): `podman run --pid=host --privileged` with `gdb-multiarch` attached
    to the device process (the `target-container-build` skill's pattern), or port

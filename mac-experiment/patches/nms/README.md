@@ -23,5 +23,12 @@ Planned first two (see `../PLAN.md`, Stage 1 and Stage 2):
 
 | Patch | Purpose | State |
 | --- | --- | --- |
-| `0001-signals-trace-guest-fatal-signals.patch` | Opt-in `MACHLATOR_TRACE_SIGNALS=1`: log the runtime's `[CRASH SIGNAL …]` report (PC/LR/regs/fault address + guest chain) for fatal signals a guest handles with a plain `handler(int)`, then chain to that handler | to write |
-| `0002-signals-watchdog-for-guest-crash-handlers.patch` | A guest fatal-signal handler that does not return within ~2 s must not hang the process: write the report, say the handler did not return, exit | to write |
+| `0001-signals-report-a-guest-handled-fatal-signal-before-t.patch` | Opt-in `MACHLATOR_TRACE_SIGNALS=1`: the runtime's crash report (registers, guest call chain, memory at the registers, file IO, pipelines in flight) is written *before* a fatal signal a guest `signal()` handler takes; the handler still runs unchanged | written, being validated (Stage 1) |
+| `0002-signals-watchdog-for-guest-crash-handlers.patch` | A guest fatal-signal handler that does not return within ~2 s must not hang the process: write the report, say the handler did not return, exit | to write (Stage 2, D2) |
+
+The report body of `crash_handler` moved into `write_fault_report()` with a public
+`report_fault()` wrapper (`runtime/game/game_runner.{hpp,cpp}`), so both the
+runtime's own handlers and `darwin_signals.cpp`'s trace thunk write the same report;
+the runtime's handler keeps its two non-crash fast paths (unresolved-import data
+slot calls, JIT faults the guest turns into exceptions) and its chaining to
+debuggerd.

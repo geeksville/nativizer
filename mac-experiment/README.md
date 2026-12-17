@@ -17,6 +17,7 @@ currently showing a black screen.
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
+| `tools/build-machlator.sh` | Builds an **unstripped** runtime from the submodule + `patches/nms/` in upstream's cross image; `--install` adds it as the `machlator-dev` compat tool |
 | `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself) |
 | `machlator/` | Upstream submodule — read-only for us |
 | `artifacts/` | Git-ignored run logs, symbolized stacks, builds |
@@ -31,6 +32,13 @@ tools/nms.sh run 40
 tools/nms.sh symbolize 0x3171108 0x3debf4
 #   0x3171108 -> -[WindowNotificationHelper initialize:]+0x1ec
 #   0x3debf4  -> HandleSignal(int)+0x188
+
+# a runtime that reports a guest-handled fault (patches/nms/0001), unstripped, as
+# the "Machlator DEV (macOS arm64)" compat tool; then run it with the trace on
+tools/build-machlator.sh --install
+TRACE_SIGNALS=1 \
+  MACHLATOR_BIN=~/.local/share/Steam/compatibilitytools.d/machlator-dev/machlator \
+  tools/nms.sh run 90
 
 # facts about the device's compat tool
 tools/nms.sh steam

@@ -7,19 +7,25 @@
 #   SECS=30 ./run-nms.sh              # shorter
 #   DEBUG=0 ./run-nms.sh              # info log (smaller; no [I/MLR_*] detail)
 #   VELA=on ./run-nms.sh              # keep the device's Vela NPU layer + GPU spoof
-#   MACHLATOR_BIN=~/mlr/machlator ./run-nms.sh    # an unstripped/patched build
+#   TRACE_SIGNALS=1 ./run-nms.sh      # a patched runtime: report guest-handled fatal signals (Stage 1)
+#   MACHLATOR_BIN=dev ./run-nms.sh    # the machlator-dev compat tool (tools/build-machlator.sh --install)
 #
 # The run's log, stdout/stderr and a summary land in
 # ~/nms-probe/runs/<timestamp>/ ; `tools/nms.sh` pulls them to the workstation.
 set -uo pipefail
 
 APP=${NMS_APP:-"/run/media/armada/sd512/steamapps/common/No Man's Sky/No Man's Sky.app"}
-BIN=${MACHLATOR_BIN:-$HOME/.local/share/Steam/compatibilitytools.d/machlator/machlator}
+case ${MACHLATOR_BIN:-} in
+  '')   BIN=$HOME/.local/share/Steam/compatibilitytools.d/machlator/machlator ;;      # the Armada package
+  dev)  BIN=$HOME/.local/share/Steam/compatibilitytools.d/machlator-dev/machlator ;;  # tools/build-machlator.sh --install
+  *)    BIN=${MACHLATOR_BIN/#\~/$HOME} ;;                                             # a ~/… is not expanded by itself
+esac
 ROOT=${NMS_PROBE_ROOT:-$HOME/nms-probe}
 DATA=$ROOT/data
 SECS=${SECS:-90}
 DEBUG=${DEBUG:-1}
 VELA=${VELA:-off}
+TRACE_SIGNALS=${TRACE_SIGNALS:-0}
 DISPLAY_=${DISPLAY_:-:1}
 STAMP=$(date +%Y-%m-%d_%H%M%S)
 OUT=$ROOT/runs/$STAMP
@@ -43,6 +49,9 @@ if [ "$VELA" != on ]; then
   # keep them out of the baseline unless asked for.
   export DISABLE_VELA_NPU=1 DISABLE_VELA_NPUSR=1
 fi
+# A runtime built from patches/nms/ reports a guest-handled fatal signal before the
+# guest's own crash handler runs (tools/build-machlator.sh, Stage 1).
+[ "$TRACE_SIGNALS" = 1 ] && export MACHLATOR_TRACE_SIGNALS=1
 
 ARGS=(--data "$DATA" --log "$OUT/run.log")
 [ "$DEBUG" = 1 ] && ARGS+=(--debug)
@@ -52,19 +61,22 @@ env | grep -E '^(DISPLAY|Steam|STEAM|MACHLATOR|MESA|DISABLE_VELA)=' | sort > "$O
 
 echo "run-nms.sh: $APP"
 echo "            bin $BIN"
-echo "            data $DATA, out $OUT, ${SECS}s, debug=$DEBUG vela=$VELA"
+echo "            data $DATA, out $OUT, ${SECS}s, debug=$DEBUG vela=$VELA trace-signals=$TRACE_SIGNALS"
 timeout -s TERM --kill-after 15 "$SECS" "$BIN" "${ARGS[@]}" "$APP" \
   > "$OUT/stdout.txt" 2> "$OUT/stderr.txt"
 RC=$?
 echo "run-nms.sh: rc=$RC"
 
 {
-  echo "== rc=$RC secs=$SECS debug=$DEBUG vela=$VELA"
+  echo "== rc=$RC secs=$SECS debug=$DEBUG vela=$VELA trace-signals=$TRACE_SIGNALS"
   echo "== frames presented (0 = none, i.e. the black screen)"
   grep -c 'Frame stall' "$OUT/run.log" 2>/dev/null | sed 's/^/frame-stall samples: /'
   echo "== guest faults and stalls"
   grep -nE 'Caught SIG|CRASH SIGNAL|No first frame|Frame stall:' \
     "$OUT/run.log" "$OUT/stdout.txt" "$OUT/stderr.txt" 2>/dev/null | cut -c1-160 | head -12
+  echo "== runtime crash report (with TRACE_SIGNALS=1)"
+  grep -nE 'MACHLATOR_TRACE_SIGNALS|guest crash handler|CRASH SIGNAL|PC: 0x|LR: 0x|Memory at the registers|^  x[0-9]+=|^  #' \
+    "$OUT/run.log" "$OUT/stderr.txt" 2>/dev/null | cut -c1-220 | head -24
   echo "== missing pieces (informational)"
   grep -nE 'Unimplemented|UNRESOLVED (ObjC class|import)' \
     "$OUT/run.log" 2>/dev/null | cut -c1-140 | head -8

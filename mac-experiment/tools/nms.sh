@@ -7,7 +7,7 @@
 #   ./nms.sh steam               print the compat-tool / launch-option facts
 #
 # Env: MAC_HOST (default odin3), MAC_WORK (device dir, default ~/nms-probe),
-#      SECS, DEBUG=0|1, VELA=on|off, MACHLATOR_BIN — passed through to run-nms.sh.
+#      SECS, DEBUG=0|1, VELA=on|off, TRACE_SIGNALS=0|1, MACHLATOR_BIN — passed to run-nms.sh.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -34,12 +34,14 @@ case ${1:-} in
     secs=${2:-${SECS:-90}}
     debug=${DEBUG:-1}
     vela=${VELA:-off}
+    trace=${TRACE_SIGNALS:-0}
     mlr=${MACHLATOR_BIN:-}
     # shellcheck disable=SC2086  # $work is an absolute device path
     "${ssh_cmd[@]}" "mkdir -p $work && cat > $work/run-nms.sh" < "$here/run-nms.sh"
     rsync -a "$here/symbolize.py" "$host:$work/symbolize.py"
     # shellcheck disable=SC2029,SC2086
-    "${ssh_cmd[@]}" "SECS='$secs' DEBUG='$debug' VELA='$vela' MACHLATOR_BIN='$mlr' bash $work/run-nms.sh"
+    "${ssh_cmd[@]}" "SECS='$secs' DEBUG='$debug' VELA='$vela' TRACE_SIGNALS='$trace' MACHLATOR_BIN='$mlr' \
+      bash $work/run-nms.sh"
     rc=$?
     stamp=$("${ssh_cmd[@]}" "ls -1 $work/runs | tail -1" 2>/dev/null)
     if [ -n "$stamp" ]; then
