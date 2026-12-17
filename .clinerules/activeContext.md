@@ -809,6 +809,16 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   trees/cores/images afterwards. Reference tools: `tools/mesa-sym-build.sh`,
   `tools/mesa-instrument-*.py`, `tools/armada-proton-build.sh`; worked example
   `doc/plans/eden-fex-crash.md`.
+- **macOS arm64 games on ARM64 Linux (Machlator) is a skill**: `.clinerules/skills/mac-on-arm-linux/`
+  captures the full workflow for bringing up and debugging macOS arm64 titles under
+  Machlator (`mac-experiment/`): pristine submodule + numbered patch series, fast
+  incremental cross-builds vs. full `build-machlator.sh --install`, side-by-side
+  `machlator-dev` compat tool, off-Steam triage (`VELA=off`), signal tracing /
+  symbolizing / Mach-O `capstone` disassembly, staged black-screen bisection
+  (`Flash probe`, control game, `machlator_probe`/`rtdump`/`texdump`/`skip_passes`,
+  `AIR->SPIR-V` cache bumps, magenta clear + no-blend, IR3 push-constant map +
+  `read_indirect_draw_args`, Metal reflection traps), and pitfalls (`getenv("")`,
+  ObjC array ownership, `pkill -f`).
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
 - **Every new library root under `swapper/native-overrides/` gets a licensing
   `README.md`** (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub` are the
