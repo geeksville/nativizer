@@ -378,7 +378,99 @@ and is worth profiling next.
   `+[NSHost currentHost]` were the only unimplemented selectors in the run; the first three answer
   correctly by doing nothing.
 
-## 12. Reproducing
+## 12. Round five — the shader audit: why objects on the planet looked wrong
+
+The player's report ("it plays, but some objects on the planet have wrong colours") needed shader *attribution*: an
+`AIR2SPV` warning named its symptom but not the shader, and a run translates thousands. Two instruments were added
+(both in the tree, not yet a numbered patch):
+
+- **Per-shader attribution.** `core/logger.cpp` collects every `AIR2SPV` warning on the translating thread
+  (`air_warnings_begin`/`air_warnings_take`); `metal_shaders.cpp` logs them as **one line under the shader's tag**
+  (`fs:1595846d479e (stageMain, 3696 AIR bytes): 2 warning(s): …`) and writes `<dump>/airwarn_<tag>.{air.bc,spv,warnings.txt}`.
+- **`MACHLATOR_SHADER_AUDIT=1`**: the function index and the disk cache are not consulted, so *every* shader translates
+  (and is audited) on that run, even when its SPIR-V is already cached.
+
+Player session `2026-12-17_102955` (audit on, to the planet and a while walking): **9410 shaders audited**, 11 091
+warning lines, 28 230 dumped files. Aggregated:
+
+| Warning | Count | Verdict |
+| --- | --- | --- |
+| `front_facing parameter of unexpected type: reads as 0` | **5552** | real: the parameter's declared type was not bool/uint |
+| `fragment input user(…): its Location is taken, using N` | **5571** | real: varyings moved by a per-stage probe |
+| `vertex output user(…): its Location is taken` | **3875** | same, vertex side |
+| `the static initializer … has a store of a value it cannot compute` | 2621 | open (the globals keep their declared initializers) |
+| `air.threads_per_simdgroup` / `air.thread_index_in_simdgroup` "not materialized" | 6983 each | benign (compute-only builtins in the VS/FS of the same uber-shader) |
+
+### The two bugs
+
+1. **`[[front_facing]]` was built only for bool/uint** (`air_lower_interface.cpp`): the parameter's declared type
+   (No Man's Sky: `float`, and `map_type` gives `i16` for a 16-bit int) fell through to a constant 0, so **every back
+   face was shaded as a front one** in 5552 fragment shaders — two-sided lighting and normal flipping inverted.
+2. **Varyings were placed by a per-stage probe.** The names are all `generated(…)` (unknown to `varying_location`), so
+   they hash into `kVaryingHashBase..30` — **11 slots for 30 distinct names**. Two or three inputs of *every* fragment
+   shader were moved off their hash slot, and the probe depends on which *other* names the stage lists: a vertex and a
+   fragment stage that list slightly different subsets (a fragment shader reads fewer) move the same name to different
+   Locations — the object then reads its colour, normal or UV from another varying. That is the wrong-colours bug.
+
+Fix (`shader cache v74`): a **`generated(…)` varying name takes its Location from its own hash, in 0..30** — the same
+in every stage, whatever else that stage lists (`varying_location_generated`, `air_lower.cpp`) — so a vertex/fragment
+pair always agrees, and nothing is dropped. Every other name keeps the per-stage probe the other games were tuned
+with, so their pictures are untouched.
+
+Two earlier attempts are recorded because they show the trap: a *run-wide* name→Location table (v72) made every name
+consistent but the pool ran out (30 names + a UI family's `texcoordN`), dropping normals and tangent frames
+(`no Location left, reads 0`); splitting it into two pools (v73, all-unknown shaders 0..30, mixed shaders 20..30)
+brought the drops to zero but let **one name take two different Locations in shaders of the two kinds**, and the main
+menu's geometry went off-screen. The pool must not depend on what *else* a shader lists — only on the name.
+
+`[[front_facing]]` is now built for the parameter's declared type: bool, an integer of any width (bitcast when
+`map_type`'s signedness differs), half, float, and vectors of those (`scalar_const_of`).
+
+Verified on v74: `front_facing parameter …` **0**, `its Location is taken` **0**, `no Location left` **0**.
+
+### Still open after the audit
+
+- `the static initializer … store of a value it cannot compute` (2621 variants): the interpreter handles scalar stores
+  and whole-global copies only; a store of a computed aggregate or through a GEP still leaves the globals as declared.
+- No texture-format instrumentation yet: a wrong colour can also come from a format/`sRGB` mapping or a sampler state,
+  which the audit does not cover.
+- The run ended `rc=139`: the player asked the game to quit, `pthread_join` was the last line, and the game's own
+  handler printed `Caught SIGSEGV` — a teardown crash to name (the picture and the session were fine up to then).
+
+## 13. Round six — the static initializer, and a corpus loop that runs on the device
+
+The last warning class in the audit was `the static initializer (air.static_init) has …` (2621 variants a run). It is
+now fixed, and the diagnosis came from a **corpus loop that runs on the Odin 3** (the user's suggestion — qemu is not
+needed and not trusted for this):
+
+- `tests/test_shaders/air_corpus_main.cpp` + the translator sources build for `aarch64` in the cross image
+  (`/tmp/build-corpus.sh`-style command, `-nostdlib++` + the NDK libc++), and the binary runs on the device against
+  the AIR the audit dumped (`<run>/run_shaders/airwarn_<tag>.air.bc`). One run over 2536 files takes seconds.
+- The dump-name test (`_fs_`/`_vs_`/`_cs_`) matches the audit's `airwarn_fs_<hash>` names, so no renaming is needed.
+- `MACHLATOR_AIR_STATIC_INIT_TRACE=1` prints the instruction stream of the first eight initializers that cannot be
+  evaluated (`rec`, `op`, argument ids with what they are), which is what named the shape below.
+
+What the trace showed (every one of the 2536 shaders looks like this):
+
+```
+rec 20 (LOAD)  %8 = load float, float* @global3     ; a table entry
+rec 44 (STORE) store i32 %8, i32* @global2          ; → the table the shader reads
+rec 44 (STORE) store %5, %2                          ; through the initializer's OWN PARAMETERS (…3 more)
+```
+
+`air.static_init` receives pointers to the module's internal tables as **parameters**; the interpreter resolved only
+globals, so the first such store aborted the whole initializer and the table the shader reads kept its declared value
+(zeros).
+
+Fix (`shader cache v75`): a store through a pointer the evaluator does not resolve (a local, an alloca, one of those
+parameters) is **skipped** and counted; a load it cannot follow leaves its value unknown instead of aborting; only a
+*global* it cannot fill still fails the initializer. The run line became
+`static initializer run: 1 global(s) set, 0 copied, 3 store(s) through pointers skipped`.
+
+Validated with the corpus tool on the device: **2536 of 2536 affected shaders** now run their initializer, **0**
+failures, every file translates `ok`.
+
+## 14. Reproducing
 
 ```bash
 # the game, with the diagnostics (workstation):

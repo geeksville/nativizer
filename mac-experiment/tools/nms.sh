@@ -45,6 +45,7 @@ case ${1:-} in
       MACHLATOR_BINDLESS_FALLBACK='${MACHLATOR_BINDLESS_FALLBACK:-}' \
       MACHLATOR_NO_DEPTH='${MACHLATOR_NO_DEPTH:-}' MACHLATOR_NO_BLEND='${MACHLATOR_NO_BLEND:-}' \
       MACHLATOR_SWAP_CLEAR='${MACHLATOR_SWAP_CLEAR:-}' \
+      MACHLATOR_SHADER_AUDIT='${MACHLATOR_SHADER_AUDIT:-}' \
       bash $work/run-nms.sh"
     rc=$?
     stamp=$("${ssh_cmd[@]}" "ls -1 $work/runs | tail -1" 2>/dev/null)

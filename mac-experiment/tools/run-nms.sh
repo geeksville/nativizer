@@ -56,7 +56,8 @@ fi
 # from the workstation says what the presented swapchain image held, frame by frame.
 # The diagnostic switches below count only with a value: an empty one (how a wrapper passes an unset variable) must not
 # switch anything on (an empty MACHLATOR_SWAP_CLEAR once painted the drawable magenta).
-for v in MACHLATOR_PERF_DIAG MACHLATOR_BINDLESS_FALLBACK MACHLATOR_NO_DEPTH MACHLATOR_NO_BLEND MACHLATOR_SWAP_CLEAR; do
+for v in MACHLATOR_PERF_DIAG MACHLATOR_BINDLESS_FALLBACK MACHLATOR_NO_DEPTH MACHLATOR_NO_BLEND MACHLATOR_SWAP_CLEAR \
+         MACHLATOR_SHADER_AUDIT; do
   [ -n "${!v:-}" ] || unset "$v"   # they arrive exported (ssh sets them); an empty one is dropped entirely
 done
 

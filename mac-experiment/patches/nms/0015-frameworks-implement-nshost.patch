@@ -1,7 +1,7 @@
-From 81b0c95113d90beb110210f44269880bd7d5c9c1 Mon Sep 17 00:00:00 2001
+From 78fe5cac7060fd4301c704d58a21a6abbda0eed7 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 10:07:07 -0800
-Subject: [PATCH 1/2] frameworks: implement NSHost (currentHost, name,
+Subject: [PATCH] frameworks: implement NSHost (currentHost, name,
  localizedName, addresses, address)
 
 No Man's Sky asks +[NSHost currentHost] while it builds its device identity. The class did not exist: the
@@ -11,15 +11,18 @@ nil, so the host and address strings it sends with its account and telemetry req
 The names are the ones the rest of the runtime answers: "machlator" (kern.hostname) and "Machlator"
 (SCDynamicStoreCopyComputerName); the addresses are loopback. +hostWithName: / +hostWithAddress: answer the
 local host, -isEqualToHost: any host object.
+
+-addresses returns an owning NSArray via make_owning_array() + cf_array_obj_dtor so the array retains its
+NSString elements properly instead of over-releasing them when an autorelease pool drains.
 ---
- runtime/frameworks/frameworks_core.cpp | 48 ++++++++++++++++++++++++++
- 1 file changed, 48 insertions(+)
+ runtime/frameworks/frameworks_core.cpp | 47 ++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
 
 diff --git a/runtime/frameworks/frameworks_core.cpp b/runtime/frameworks/frameworks_core.cpp
-index 4097c08..dc10dbb 100644
+index 4097c08..d46b87a 100644
 --- a/runtime/frameworks/frameworks_core.cpp
 +++ b/runtime/frameworks/frameworks_core.cpp
-@@ -1718,6 +1718,42 @@ void* nspi_processInfo(objc::ObjcClass*, objc::SEL) {
+@@ -1718,6 +1718,41 @@ void* nspi_processInfo(objc::ObjcClass*, objc::SEL) {
      if (!g_process_info) g_process_info = objc::alloc_object(g_cls_nsprocessinfo, sizeof(objc::ObjcObject));
      return g_process_info;
  }
@@ -48,21 +51,20 @@ index 4097c08..dc10dbb 100644
 +void* nshost_addresses(objc::ObjcObject*, objc::SEL) {
 +    auto* arr = static_cast<CFArrayObj*>(objc::alloc_object(g_cls_nsarray, sizeof(CFArrayObj)));
 +    new (&arr->items) std::vector<void*>();
-+    objc::set_object_dtor(arr, +[](objc::ObjcObject* o) {
-+        auto* a = static_cast<CFArrayObj*>(o);
-+        for (void* v : a->items) objc::release_object(static_cast<objc::ObjcObject*>(v));
-+        a->items.~vector();
-+    });
++    objc::set_object_dtor(arr, &cf_array_obj_dtor);
 +    arr->items.push_back(make_nsstring("127.0.0.1"));
 +    arr->items.push_back(make_nsstring("::1"));
-+    return arr;
++    // An NSArray holds a reference to each element (make_owning_array retains them): releasing the strings in this
++    // array's dtor without that reference freed them under the game, and the autorelease pool drain after a main-queue
++    // block then crashed in rt_objc_release (No Man's Sky, reaching the planet: the device identity asks for -addresses).
++    return make_owning_array(arr);
 +}
 +bool nshost_isEqualToHost(objc::ObjcObject*, objc::SEL, void* other) { return other != nullptr; }
 +void* nshost_description(objc::ObjcObject*, objc::SEL) { return make_nsstring("<NSHost: machlator (127.0.0.1)>"); }
  extern "C" uint64_t darwin_reported_memory_override();  // darwin_sysctl_env.cpp: 0 = no override
  
  uint64_t nspi_physicalMemory(objc::ObjcObject*, objc::SEL) {
-@@ -4202,6 +4238,18 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+@@ -4202,6 +4237,18 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
      objc::register_method(g_cls_nsprocessinfo, "operatingSystemVersion", reinterpret_cast<objc::IMP>(&nspi_operatingSystemVersion));
      objc::register_method(g_cls_nsprocessinfo, "operatingSystemVersionString", reinterpret_cast<objc::IMP>(&nspi_operatingSystemVersionString));
  
@@ -81,3 +83,6 @@ index 4097c08..dc10dbb 100644
      g_cls_nsfilemanager = objc::register_class("NSFileManager", nsobj);
      objc::register_class_method(g_cls_nsfilemanager, "defaultManager", reinterpret_cast<objc::IMP>(&nsfm_defaultManager));
  
+-- 
+2.56.1
+
