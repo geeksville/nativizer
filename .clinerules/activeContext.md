@@ -130,6 +130,30 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `MACHLATOR_TRACE_SIGNALS` patch to name the faulting PC/registers, then fix D1/D2.
   macOS depot build `27085133`; the installed tool is Armada's `0.4.25-1` package
   (upstream `61a1879` + patches 0001–0004).
+- 2026-12-17 (later): **`mac-experiment` Stage 1 done — the NMS SIGSEGV is in
+  Machlator's objc dispatch, not in the game.** `tools/build-machlator.sh` builds an
+  *unstripped* `linux/out/machlator` from a copy of the submodule + `patches/nms/`
+  (upstream's cross image; `docker build --load` matters with buildx) and installs it
+  as a second compat tool **`machlator-dev`** (`0.4.53-dev+g5c4cdaf`) next to Armada's
+  package. `patches/nms/0001-signals-report-a-guest-handled-fatal-signal-before-t.patch`
+  (author Kevin Hester) adds opt-in `MACHLATOR_TRACE_SIGNALS=1`: a fatal signal a guest
+  installed with a plain `handler(int)` gets the runtime's own crash report first
+  (`crash_handler`'s body moved to `write_fault_report`/`report_fault`), then the guest
+  handler runs unchanged; a finished report releases the per-thread gate (NMS's
+  `HttpClient` takes an early SIGILL probe, which otherwise consumed the report).
+  Result: `[CRASH SIGNAL 11] … PC machlator+0x3c6a3c = ldr x23,[x20,#8]` inside
+  `std::__ndk1::__hash_table<…SelNameHash…>::find<string_view>`, inlined in
+  **`mlr_objc_lookup_imp` (runtime/objc/objc_runtime.cpp:1708)**, with
+  `x20 = &cur->methods = 0xaaab3f800030` → `cur = 0xaaab3f800000`, unmapped
+  (SEGV_MAPERR at +8); reached from `-[WindowNotificationHelper initialize:]+0x1ec`
+  (the `[mainWindow level]` send). So the class-chain walk dereferenced a class pointer
+  the runtime never created: `normalize_class()` passes unknown pointers through and
+  `is_valid_heap_objc_ptr()` is only a shape check. Evidence:
+  `mac-experiment/recon/02-fault-2026-12-17.md`. Next (Stage 2): a registry check so the
+  walk logs the foreign class and answers `unimplemented_imp()` instead of crashing,
+  then fix what it names; D2 stays its own patch (guest handler deadlock watchdog).
+
+
 
 
 

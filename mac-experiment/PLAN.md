@@ -102,7 +102,7 @@ mac-experiment/
 | Stage | Question it answers | Output | Gate |
 | --- | --- | --- | --- |
 | **0. Loop & plumbing** ✅ | Can we reproduce and capture the failure in ~40 s without Steam? | submodule, `tools/`, `recon/01` | one command reproduces the black screen + symbolized guest stack |
-| **1. Name the fault** | Which instruction faults, with what address and registers? | diagnostic patch, unstripped build, `recon/02` | faulting `module+offset`, fault address, bad value identified |
+| **1. Name the fault** ✅ | Which instruction faults, with what address and registers? | diagnostic patch, unstripped build, `recon/02` | faulting `module+offset`, fault address, bad value identified |
 | **2. Fix D1/D2** | What is wrong, and how do we stop the silent hang? | `patches/nms/0001,0002`, tests | run no longer hangs; log shows the next real blocker (or a frame) |
 | **3. Iterate to the menu** | What else does The Forge need? | `recon/03` iteration table + fixes | main menu on screen in Game Mode |
 | **4. Playable & measured** | Input, audio, saves, performance? | measurements + `benchmarks.md` | 10-minute session with save/load, numbers recorded |
@@ -129,15 +129,15 @@ Gate: `tools/nms.sh run 25` returns `rc=124`, `Caught SIGSEGV` in the log, the
 same `MainThread` stack, and `artifacts/runs/<stamp>/symbolized.txt` naming
 `-[WindowNotificationHelper initialize:]+0x1ec` and `HandleSignal(int)+0x188`. ✅
 
-### Stage 1 — name the fault (diagnosis only, ~1 day)
+### Stage 1 — name the fault ✅ (done 2026-12-17)
 
-**Why it is needed.** Machlator does not print the fault because NMS installs a
-plain `handler(int)` (no `SA_SIGINFO`) and `runtime/darwin/darwin_signals.cpp`
-treats that as a "probe handler" and lets the guest have the signal. The guest
-handler then deadlocks, so no dump is produced either. We need the register
-state at the fault, from the runtime.
+**Where we started.** Machlator could not say where the fault was: NMS installs a
+plain `handler(int)` (no `SA_SIGINFO`), `runtime/darwin/darwin_signals.cpp`
+deliberately hands fatal signals to such a "probe handler", and that handler
+(NMS's `HandleSignal`) deadlocks in `pthread_mutex_lock`, so the game's own dump
+never appears either.
 
-Tasks:
+Done:
 
 1. ✅ **`tools/build-machlator.sh`** — builds an unstripped runtime from a *copy* of
    the submodule (`git archive` + `git am patches/nms/*.patch`) in upstream's own
@@ -154,33 +154,45 @@ Tasks:
    moved into a reusable function) and then runs the guest handler unchanged. JIT
    faults the guest turns into exceptions are still dispatched, not reported; the
    report says the guest handler still runs after it.
-3. ⏳ Re-run with `MACHLATOR_BIN=<dev build>` and `TRACE_SIGNALS=1`
-   (`tools/nms.sh run 90 MACHLATOR_BIN=…`), symbolize both sides
-   (`tools/nms.sh symbolize --machlator … --log …`).
-4. Fallback if the report is not enough (fault inside libc++ code without frame
-   pointers): `podman run --pid=host --privileged` with `gdb-multiarch` attached
-   to the device process (the `target-container-build` skill's pattern), or port
-   upstream's `tools/thread_sample.py` (adb-only today) to `/proc` over ssh to
-   see the two "silent" threads.
+3. ✅ Re-run with `TRACE_SIGNALS=1 MACHLATOR_BIN=dev` (`tools/nms.sh run 60`), then
+   symbolized the runtime side with `addr2line`/`llvm-objdump` from the unstripped
+   build and the guest side with the game's symbol table.
+4. Not needed: the report was conclusive (no gdb, no `/proc` sampler).
 
-Gate: `recon/02-fault-2026-12-**.md` states the faulting instruction as
-`module+offset → symbol+offset`, the fault address, the register that held the
-bad pointer, and which call in `-[WindowNotificationHelper initialize:]` reached
-it. No fix yet.
+**What it found** (`recon/02-fault-2026-12-17.md`): the SIGSEGV is **in the runtime's
+Objective-C dispatch**, not in the game:
+
+```
+PC  machlator+0x3c6a3c:  ldr x23, [x20, #8]        ; load __bucket_list_ of a hash table
+    x20 = 0xaaab3f800030 = &cur->methods,  cur = 0xaaab3f800000 (unmapped, page-aligned)
+    addr 0xaaab3f800038  code 1 (SEGV_MAPERR)
+symbol: std::__ndk1::__hash_table<…, machlator::objc::SelNameHash, …>::find<string_view>
+        inlined into mlr_objc_lookup_imp (runtime/objc/objc_runtime.cpp:1708)
+caller: guest -[WindowNotificationHelper initialize:]+0x1ec, i.e. the [mainWindow level] send
+```
+
+So `mlr_objc_lookup_imp` walked a class chain and dereferenced a **class pointer the
+runtime never created**: `normalize_class()` passes unknown pointers through
+(`return host ? host : static_cast<ObjcClass*>(ptr)`) and `is_valid_heap_objc_ptr()` is
+a shape check (`>= 0x10000`, 8-byte aligned) that any such pointer passes. The
+selector being resolved was `level`.
+
+Gate met: faulting instruction, symbol+offset, fault address, the register
+(`x20`/`x24` → `cur`), and the guest call site are all named. ✅
 
 ### Stage 2 — fix the crash and the silent hang (~2–4 days)
 
 Two separate defects, two separate patches (they will be separate PRs).
 
-**D1 — the SIGSEGV.** Take the Stage 1 evidence and test, in order:
+**D1 — the SIGSEGV.** Stage 1 named the mechanism; the open question is *which* class
+pointer was foreign. Start with the check, not the guess:
 
-| Hypothesis | Test | Fix if true |
+| Step | Test | Fix if true |
 | --- | --- | --- |
-| `-[NSWindow level]` is broken for a **guest subclass** (`ForgeNSWindow`) asking a runtime superclass method | Unit test in `tests/`: register a guest class over `NSWindow`, send `level`/`setLevel:` | Fix `runtime/objc` dispatch (`normalize_class`, method cache, return-width handling) |
-| `level` is a **process-global** (`s_level`) instead of per-window | Two windows, two levels, read back | Make it per-object state (§7 of `recon/01`) |
-| `mainWindow` returns a stale/over-released object | Log the pointer's `isa` and retain count at the send | Fix `makeMainWindow:`/`mainWindow` lifetime |
-| Something reached *from* `level` (AppKit notification bookkeeping) | Follow the symbolized chain | Fix that instead |
-| The path is too deep to fix quickly | — | `nms` `GameProfile` with a **verified patch** that makes `-[WindowNotificationHelper initialize:]` a no-op (the BG3 `#55` pattern), documented with the upstream bug linked |
+| 1. Make the chain walk refuse foreign classes (a registry of the runtime's own `ObjcClass` pointers, written under `g_objc_mtx`), log once (`pointer, receiver, isa, selector, depth`) and answer `unimplemented_imp()` | the same run now logs a "not implemented" line instead of crashing | ship the check (it is also the diagnosis) |
+| 2. The log names the class and whether it came from `isa` or a `superclass` link | — | register the missing class / map the guest metaclass link in `register_macho_objc_metadata` |
+| 3. `-[NSWindow level]` is a process-global (`s_level`) rather than per-window | two windows, two levels, read back | per-object state (§7 of `recon/01`) — same patch if the fault is here |
+| 4. If the AppKit path turns out to be deep | — | `nms` `GameProfile` with a **verified patch** that makes `-[WindowNotificationHelper initialize:]` a no-op (the BG3 `#55` pattern), with the upstream bug linked |
 
 **D2 — the guest crash handler deadlocks.** A guest fatal-signal handler that
 never returns must not become a black screen with no log. Add a watchdog in

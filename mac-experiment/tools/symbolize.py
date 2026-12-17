@@ -38,7 +38,7 @@ ARM64 = 0x0100000C
 FAT_MAGIC = 0xCAFEBABE
 MH_MAGIC_64 = 0xFEEDFACF
 LC_SYMTAB = 0x2
-FRAME_RE = re.compile(r"(No Man's Sky|machlator)\+0x([0-9a-f]+)")
+FRAME_RE = re.compile(r"(No Man's Sky|machlator)\s*\+\s*0x([0-9a-f]+)")  # stall samples and crash reports
 
 
 class Symbols:
@@ -168,22 +168,22 @@ def main(argv: list[str]) -> int:
 
     for log in args.log:
         print(f"== {log}")
-        pending: dict[tuple[str, int], str] = {}
+        seen: dict[tuple[str, int], str] = {}
         with open(log, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
-                if "MLR_RUN" not in line:
-                    continue
                 fresh = False
                 for module, hexoff in FRAME_RE.findall(line):
                     key = (module, int(hexoff, 16))
-                    if key not in pending:
-                        pending[key] = name(module, key[1])
+                    if key not in seen:
+                        seen[key] = name(module, key[1])
                         fresh = True
                 if fresh:
+                    # the frame walk and the stall samples both print one frame per line, so the
+                    # line itself is the context ("PC: …", "#03 …", "< tid …")
                     print(f"  {line.strip()[:110]}")
-                    for (module, off), sym in pending.items():
+                    for (module, off), sym in seen.items():
                         print(f"    {module}+{off:#x} = {sym}")
-                    pending = {}
+                    seen = {}
     return 0
 
 

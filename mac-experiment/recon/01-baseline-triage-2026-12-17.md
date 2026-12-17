@@ -1,10 +1,15 @@
 # Baseline triage — No Man's Sky shows a black screen (2026-12-17)
 
-**Status: reproducible, first defect localized to a 20-line window of the game's
-code, cause not yet named.** This file records what one evening of on-device
-triage established, so the plan (`../PLAN.md`) starts from evidence instead of
-guesses. Everything below was gathered over ssh on the Odin 3; raw logs are in
-`../artifacts/` (git-ignored).
+> **Follow-up:** the open question of §6/§8 (*which instruction faults?*) is answered
+> in `02-fault-2026-12-17.md`: the SIGSEGV is inside the runtime's Objective-C
+> dispatch (`mlr_objc_lookup_imp`, `cur->methods.find("level")` on a class pointer
+> the runtime never created), reached from `-[WindowNotificationHelper initialize:]`.
+
+**Status: reproducible; the crash site and mechanism are now known (see
+`02-fault-2026-12-17.md`), the fix is Stage 2.** This file records what the first
+evening of on-device triage established, so the plan (`../PLAN.md`) starts from
+evidence instead of guesses. Everything below was gathered over ssh on the Odin 3;
+raw logs are in `../artifacts/` (git-ignored).
 
 ## 1. What the user sees
 

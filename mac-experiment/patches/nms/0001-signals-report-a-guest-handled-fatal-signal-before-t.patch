@@ -1,4 +1,4 @@
-From d79b122c854aa1a8b06233ffb6eb14c59e358940 Mon Sep 17 00:00:00 2001
+From 27616a19d9edcdda7133e3fd420cf0af759bbb39 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 06:25:44 -0800
 Subject: [PATCH] signals: report a guest-handled fatal signal before the guest
@@ -6,7 +6,7 @@ Subject: [PATCH] signals: report a guest-handled fatal signal before the guest
 
 A guest crash handler installed with signal() (a plain handler(int), no SA_SIGINFO)
 has no siginfo: it cannot say where the fault was, and it may not write anything at
-all. No Man's Sky 4.70 (Steam, macOS build 4.70, The Forge engine) takes a SIGSEGV in
+all. No Man's Sky 4.70 (Steam, macOS build, The Forge engine) takes a SIGSEGV in
 cTkSystem::ConstructHardware -> -[WindowNotificationHelper initialize:] at the
 [mainWindow level] message send and then blocks in pthread_mutex_lock inside its own
 HandleSignal: the game shows a black window and the log, with the signal kept by the
@@ -19,16 +19,20 @@ then the guest handler runs unchanged, so nothing a game does differently change
 A fault in JIT code that the guest turns into an exception (Mono's
 NullReferenceException) is still dispatched, not reported.
 
+A guest's own signals are not crashes and one thread can take several of them (NMS's
+HttpClient probes with SIGILL before the game's SIGSEGV), so a report that finished
+lets its thread write the next one; a report that faults into itself still stops.
+
 The report body of game_runner.cpp's crash_handler moves into write_fault_report()
 with a public report_fault() wrapper, so both handlers write the same report; the
 runtime's own handler keeps its two non-crash fast paths and its chaining.
 
 Evidence: mac-experiment/recon/01-baseline-triage-2026-12-17.md
 ---
- runtime/darwin/darwin_signals.cpp | 42 ++++++++++++++++-
- runtime/game/game_runner.cpp      | 75 +++++++++++++++++++++----------
+ runtime/darwin/darwin_signals.cpp | 42 ++++++++++++++-
+ runtime/game/game_runner.cpp      | 88 +++++++++++++++++++++++--------
  runtime/game/game_runner.hpp      |  6 +++
- 3 files changed, 98 insertions(+), 25 deletions(-)
+ 3 files changed, 111 insertions(+), 25 deletions(-)
 
 diff --git a/runtime/darwin/darwin_signals.cpp b/runtime/darwin/darwin_signals.cpp
 index a45f40f..b785d60 100644
@@ -134,10 +138,27 @@ index a45f40f..b785d60 100644
  
  bool guest_fault_dispatch(int lsig, void* info_raw, void* uctx_raw) {
 diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
-index 85f7084..dc80e85 100644
+index 85f7084..6359e2a 100644
 --- a/runtime/game/game_runner.cpp
 +++ b/runtime/game/game_runner.cpp
-@@ -488,28 +488,17 @@ void chain_to_previous(int sig, siginfo_t* info, void* uctx) {
+@@ -462,6 +462,16 @@ bool g_prev_saved[NSIG] = {};
+ std::atomic<pid_t> g_crash_tid{0};      // thread writing the report; 0 = none yet
+ std::atomic<bool> g_crash_report_done{false};
+ 
++// A finished report lets its thread write another one (report_fault, the trace path): a guest's own signals are not
++// crashes and can come one after the other on one thread - No Man's Sky's HttpClient probes with SIGILL, the game
++// then takes a SIGSEGV, each wants its own report. Nothing is released while a report is being written, so a report
++// that faults into itself still stops at the first line.
++void release_report_gate() {
++    if (!g_crash_report_done.load(std::memory_order_acquire)) return;
++    pid_t self = static_cast<pid_t>(gettid());
++    g_crash_tid.compare_exchange_strong(self, 0, std::memory_order_acq_rel);
++}
++
+ bool is_real_handler(const struct sigaction& sa) {
+     return (sa.sa_flags & SA_SIGINFO) ? sa.sa_sigaction != nullptr
+                                       : (sa.sa_handler != SIG_DFL && sa.sa_handler != SIG_IGN);
+@@ -488,28 +498,17 @@ void chain_to_previous(int sig, siginfo_t* info, void* uctx) {
      }
  }
  
@@ -176,7 +197,7 @@ index 85f7084..dc80e85 100644
      const auto self = static_cast<pid_t>(gettid());
      // The KGSL power setting outlives the process: put it back first, whatever happens below.
      gfx::vk::restore_gpu_power_signal_safe();
-@@ -533,7 +522,6 @@ void crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
+@@ -533,7 +532,6 @@ void crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
  #endif
          }
          errno = saved_errno;
@@ -184,7 +205,7 @@ index 85f7084..dc80e85 100644
          return;
      }
  #if defined(__aarch64__)
-@@ -618,12 +606,44 @@ void crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
+@@ -618,12 +616,44 @@ void crash_handler(int sig, siginfo_t* info, void* uctx_raw) {
      }
      // A fault inside the Vulkan driver's shader compiler: name the pipeline(s) and dump the SPIR-V.
      gfx::metal::report_pipelines_in_flight(static_cast<int>(self), g_crash_dump_dir, emit_crash_line);
@@ -230,7 +251,7 @@ index 85f7084..dc80e85 100644
      if (sig == SIGALRM) _exit(128 + sig);  // the test timer ends the run quietly, as before
      errno = saved_errno;
      chain_to_previous(sig, info, uctx_raw);
-@@ -2419,6 +2439,15 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
+@@ -2419,6 +2449,18 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
  
  }  // namespace
  
@@ -240,6 +261,9 @@ index 85f7084..dc80e85 100644
 +// writing its own dump (No Man's Sky 4.70 blocks in pthread_mutex_lock inside it). Written before that handler runs;
 +// async-signal-safe, like the handlers themselves.
 +void report_fault(int sig, void* info_raw, void* uctx_raw, bool guest_handler_follows) {
++    // A signal a guest handler takes is not a crash, and one thread can take several of them (an app's own probes):
++    // each gets its own report once the previous one finished.
++    if (guest_handler_follows) release_report_gate();
 +    write_fault_report(sig, info_raw, uctx_raw, guest_handler_follows);
 +}
 +

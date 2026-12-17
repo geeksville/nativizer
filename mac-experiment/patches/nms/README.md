@@ -23,7 +23,7 @@ Planned first two (see `../PLAN.md`, Stage 1 and Stage 2):
 
 | Patch | Purpose | State |
 | --- | --- | --- |
-| `0001-signals-report-a-guest-handled-fatal-signal-before-t.patch` | Opt-in `MACHLATOR_TRACE_SIGNALS=1`: the runtime's crash report (registers, guest call chain, memory at the registers, file IO, pipelines in flight) is written *before* a fatal signal a guest `signal()` handler takes; the handler still runs unchanged | written, being validated (Stage 1) |
+| `0001-signals-report-a-guest-handled-fatal-signal-before-t.patch` | Opt-in `MACHLATOR_TRACE_SIGNALS=1`: the runtime's crash report (registers, guest call chain, memory at the registers, file IO, pipelines in flight) is written *before* a fatal signal a guest `signal()` handler takes; the handler still runs unchanged. A finished report lets its thread report again (an app's own signal probes are not crashes) | **validated on NMS** (`recon/02-fault-2026-12-17.md`) |
 | `0002-signals-watchdog-for-guest-crash-handlers.patch` | A guest fatal-signal handler that does not return within ~2 s must not hang the process: write the report, say the handler did not return, exit | to write (Stage 2, D2) |
 
 The report body of `crash_handler` moved into `write_fault_report()` with a public

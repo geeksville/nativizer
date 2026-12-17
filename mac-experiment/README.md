@@ -13,7 +13,8 @@ currently showing a black screen.
 | --- | --- |
 | `PLAN.md` | The staged plan: triage → fault diagnosis → fix → menu → playable → upstream → generalize, with gates and risks |
 | `recon/00-original-brief.md` | The request that started this subproject (verbatim) |
-| `recon/01-baseline-triage-2026-12-17.md` | What we already know: the symbolized crash stack, the deadlocking guest handler, and what was excluded (Vela, Steam chain, driver) |
+| `recon/01-baseline-triage-2026-12-17.md` | What the first evening found: the symbolized crash stack, the deadlocking guest handler, what was excluded (Vela, Steam chain, driver) |
+| `recon/02-fault-2026-12-17.md` | **Stage 1 result**: the runtime's own fault report and its symbolization — the SIGSEGV is in `mlr_objc_lookup_imp` (objc dispatch), `cur->methods.find("level")` on a class pointer the runtime never created |
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |

@@ -71,7 +71,14 @@ fi
 # --- the cross image (upstream's linux/docker; built once) ----------------------------------------------
 if ! $docker image inspect "$image" >/dev/null 2>&1; then
   echo "build-machlator.sh: building the cross image $image (LLVM libc++ for aarch64; several minutes)"
-  $docker build -t "$image" "$src/linux/docker" || exit 1
+  # With buildx's docker-container driver the result stays in the build cache unless --load is given.
+  load=()
+  $docker buildx version >/dev/null 2>&1 && load=(--load)
+  $docker build "${load[@]}" -t "$image" "$src/linux/docker" || exit 1
+  $docker image inspect "$image" >/dev/null 2>&1 || {
+    echo "build-machlator.sh: $image is not in the local image store; retry with" >&2
+    echo "  $docker build --load -t $image $src/linux/docker" >&2
+    exit 1; }
 fi
 
 # --- build ---------------------------------------------------------------------------------------------
@@ -101,7 +108,7 @@ if [ "$install" = 1 ]; then
   cp "$bin" "$stage/machlator"
   cp "$src/linux/steam/machlator-tool" "$src/linux/steam/toolmanifest.vdf" "$stage/"
   cp "$src/LICENSE" "$src/THIRD_PARTY_NOTICES.md" "$stage/"
-  printf '%s\n' "$(sed -n 's/^versionName = "\(.*\)"/\1/p' "$src/android-app/build.gradle.kts" | head -1)-dev+g$base7" > "$stage/version"
+  printf '%s\n' "$(sed -n 's/.*versionName *= *"\([^"]*\)".*/\1/p' "$src/android-app/build.gradle.kts" | head -1)-dev+g$base7" > "$stage/version"
   # Its own compat-tool id and name, so the user's Armada "machlator" package stays selectable next to it.
   cat > "$stage/compatibilitytool.vdf" <<'VDF'
 "compatibilitytools"
