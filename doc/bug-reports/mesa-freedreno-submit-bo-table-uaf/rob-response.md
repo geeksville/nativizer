@@ -123,12 +123,12 @@ Whole run: 526 frames at 100-199 calls, 178 at 300-399, 111 at 700-799, and four
    churn - the one teardown source this app does not exercise at the point of failure.  So it was testing a
    path where the lifetime apparently holds: it survives indefinitely (I pushed it to ~200 fps and 2.1M
    draws per run) and, rebuilt under ASAN with freed memory quarantined, it produces **zero reports**.
-3. **What I would instrument next, if you think it is worth it.**  Given (1), the productive place is the
-   *internal* path rather than the app: log every `fd_submit_del()`/`fd_submit_sp_destroy()` together with
-   the *caller* that reached it (batch-cache eviction vs flush path vs GMEM path), and correlate that with
-   the `USE` events.  The question I would want answered is which internal teardown can run concurrently
-   with the worker's walk.  That is cheap now that the launch path is scripted, and I am happy to run it.
-4. **Caveats, stated plainly**  The app *did* fail on the
+3. **So I instrumented the internal path, and it has run.**  Given (1), the productive place was the
+   *internal* machinery rather than the app: every `fd_submit_del()` is now tagged with the path that
+   reached it (msm submit destroy vs batch teardown vs the submit-queue release) and correlated with the
+   `USE` events.  The numbers are in "Result: the teardown paths get named" below - they rank those paths,
+   and they show that the `USE` counter has been mostly address recycling all along, not stale walks.
+4. **Caveats, stated plainly.**  The app *did* fail on the
    traced run: it died right after the same UI actions the reporter uses, and its own log ends at that
    moment ("... joined the server", "... is ready.", then nothing).  What that run did not leave is a
    core - earlier runs of the same failure produced SIGSEGV cores from the game's compat process
@@ -277,6 +277,8 @@ you prefer; the facts in this document are independent of the shape.
 Everything quoted here is from the reporter's device, and the tooling lives in the reporter's tree:
 `tools/mesa-instrument-submit-free.py` (the `FREE`/`USE` logging),
 `tools/mesa-instrument-contexts.py` (contexts, threads, the overlap counter),
+`tools/mesa-instrument-teardown-origin.py` (tags each `fd_submit_del()` with the internal path that reached
+it - the teardown ranking above),
 `tools/mesa-sym-build.sh` (the symbolised build; takes `GALLIUM_DRIVERS`),
 `tools/core-notes-analysis.py` and `tools/mesa-stack-symbolise.py` (cores to named stacks).
 
