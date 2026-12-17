@@ -205,13 +205,19 @@ Once the run no longer dies silently, every iteration is: run → read the log �
 symbolize → smallest fix → repeat. One row per iteration lives in
 `recon/03-boot-log.md` (`#`, date, blocking log line, fix, next blocker).
 
-**First row (open): the startup stall.** With all five patches the run is alive, the
-window survives, `[mainWindow level]` resolves — and no frame is presented in 20 s
-(`Frame stall: no present … 9 threads with game/runtime frames shown, 2 silent`) while
-the engine loads data, compiles Metal libraries and brings Steam up. Start by
-symbolizing that run's MainThread and busiest worker against
-`artifacts/build/machlator-5c4cdaf-patched`, reading the game's own
-`FullLog.txt`/`No Man's Sky.log`, and running 300 s (the shader cache keeps progress).
+**First row (open): PlayFab Party.** The feature-set scan that kept the game from ever
+presenting a frame is fixed (`0006`) — the run now renders (`Present frame #840`) and then
+dies ~16 s in inside PlayFab Party's event tracer: `std::string(nullptr)` under
+`EventTracerImpl::SetPlayFabEventCommonFields` (`recon/03-boot-log.md` row 6, with the
+symbolized chain). Next: find what the null is, or keep Party offline properly — the
+`dlsym` stub does not cover a framework the game *links*; that needs the Discord stub's
+whole-image replacement (`resolver.register_host_library_symbol` +
+`dyld.add_host_provided_dylib`) with a Party export table, or a `nms` profile that
+intercepts the few exports the game binds.
+
+Worked so far in this stage (one row each in `recon/03-boot-log.md`): the 20 s stall
+(`supportsFeatureSet:`), plus the gaps the guest's own crash handler needed (`-cString`)
+— and the list of remaining unimplemented selectors NMS asks for is in the same file.
 
 Expected work after that, roughly in the order the log will produce it:
 

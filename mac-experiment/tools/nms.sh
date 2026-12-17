@@ -49,12 +49,15 @@ case ${1:-} in
       # shellcheck disable=SC2086
       rsync -a "$host:$work/runs/$stamp/" "$artifacts/runs/$stamp/"
       echo "nms.sh: artifacts/runs/$stamp/"
-      # name every No Man's Sky+0x… in the log (needs the game's symbol table, on the device)
+      # name every No Man's Sky+0x… and machlator+0x… in the log (the unstripped dev tool, when it is installed)
       # shellcheck disable=SC2086
-      "${ssh_cmd[@]}" "python3 $work/symbolize.py --log $work/runs/$stamp/run.log" \
-        > "$artifacts/runs/$stamp/symbolized.txt" 2>&1
+      mlrdev=$("${ssh_cmd[@]}" 'p=$HOME/.local/share/Steam/compatibilitytools.d/machlator-dev/machlator; \
+        [ -x "$p" ] && printf %s "$p"')
+      # shellcheck disable=SC2086
+      "${ssh_cmd[@]}" "python3 $work/symbolize.py ${mlrdev:+--machlator $mlrdev} \
+        --log $work/runs/$stamp/run.log" > "$artifacts/runs/$stamp/symbolized.txt" 2>&1
       demangle "$artifacts/runs/$stamp/symbolized.txt"
-      sed -n '1,30p' "$artifacts/runs/$stamp/symbolized.txt"
+      sed -n '1,40p' "$artifacts/runs/$stamp/symbolized.txt"
     fi
     exit $rc
     ;;

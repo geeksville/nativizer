@@ -1,0 +1,40 @@
+From fa22e5300842d67ac8233b6c2529c292ae01004d Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 07:27:50 -0800
+Subject: [PATCH] metal: supportsFeatureSet: answers like a Mac, so a game's
+ scan of the sets ends
+
+-supportsFeatureSet: answered YES for every value. Apple's is a comparison against the
+highest feature set the device supports (macOS GPU family 2, version 4 = 10007), so the
+ids above it are NO - and a game may rely on that: The Forge's mtl_initRenderer walks
+upwards until the answer turns NO ("while ([device supportsFeatureSet:++i]) ;"). With a
+YES for every id No Man's Sky 4.70 spins in that loop for ever: MainThread at 100% CPU,
+no frame, nothing in any log (mac-experiment/recon/03-boot-log.md).
+
+Now: set <= 10007 (macOS_GPUFamily1_v1..v4 = 10000..10003, macOS_GPUFamily2_v1..v4 =
+10004..10007), NO above - a Mac's answer, which also keeps games off the iOS and tvOS
+feature sets.
+---
+ runtime/graphics/metal/metal_runtime_mem_resources.inl | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/graphics/metal/metal_runtime_mem_resources.inl b/runtime/graphics/metal/metal_runtime_mem_resources.inl
+index 97cbb15..6eeb255 100644
+--- a/runtime/graphics/metal/metal_runtime_mem_resources.inl
++++ b/runtime/graphics/metal/metal_runtime_mem_resources.inl
+@@ -778,7 +778,14 @@ uint64_t dev_rw_tex_tier(MlrMTLDevice*, objc::SEL) { return 1; }
+ bool dev_supports_sample_count(MlrMTLDevice*, objc::SEL, uint64_t sc) {
+     return sc == 1 || sc == 2 || sc == 4;
+ }
+-bool dev_supports_feature_set(MlrMTLDevice*, objc::SEL, uint64_t) { return true; }
++// MTLFeatureSet answers like a Mac's own device: every set up to the highest one this device supports - macOS GPU
++// family 2, version 4 (10007; macOS_GPUFamily1_v1..v4 are 10000..10003 and macOS_GPUFamily2_v1..v4 are 10004..10007),
++// and everything above it NO. Apple's -supportsFeatureSet: is a comparison against that highest set, not a lookup, and
++// a game may walk upwards until the answer turns NO: The Forge's mtl_initRenderer does exactly that
++// ("while ([device supportsFeatureSet:++i]) ;", No Man's Sky 4.70), and with a YES for every id that walk never ends -
++// one core at 100% for ever and no first frame (mac-experiment/recon/03-boot-log.md).
++constexpr uint64_t kMtLMaxFeatureSet = 10007;  // MTLFeatureSet_macOS_GPUFamily2_v4
++bool dev_supports_feature_set(MlrMTLDevice*, objc::SEL, uint64_t set) { return set <= kMtLMaxFeatureSet; }
+ // macOS 13 shader-compilation hint (Lies of P sets it right after MTLCreateSystemDefaultDevice). Pipelines are
+ // compiled by the Vulkan driver here, so the hint only changes what the getter reports.
+ std::atomic<bool> g_dev_max_concurrent_compile{false};

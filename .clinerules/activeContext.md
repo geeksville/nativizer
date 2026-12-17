@@ -130,6 +130,26 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `MACHLATOR_TRACE_SIGNALS` patch to name the faulting PC/registers, then fix D1/D2.
   macOS depot build `27085133`; the installed tool is Armada's `0.4.25-1` package
   (upstream `61a1879` + patches 0001–0004).
+- 2026-12-17 (later 3): **`mac-experiment` Stage 3 started — the game renders now
+  (first frames!), and the next blocker is PlayFab Party.** `patches/nms/0006`:
+  `-[MTLDevice supportsFeatureSet:]` answered YES to *every* id, and The Forge's
+  `mtl_initRenderer` walks the sets upwards until NO (`tbnz w0,#0` back to the call at
+  `mtl_initRenderer+0x50c`) — so MainThread spun at 100 % of a core for ever (measured:
+  utime +100 ticks/s while every other thread was 0.00 cores) and no frame was ever
+  presented. Answering like a Mac (`set <= 10007`, macOS_GPUFamily1_v1..2_v4) ends the scan
+  and the run goes on to Metal libraries, pipelines and `Present frame #840`
+  (2273 draws). `0007` extends the offline PlayFab Party stub to `PlayFabPartyMac` — correct
+  but not sufficient (NMS *links* the framework, so `dlsym` is never consulted); `0008`
+  implements `-[NSString cString]` (The Forge's crash handler asks for it). **Open blocker**
+  (recon/03 row 6): `[CRASH SIGNAL 11] addr=(nil)` ~16 s in, `std::string(nullptr)` under
+  `EventTracerImpl::SetPlayFabEventCommonFields` (symbolized against the framework's 301 k
+  symbols: `libc strlen` ← `string(char const*)` ← `pair<string,string>::pair<char[10],char*>`),
+  i.e. Party builds `{"OSVersion", null}` because Party never came up. Next: find the null,
+  or keep Party offline by replacing the linked image with host symbols (the Discord
+  stub's `register_host_library_symbol` + `add_host_provided_dylib`), or a `nms` profile.
+  `tools/nms.sh` now symbolizes `machlator+0x…` frames too (it passes the device's
+  `machlator-dev` to `symbolize.py`). Evidence: `mac-experiment/recon/03-boot-log.md`.
+
 - 2026-12-17 (later 2): **`mac-experiment` Stage 2 done — NMS no longer crashes or hangs;
   it now stalls before the first frame.** Five patches in `mac-experiment/patches/nms/`
   (authored as Kevin Hester), built by `tools/build-machlator.sh --install` into the
