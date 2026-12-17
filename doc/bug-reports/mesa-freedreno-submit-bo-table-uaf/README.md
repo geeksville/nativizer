@@ -376,3 +376,54 @@ reproduce the crash yet and the game remains the reproduction.
 The bundled `0001-*.patch` has its author identity redacted (repo rule: no
 personal data in commits). Run `./make-patch.sh` to regenerate it with your own
 git identity before `git am`, or just push the branch from `artifacts/mesa`.
+
+### apitrace on the real game (2026-12-16)
+
+Rob asked for an apitrace capture ("even if we couldn't repro the issue by playing back the trace, it
+would give me a better idea of what the app is doing").  That worked, on the *host* side - the part that
+actually talks to the driver:
+
+* **how**: apitrace is built for aarch64 in the Fedora container with `-DENABLE_GUI=OFF` (note: its
+  submodules are required, and CMake 4.x needs `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` for it to configure),
+  and the GLX wrapper is preloaded with `LD_PRELOAD`.  The game is started through the **real Steam
+  chain**: `armada-game-launch -> steam-launch-wrapper -> reaper -> SteamLinuxRuntime_4-arm64
+  _v2-entry-point -> armada-proton -> the game's `java.exe``.  The wrapper reports interposing the host
+  load inside the wine process:
+  `apitrace: redirecting dlopen("libGL.so.1", ...) from .../armada-proton/files/lib/wine...`
+* **result**: a valid trace of the failing run - **860 frames, ~555 MB of call data (311 MB packed)**.
+  The game reached `Ready.` (in world), the reporter reproduced the failure by playing, and the process
+  then died at that moment (its log ends there).  That run left **no core**, while earlier runs of the same
+  failure did produce SIGSEGV cores from the game's compat process - so the trace documents the failing
+  session, but this particular file does not prove the driver-side fault.
+* **PII**: the trace contains no account identifiers (checked for SteamID64 and login-name shapes: 0 hits),
+  so unlike the game's own log it can be shared.  It may contain asset paths and shader sources.
+* **what the failure region looks like** (trimmed to the last 160 frames = 40.9 MB): the frames are
+  *small* - every one of the 160 is under 1 000 GL calls, ~30 `glUseProgram` per frame (tens of draws),
+  with `glGetIntegerv` the second most frequent call.  At the moment it fails this app is therefore **not**
+  doing large frames, which rules out frame size as the trigger and points back at ordering/lifetime.
+
+#### What the app is actually doing at the point of failure
+
+The trace answers the question the whole harness exercise was circling, and it answers it the other way:
+
+| measurement (failure region = last 160 frames, 22 057 GL calls, ~138/frame) | count |
+| --- | --- |
+| `glBindFramebuffer` | 1 282 |
+| `glBufferData` | 424 |
+| `glViewport` | 320 |
+| `glDrawElementsBaseVertex` | **160 - exactly one draw per frame** |
+| `glDeleteTextures` / `glDeleteFramebuffers` | **0** |
+| `glBlitFramebuffer` / `glGenerateMipmap` / `glTexSubImage2D` / `glReadPixels` | **0** |
+
+And over the whole 860-frame run: 526 frames at 100-199 calls, 178 at 300-399, 111 at 700-799, and four
+outliers (1 100, 1 900, 8 800, 27 000 calls - the heavy ones, presumably asset loading).
+
+So at the moment it fails this app is a *light* GL client (~138 calls/frame, one draw per frame) that is
+**not deleting or blitting anything**. That matters: the teardown that races the worker in this bug is not
+being driven by the application's own `glDelete*` calls in that window - it comes from the driver's own
+batch/GMEM/submit machinery.  It also explains, in hindsight, why the harness never reproduced it: its
+whole workload was built around aggressive `glDeleteFramebuffers`/`glDeleteTextures`/`glBlitFramebuffer`
+churn, i.e. a teardown source this app does not use at that point.
+
+Artifacts: the trimmed trace (160 frames, 40.9 MB) and the two histograms are kept under
+`artifacts/eden-apitrace/` (git-ignored); the full 311 MB trace stays on the device.

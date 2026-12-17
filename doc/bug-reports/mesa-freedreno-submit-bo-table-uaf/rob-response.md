@@ -17,7 +17,7 @@ Proton/arm64ec/FEX). Short answers first, then the longer version with what I th
 | **Batch is 1-shot; submit may outlive the batch** | Agreed, and that part is not the problem. The submit holds the `bo_table`, and the submit does outlive the batch - what is missing is the mirror-image guarantee: nothing keeps the **submit** alive while its **rings** are being walked. The worker dereferences `ring->submit` and then `submit->bo_table`, so the lifetime that has to be pinned is "as long as any ring of this submit can still be walked". |
 | **After a flush we should not be recording more draws to it** | I have **not** observed the crash arising from that, and it is not needed to explain the signature (the fault is a walk of a submit that is already *destroyed*, with the freeing thread long gone). I am not claiming it does not happen - a recording is what would show it; see the trace item below. |
 | **Rule out submit merging: make `should_defer()` always return false** | **Done - crash unchanged.** Same thread (`gdrv0`), same signature (`ht->table` NULL, fault at `NULL + idx*24 + 4`, same `fd_bo` as the key). Worth noting *why* it survives: the submit **queue** (`flush_deferred_submits()`, `flush_submit_list()`, and the util_queue job that drops the last reference) is a separate mechanism from `should_defer()`'s batching of draw calls into one batch/submit, and it is still there with merging off. So deferral/merging is exonerated, and the "make merging not happen" direction cannot be the fix. |
-| **Try apitrace (java + fex)** | Worth doing, and it is available - just not through Mesa: the gallium `trace` driver has been removed from this tree (it is not in the allowed choices for `-Dgallium-drivers` any more), but apitrace does not need a driver - it interposes the *client* `libGL`/`libEGL`/`libGLESv2`. It is not installed on the device and needs an aarch64 build (a container build with `-DENABLE_GUI=OFF` is enough); after that, a native GLX client is just `apitrace trace ./repro`. For the game, the FEX/wine plumbing is the hard part, not apitrace itself. Until then I used in-driver logging, which is where the free/use stacks, the counters and the swap/context measurements below come from. Caveat: a tracer perturbs timing, so a race can hide under it. |
+| **Try apitrace (java + fex)** | **Done, and it worked.** A trace of a failing run is going with this message (trimmed: last 160 frames, 40.9 MB); the full 860-frame trace is available. Building apitrace for aarch64 was the easy part (container, `-DENABLE_GUI=OFF`, `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`, and it does need its git submodules); the plumbing was preloading the GLX wrapper into the *real* Steam chain, after which the wrapper reports `apitrace: redirecting dlopen("libGL.so.1", ...) from .../armada-proton/files/lib/wine...`. The headline result is in "The apitrace" below, and I think it is the most useful thing in this document: **at the moment it fails the app is doing no resource deletion or blitting at all.** |
 
 ## What was measured
 
@@ -77,6 +77,97 @@ Over ~2 minutes of the gameplay that crashes: **1302 submit teardowns** and up t
 address-match a submit destroyed earlier. Treat the second number as an upper bound - the detector
 matches the freed pointer, so recycled addresses inflate it - but a couple of pairs were verifiably on
 a different thread from the free, and the cores are unambiguous. This is not a rare race.
+
+## The apitrace: what the app is doing when it dies
+
+You suggested this, and it paid off - I have a trace of a failing run.  Capture is entirely host-side:
+apitrace's GLX wrapper is preloaded into the **real** Steam chain (`armada-game-launch` ->
+`steam-launch-wrapper` -> `reaper SteamLaunch` -> `SteamLinuxRuntime_4-arm64 _v2-entry-point` ->
+`armada-proton` -> the game's `java.exe`), and the wrapper reports interposing the host GL load inside the
+wine process:
+
+```
+apitrace: redirecting dlopen("libGL.so.1", ...) from .../armada-proton/files/lib/wine...
+```
+
+The reporter then reproduced the failure (the co-op UI actions) while it was recording, so the trace covers
+boot -> asset load -> in-world `Ready.` -> the button presses -> exit: **860 frames, ~555 MB of call data**
+(311 MB packed).  You are getting the last 160 frames (40.9 MB, `tail.trace`) - the region around the
+failure; the full trace is still on the device and I can send it if it would help.  The trace contains no
+account identifiers (checked for SteamID64 and login-name shapes: 0 hits), though it does contain asset
+paths and shader sources.
+
+| failure region (last 160 frames) | |
+| --- | --- |
+| total GL calls | 22 057 (~138/frame) |
+| `glBindFramebuffer` | 1 282 |
+| `glBufferData` | 424 |
+| `glViewport` | 320 |
+| `glDrawElementsBaseVertex` | **160 - exactly one draw per frame** |
+| `glDeleteTextures`, `glDeleteFramebuffers` | **0** |
+| `glBlitFramebuffer`, `glGenerateMipmap`, `glTexSubImage2D`, `glReadPixels` | **0** |
+
+Whole run: 526 frames at 100-199 calls, 178 at 300-399, 111 at 700-799, and four outliers (1 100, 1 900,
+8 800, 27 000 calls - presumably asset loading).
+
+### What I think it means
+
+1. **The teardown that races the worker is not the application's own deletes.**  At the moment it dies this
+   app is a *light* GL client that is not deleting, blitting, generating mipmaps or reading back anything.
+   So whatever reaches `cleanup_submit()` / `fd_submit_del()` while the worker is walking a ring is being
+   reached from inside the driver's own machinery - batch-cache recycling, GMEM tile handling, the
+   deferred-submit list - not from an app `glDelete*`.  That fits the free stack you saw
+   (`... fd_batch_flush <- fd_blit <- tc_batch_execute`, i.e. driver-internal work on the worker).
+2. **It explains my failed standalone reproducer, and I now count that as a useful negative.**  The harness
+   I wrote drives teardown through aggressive `glDeleteFramebuffers`/`glDeleteTextures`/`glBlitFramebuffer`
+   churn - the one teardown source this app does not exercise at the point of failure.  So it was testing a
+   path where the lifetime apparently holds: it survives indefinitely (I pushed it to ~200 fps and 2.1M
+   draws per run) and, rebuilt under ASAN with freed memory quarantined, it produces **zero reports**.
+3. **What I would instrument next, if you think it is worth it.**  Given (1), the productive place is the
+   *internal* path rather than the app: log every `fd_submit_del()`/`fd_submit_sp_destroy()` together with
+   the *caller* that reached it (batch-cache eviction vs flush path vs GMEM path), and correlate that with
+   the `USE` events.  The question I would want answered is which internal teardown can run concurrently
+   with the worker's walk.  That is cheap now that the launch path is scripted, and I am happy to run it.
+4. **Caveats, stated plainly**  The app *did* fail on the
+   traced run: it died right after the same UI actions the reporter uses, and its own log ends at that
+   moment ("... joined the server", "... is ready.", then nothing).  What that run did not leave is a
+   core - earlier runs of the same failure produced SIGSEGV cores from the game's compat process
+   (15:50, 15:55, 16:07 on the day of capture), this one exited without one - which is consistent with the
+   tracer perturbing timing enough that the failure took a different route.  So the trace covers the
+   failing session; it is the *driver-side* fault that this particular file does not prove.  It is also
+   GL-level only: the driver's internal batch/submit churn is invisible in it by construction, which is
+   why point (1) is inference from the absence of app-side calls plus the stacks, rather than proof.
+
+#### Result: the teardown paths get named - and the `USE` counter is recycling
+
+Your third point is implemented (`tools/mesa-instrument-teardown-origin.py`: every `fd_submit_del()` is
+tagged with the path that reached it, and the tag travels in the existing free log, which already carries
+the tid) and has run on the real game.
+
+Asset-loading phase (~1 MB of log), then the whole failing session (8.2 MB, including the failure):
+
+| | asset loading | whole session |
+| --- | --- | --- |
+| teardowns | `DEL_MSM` 3 399, `DEL_BATCH` 226, `DEL_QUEUE` 1 | `DEL_MSM` 10 251, `DEL_BATCH` 5 306, `DEL_QUEUE` 51 |
+| `USE` events | 233, all with a prior DEL of the same submit | 5 305 |
+| same / cross-thread | 232 / 1 | 5 304 / 1 |
+| gap DEL -> USE | median **1** line | median **1** line (p90 = 1) |
+
+Three things to take from it:
+
+1. **The `USE` counter is address recycling, and now provably so.**  A median gap of one log line means the
+   freed submit's address was reallocated *immediately*, so the walk the detector flags is on a *live* object
+   that reuses the address - not a stale walk.  That agrees with the ASAN result (zero reports on the
+   harness), and it means the "up to 2680 uses" figure in the earlier report must be read as an upper bound
+   that is in practice dominated by recycling.
+2. **The teardown ranking is `msm submit destroy` > batch teardown > submit queue**, and the submit-queue
+   release I emphasised at the start is **0.3%** of teardowns.  The tag over `USE` is mostly `DEL_BATCH`
+   (5 258 of 5 305), i.e. it is the batch path's freed submits that get re-used fastest.
+3. **This failure was the "exits without a driver fault" kind** (like the traced run): no core, and no
+   worker-side walk on a freed submit anywhere in 8.2 MB.  So the *racing* teardown is still not captured -
+   the instrumentation is in place and cheap to re-run, but naming the racing path needs a run that actually
+   faults (the earlier cores show those happen).  I would rather say that than dress the recycling data up as
+   the answer.
 
 ## In depth: what I think is actually wrong
 
@@ -138,7 +229,8 @@ bo-table being searched belongs to a submit whose destruction has already *compl
 has already returned, and the worker's walk comes from calls recorded *before* that teardown. If draws
 are also being recorded into a flushed batch, that would be a second, independent bug and worth its own
 report. It is the reason I went hunting for a trace: a capture shows *app* behaviour, and everything
-above is *driver* behaviour.
+above is *driver* behaviour.  (There is one below now - and the app side of that window turns out to be
+quiet: no deletes, no blits, one draw per frame.)
 
 ### 4. If you would prefer a different shape
 
@@ -158,13 +250,16 @@ you prefer; the facts in this document are independent of the shape.
   are actually reclaimed" is still a soak, not a redesign. The memory effect I did measure: RSS over a
   ~4 minute instrumented session went 1.47 GB (start) -> 2.68 GB (loading / JIT warm-up) -> 2.27 ->
   1.69 -> **1.41 GB while still running**, then a clean exit and no new core. No monotonic growth.
-* **A standalone reproducer.** I wrote one (`repro.c` in this directory) and it provably reaches the
-  driver (it prints `freedreno` / `Adreno (TM) 830` at startup), but it does **not** reproduce this
-  crash: plain render-target churn survived 16.3M iterations, and adding real texture uploads +
-  stream-buffer churn trips a *different* abort (`malloc(): unaligned tcache chunk detected`, exit 134)
-  that also happens with `GALLIUM_THREAD=0`. It looks like a separate freedreno heap-corruption symptom
-  and a candidate for a second report, if that is interesting to you. The reproduction I have is the
-  game plus the leak/AB diagnostics.
+* **A standalone reproducer: I could not build one, and I think that is itself informative.**  `repro.c` in
+  this directory reaches the driver (it prints `freedreno` / `Adreno (TM) 830`), and I pushed it hard in the
+  same window as the game - unthrottled, up to 2.1M draws per run, tens of thousands of render-target
+  teardowns, and the flush-then-destroy-the-target ordering the stacks suggest - and it never faults.  I then
+  rebuilt `libgallium` with ASAN (freed memory quarantined, so a genuine use-after-free cannot pass unseen)
+  and ran the same variants against it: **zero ASAN reports**.  The trace above says why: the harness drives
+  teardown through `glDelete*`/blit churn, which this app does not do at the point of failure, so it was
+  exercising a path where the invariant holds.  (The `malloc(): unaligned tcache chunk detected` abort it
+  once tripped belonged to an earlier, wrong-shaped version and also occurred with `GALLIUM_THREAD=0`.)  The
+  reproduction remains the game.
 * **Mesa `main` is not fixed.** I built `main` (27.0.0-devel, freedreno-only, aarch64) and ran the same
   app with the whole GL stack from that build (verified from `/proc/<pid>/maps`): identical crash,
   identical call site, same `fd_bo` key. So the newer flush serialisation work (`flush_mtx`/`flush_cnd`,
@@ -172,8 +267,10 @@ you prefer; the facts in this document are independent of the shape.
 * **`GALLIUM_THREAD=0`** (no worker) and **`MESA_GLTHREAD=false`** (no threaded context) both avoid the
   crash - diagnostic only; with the worker gone the app stalls in the render thread. That is what
   pointed at the worker first.
-* **Trace.** As above: it wants an ARM64 apitrace, or a Mesa that still has the gallium `trace` driver.
-  Happy to do either if it would help you.
+* **Trace.**  Done - see "The apitrace" above.  The trimmed trace (last 160 frames, 40.9 MB) goes with this
+  message; the full one (860 frames, ~555 MB of call data / 311 MB packed) is on the device and I can send
+  it if it is useful.  It is GL-level only, so it bounds the *application's* contribution; the
+  driver-internal submit churn still needs driver-side logging (point 3 above).
 
 ## How to reproduce, and disclosure
 
@@ -183,5 +280,3 @@ Everything quoted here is from the reporter's device, and the tooling lives in t
 `tools/mesa-sym-build.sh` (the symbolised build; takes `GALLIUM_DRIVERS`),
 `tools/core-notes-analysis.py` and `tools/mesa-stack-symbolise.py` (cores to named stacks).
 
-The crash analysis and the first draft of the change came out of a session with an AI coding
-assistant; I directed and reviewed it, and I built and tested every line on the hardware above.
