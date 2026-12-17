@@ -1,0 +1,3 @@
+[submodule "mac-experiment/machlator"]
+	path = mac-experiment/machlator
+	url = https://github.com/K1rAQu/Machlator

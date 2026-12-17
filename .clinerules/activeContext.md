@@ -107,6 +107,31 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `FD_KEEP_BO_TABLE=1 FD_KEEP_SUBMIT=1` still available as the leaky A/B control. Next:
   fold both scripts into one upstream patch (drop the env-gated `FD_KEEP_*` diagnostics)
   and open the Mesa MR.
+- 2026-12-17: **New subproject `mac-experiment/` — Machlator (macOS arm64 games) and
+  No Man's Sky.** `K1rAQu/Machlator` is now a git submodule (`mac-experiment/machlator`,
+  upstream `main` `5c4cdaf` = 0.4.25 + merged #51/#54/#55); the subproject has a staged
+  plan (`PLAN.md`), evidence (`recon/01-baseline-triage-2026-12-17.md`), a workstation
+  wrapper (`tools/nms.sh run|collect|symbolize|steam`) and an on-device runner
+  (`tools/run-nms.sh`). **The NMS black screen is now diagnosed, not guessed:** it
+  reproduces off-Steam with the device's Vela NPU layer/GPU spoof disabled (so Vela and
+  Steam's chain are exonerated); the log shows `Caught SIGSEGV: Segmentation Fault`
+  (the game's own `signal()` handler) and never a first frame. Machlator's stall sample
+  symbolizes (the game keeps 1.17 M Mach-O symbols) to
+  `main → macOSMain → applicationDidFinishLaunching: → -[GameController init] →
+  -[MetalKitApplication initWithMetalDevice:renderDestinationProvider:] →
+  cGcAppWrapper::Init → cTkSystem::ConstructHardware →
+  -[WindowNotificationHelper initialize:]+0x1ec` (the `[mainWindow level]` send at
+  `+0x1e8`), and MainThread is then *inside* `HandleSignal(int)` blocked in
+  `pthread_mutex_lock` — i.e. the game's crash handler deadlocks, which is why the user
+  sees a black window instead of a crash. Two defects to fix upstream: the SIGSEGV
+  (AppKit/objc path on a guest `ForgeNSWindow`) and the handler deadlock (a guest fatal
+  handler that never returns must not hang silently). Next: build an unstripped
+  `linux/out/machlator` (`linux/build.sh`, podman on the workstation) plus an opt-in
+  `MACHLATOR_TRACE_SIGNALS` patch to name the faulting PC/registers, then fix D1/D2.
+  macOS depot build `27085133`; the installed tool is Armada's `0.4.25-1` package
+  (upstream `61a1879` + patches 0001–0004).
+
+
 
 - 2026-12-15 (later 2): **Eden Crafters traced to Mesa `hash_table_search()` - the
   wine crash is only the *secondary* failure.** With the guard installed the core

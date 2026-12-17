@@ -1,0 +1,53 @@
+# mac-experiment — macOS arm64 games on Armada ARM64 (Machlator)
+
+A subproject of `nativizer`: the playground for **"AI-assisted ports to ARM"**.
+It tracks [`K1rAQu/Machlator`](https://github.com/K1rAQu/Machlator) as a git
+submodule (`machlator/`) — a runtime that runs *native Apple-silicon Mac games*
+on an ARM64 handheld by supplying the Darwin/ObjC/AppKit layer and translating
+Metal to Vulkan. No CPU emulation is involved.
+
+The first target is **No Man's Sky** (appid `275850`), installed on the Odin 3 and
+currently showing a black screen.
+
+| File | What |
+| --- | --- |
+| `PLAN.md` | The staged plan: triage → fault diagnosis → fix → menu → playable → upstream → generalize, with gates and risks |
+| `recon/00-original-brief.md` | The request that started this subproject (verbatim) |
+| `recon/01-baseline-triage-2026-12-17.md` | What we already know: the symbolized crash stack, the deadlocking guest handler, and what was excluded (Vela, Steam chain, driver) |
+| `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
+| `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
+| `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
+| `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself) |
+| `machlator/` | Upstream submodule — read-only for us |
+| `artifacts/` | Git-ignored run logs, symbolized stacks, builds |
+
+## Quick start
+
+```sh
+# reproduce the black screen off-Steam and collect the evidence (~40 s)
+tools/nms.sh run 40
+
+# what the frames mean
+tools/nms.sh symbolize 0x3171108 0x3debf4
+#   0x3171108 -> -[WindowNotificationHelper initialize:]+0x1ec
+#   0x3debf4  -> HandleSignal(int)+0x188
+
+# facts about the device's compat tool
+tools/nms.sh steam
+```
+
+Environment: `MAC_HOST` (default `odin3`), plus `SECS`, `DEBUG=0|1`, `VELA=on|off`
+and `MACHLATOR_BIN` for a development build. Nothing is written into the game
+depot; the game's own `FullLog.txt`/`No Man's Sky.log` are the only exceptions
+(the game creates them itself).
+
+## Ground rules
+
+- The submodule is **never patched in place**; our changes live in
+  `patches/nms/` and are applied by the build script of the stage that needs them.
+- Every claim must be reproducible with one command and a log in
+  `artifacts/runs/<timestamp>/`.
+- No PII (SteamIDs) and no game files in `recon/` or in upstream reports.
+- The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
+  `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
+  itself is the question.
