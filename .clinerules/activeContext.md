@@ -153,6 +153,25 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   after 638 draws), then the game's own texture content via the bindless side of `SlotDiag` /
   `PROBETEX`. Tools: `recon/04` §8 (how to run each diagnostic).
 
+- 2026-12-17 (later 7): **`mac-experiment` — first real pixels on screen! Root cause of the NMS
+  black screen found and fixed (`patches/nms/0014`, `recon/04` §10).** Reading the IR3 assembly of
+  `vs:c718df134cc5` (`c3.xy` = `pc.bufs_a[1]` viewport size → `rcp(0)` = `Inf`/`NaN` clip coords)
+  plus a live buffer dump (`2026-12-17_085833`) showed valid screen-space vertices in `VS[30]`
+  (`448x412` logo quad, `1920x1080` menu quad) but `VS[1]` unbound and `FS bufs: (none)` at frame
+  900. Disassembling NMS `createFunction` (`0x3025850..0x3025a20`) revealed why `MTLArgumentEncoder`
+  had `0 members written`: NMS calls `[fn newArgumentEncoderWithBufferIndex:idx reflection:&refl]`
+  and iterates `refl.bufferStructType.members` to build a `djb2(member.name) -> member.argumentIndex`
+  lookup map, and Machlator always set `*refl = nullptr` — leaving the map empty so NMS never
+  encoded any uniforms, textures or samplers. **`0014`** implements `MlrMTLArgument`,
+  `MlrMTLStructType`, `MlrMTLStructMember` cached per `argenc::Layout` (already decoded from AIR's
+  `air.struct_type_info`) and returns it via `*refl`. Result (`2026-12-17_090355`, full 14-patch
+  clean build installed on Odin 3): encoder writes jump `0 → 360+` (0 dropped), real projection and
+  transform matrices + live bindless texture/sampler IDs (`0x10000017`, `0x20000003`) populate
+  `VS`/`FS[1..3]`, GPU time rises `3.7 → 12.2 ms/frame`, and `Flash probe` rises above zero during
+  boot/splash (`brightness min 0 avg 2 max 6`). Next: check menu visuals on-device (`machlator_rtdump`
+  / eyes on screen; 2nd 10 s 8x8 probe still read 0 — dark starfield vs. missing
+  `MTLRenderPipelineReflection` `vertexArguments`/`fragmentArguments` used by `mtl_createShaderReflection`).
+
 - 2026-12-17 (later 6): **`mac-experiment` — the black screen is a *rendering* fault, now narrowed
   to the shader's own data.** The player confirmed the game reaches the main menu (gamepad gives the
   menu sound), so nothing above the picture is wrong. New measurements (`patches/nms/0013`): with

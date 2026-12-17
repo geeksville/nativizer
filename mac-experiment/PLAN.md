@@ -217,14 +217,16 @@ so the unimplemented selector was `std::string(nullptr)`). With `0001`–`0009` 
 
 What is left at that row (row 7 in the log):
 
-**Then row 8 — the black screen** (`recon/04-black-screen-2026-12-17.md`), which is where the
-work stands: the player sees a black window although the game runs. Measured, not guessed: every
-presented image is *exactly* black (`MACHLATOR_PERF_DIAG=1`'s brightness probe, `0010`), the
-display path is fine (a Unity macOS game under the same tool shows content), the frame is 638
-draws through one `stageMain` uber-shader straight into the drawable, four of those shader
-variants used to fail AIR→SPIR-V translation (fixed in `0011`; the picture stays black), and the
-draws do not read bindless fallbacks (`0012`'s magenta test). Next: the depth-test switch (does a
-fragment ever pass?) and then the game's own texture content.
+**Then rows 8–9 — the black screen** (`recon/04-black-screen-2026-12-17.md` §1–§10): the player saw a
+black window although the game ran to the main menu. Measured and narrowed (`0010`–`0013`), then
+**root-caused and fixed (`0014`)**: `-[MTLFunction newArgumentEncoderWithBufferIndex:reflection:]`
+always returned `*refl = nil`, so NMS's `createFunction` (`0x3025868`) built an empty
+`djb2(name) -> argumentIndex` map and wrote **0** members to every argument encoder (`VS[1]`/`FS[1..3]`
+unbound or zeroed → `rcp(0)` NaN clip positions). Returning the reflection tree from `argenc::Layout`
+(`0014`) restores `360+` encoder writes, real projection/transform matrices and bindless IDs, and
+produces the **first non-black pixels on screen** (`Flash probe` `avg 2 max 6` during splash; GPU
+time `3.7 → 12.2 ms/frame`). Next: check the menu visuals on-device (the 2nd 10 s 8x8 probe still
+averaged 0 — dark starfield vs. missing `MTLRenderPipelineReflection` / `vertexArguments`).
 
 | Area | What the log will show | Where |
 | --- | --- | --- |

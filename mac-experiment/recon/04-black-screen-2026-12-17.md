@@ -225,7 +225,102 @@ data. Two measurements, in this order:
 Both are one small patch in `metal_runtime_rec_draw_dispatch.inl` (where the state is already
 logged), and both answer "is it the geometry or the arguments?" without guessing.
 
-## 10. Reproducing
+## 10. Round three — root cause found & fixed (`0014`): `newArgumentEncoderWithBufferIndex:reflection:` returned `nil`
+
+Runs referenced (pulled into `artifacts/runs/`, git-ignored):
+
+| Run | What it is |
+| --- | --- |
+| `artifacts/runs/2026-12-17_085833` | 25 s with temporary `SWAPDETAIL` dump (vertex/fragment buffers, vertex input, blend, IB) **before** `0014` |
+| `artifacts/runs/2026-12-17_090355` | 30 s with the same dump **after** `0014` |
+
+### What the IR3 assembly + buffer dump proved
+
+1. **The shader assembly** (already in `2026-12-17_081427/run.log`): `vs:c718df134cc5` (the main
+   637-draw/frame swapchain vertex shader) loads two floats from `c3.xy` = `pc.bufs_a[1]`
+   (`[[buffer(1)]]`), computes `rcp(w), rcp(h)`, and maps pixel coordinates into clip space
+   (`2*x/w - 1`, `-2*y/h + 1`). `fs:0865f1d3cd65` loads constants from `pc.bufs_b[2]` and texture /
+   sampler `gpuResourceID`s from `pc.bufs_b[3]`.
+2. **The buffer dump before `0014`** (`2026-12-17_085833`):
+   - **Vertex data was real all along**: `VS[30]` (`b30`, stride 40, `L0=b30+0/vk109`,
+     `L1=b30+16/vk103`, `L4=b30+24/vk109`) held valid screen-space quads — `(448, 412) -> (448, 668)`
+     on `early#1` (splash logo) and `(0, 0) -> (0, 1080)` on `f900+#1` (full-screen menu quad).
+   - **Argument buffers were missing or all-zero**:
+     - `early#1`: `VS bufs: [2]=0x13a673000 [30]=0x10a6d9000` (no `[1]`, and `VS[2]`/`FS[2]` all `0`);
+     - `f900+#1`: `VS bufs: [30]=0x10a6d9000`, `FS bufs: (none)` — **zero** uniform or texture
+       buffers bound! So `rcp(0.0)` produced `Inf`/`NaN` clip positions and every triangle was culled
+       before rasterization, leaving the purple clear completely untouched.
+3. **Why `MTLArgumentEncoder` had `0 members written`** (disassembly of NMS `createFunction` at
+   `0x3025850..0x3025a20`):
+   ```objc
+   enc = [fn newArgumentEncoderWithBufferIndex:bufIdx reflection:&refl];
+   for (MTLStructMember *m in refl.bufferStructType.members)
+       paramTable[djb2(m.name.UTF8String)] = m.argumentIndex;
+   ```
+   NMS's Metal backend builds a DJB2 hash map from every argument-buffer member's name to its
+   `argumentIndex` using `*refl`. In Machlator (`runtime/graphics/metal/metal_runtime_arg_encoder.inl`),
+   `-[MlrMTLFunction newArgumentEncoderWithBufferIndex:reflection:]` unconditionally set
+   **`*refl = nullptr`**. With a nil reflection, `paramTable` stayed empty, so the engine never
+   wrote a single uniform, texture or sampler into any argument buffer (`256 encoders made, 0
+   members written`).
+
+(Earlier §9 assumed NMS was a Tier-2 self-writer because of `0 members written`; that was wrong —
+NMS *does* use `MTLArgumentEncoder` to populate its argument buffers, and only wrote 0 members
+because the reflection table that tells it which `argumentIndex` to write was nil.)
+
+### The fix (`0014`)
+
+`argenc::Layout` already parses every member's `name`, `offset`, `size`, `kind` and `[[id(n)]]`
+`argumentIndex` from AIR's `air.struct_type_info`. `0014` adds three lightweight reflection classes
+(`MlrMTLArgument`, `MlrMTLStructType`, `MlrMTLStructMember`), caches one reflection tree per
+`argenc::Layout` (owned by the layout for the run, matching `-vertexAttributes`), and returns it
+through `*refl` from `newArgumentEncoderWithBufferIndex:reflection:`. It also logs member names and
+sizes in the first six `MTLArgumentEncoder layout of` lines.
+
+### Result (`2026-12-17_090355`, 30 s, `MACHLATOR_PERF_DIAG=1`)
+
+- **Real layouts & writes**:
+  ```
+  MTLArgumentEncoder layout of 'stageMain' buffer 1: 96 bytes, 4 members:
+    [00]indirect_constant:gImmediateRenderParams@0(16)
+    [10]indirect_constant:gWorldViewProjectionMat4@16(64)
+    [20]texture:gColourMap@80(8) [30]sampler:...@88(8)
+  MTLArgumentEncoder: 256 encoders made, 256 layouts, 360 members written, 0 dropped
+  ```
+- **Real GPU data bound on every draw**:
+  - `early#1`: `VS[1]`/`FS[1]` hold real ortho projection matrix (`2/1920 = 0.00104`,
+    `-2/1080 = -0.00185`, `1.0`);
+  - `f900+#2`: `VS[1..3]` and `FS[1..3]` all bound, with real transform matrix (`-960, -540, 1`) in
+    `[2]` and live bindless texture/sampler IDs (`0x10000017`, `0x20000003`) in `[3]`.
+- **Pixels on screen during boot/splash**:
+  ```
+  Flash probe 10.0s: 865 frames, brightness min 0 avg 2 max 6 | black 0, white 0 | ...
+  ```
+  (Up from `min 0 avg 0 max 0` in every prior run — the Hello Games splash screen rendered!)
+- **GPU work jumped**: steady-state swapchain pass rose from 3.7 ms to **12.2 ms/frame** (GPU busy
+  38 %), confirming real fragments are now rasterizing and shading.
+
+### What remains open after `0014`
+
+In the **second** 10 s window (frames 865–1165, menu/mode-select phase), the 8x8 `Flash probe`
+returned `brightness min 0 avg 0 max 0` even though `VS/FS[1..3]` were bound and GPU time was
+12.2 ms/frame. Three immediate things to check next:
+
+1. **Check the screen visually / dump the render target (`machlator_rtdump`)** at frame ~1000: on a
+   dark starfield menu, an 8x8 grid can miss small UI text or average to `< 0.5` (which prints as
+   `0`), OR a second gap is keeping the menu dark.
+2. **Check `mtl_createShaderReflection` (`newRenderPipelineStateWithDescriptor:options:reflection:error:`)**:
+   the game binary also contains `reflectShader` / `reflectShaderStruct` calling
+   `-[MTLRenderPipelineReflection vertexArguments]` / `fragmentArguments` and
+   `-[MTLComputePipelineReflection arguments]` (Machlator currently returns `*reflection = nil` from
+   both pipeline-creation methods too). Logging whether those are called with non-null `reflection`
+   in NMS will tell immediately whether pipeline reflection is needed for 3D scene / menu passes.
+3. **Check `MTLArgumentEncoder` array stride** (`[4+6]indirect_constant`): verify whether
+   `air.struct_type_info`'s `size` field on array members is element size or total array size, and
+   whether `g_writes` continues growing past 360 in the menu or needs nested reflection methods
+   (`arrayType` / `structType` / `textureReferenceType` / `pointerType`).
+
+## 11. Reproducing
 
 ```bash
 # the game, with the diagnostics (workstation):
