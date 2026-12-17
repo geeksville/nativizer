@@ -1,0 +1,273 @@
+From 234232c6ed979015647278a0a1b7d7ae29f654b6 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 10:07:07 -0800
+Subject: [PATCH 2/2] metal: constant tables in one-member aggregates,
+ static-init global copies, [[front_facing]] as int or float
+
+No Man's Sky's stageMain (2331 variants in a run) initializes its constant tables with an aggregate of one
+element whose type is the array (SPIRV-Cross wraps a constant array in a one-member struct): only an
+initializer of the global's own type was taken, so those tables were declared uninitialized and read as
+zeros. The initializer is now unwrapped through any nest of one-element aggregates down to the global's
+type, and only a global the body actually names warns when its initializer still cannot be materialized (a
+global no instruction names is dead: its shape does not matter).
+
+The static initializer also rejected a whole global copied over another ("store @table, @table2"): those
+copies are now recorded and the destination takes the source's initializer
+(AirModule::global_init_alias). Its remaining refusal names the store's shape instead of the old "not of a
+scalar" text.
+
+[[front_facing]] is read as int and float too (it was bool or uint only): No Man's Sky declares it float,
+and every back face was shaded as a front one (666 stageMain variants a run).
+
+Shader cache v70.
+---
+ runtime/graphics/metal/air_decode.cpp         | 43 ++++++++++-
+ runtime/graphics/metal/air_lower.cpp          | 76 ++++++++++++++++---
+ .../graphics/metal/air_lower_interface.cpp    |  8 ++
+ runtime/graphics/metal/air_module.hpp         |  3 +
+ runtime/graphics/metal/metal_shaders.hpp      |  5 +-
+ 5 files changed, 120 insertions(+), 15 deletions(-)
+
+diff --git a/runtime/graphics/metal/air_decode.cpp b/runtime/graphics/metal/air_decode.cpp
+index a839380..1ae44b6 100644
+--- a/runtime/graphics/metal/air_decode.cpp
++++ b/runtime/graphics/metal/air_decode.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <cmath>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <limits>
+@@ -173,6 +174,32 @@ void apply_function_constants(AirModule& mod, const std::string& fn_name) {
+     }
+ }
+ 
++// A store the static initializer does not evaluate yet, in words: what the destination and the value are (an element
++// of an array global is an instruction, `getelementptr @table, 0, i`). Logged once per shader, so the support for
++// the next shape is written from what the game actually emits, not from a guess.
++std::string store_shape(const AirModule& mod, uint32_t dst_id, uint32_t val_id) {
++    auto describe = [&](uint32_t id) -> std::string {
++        if (id >= mod.values.size()) return "?";
++        const AirValue& v = mod.values[id];
++        const char* kind = v.kind == AirValue::Global  ? "global"
++                           : v.kind == AirValue::Param ? "param"
++                           : v.kind == AirValue::Inst  ? "instruction"
++                                                       : "const";
++        std::string ty = "?";
++        if (v.type_id < mod.types.size()) {
++            const AirType& t = mod.types[v.type_id];
++            ty = std::to_string(static_cast<int>(t.kind));
++            if (t.kind == AirType::Pointer && t.pointee < mod.types.size())
++                ty = "ptr to " + std::to_string(static_cast<int>(mod.types[t.pointee].kind));
++        }
++        char buf[112];
++        std::snprintf(buf, sizeof buf, "%s (type %s, const expr %d, %zu elems)", kind, ty.c_str(),
++                      static_cast<int>(v.ce_rec_code), v.elems.size());
++        return buf;
++    };
++    return "a store to " + describe(dst_id) + " of " + describe(val_id);
++}
++
+ // Evaluates the static initializer (straight-line scalar code: loads of globals, air.is_function_constant_defined,
+ // integer / float arithmetic, compares, casts, selects, stores to globals). Its stores become the globals'
+ // initializers. Anything else leaves every global as declared (logged).
+@@ -248,9 +275,16 @@ void run_static_init(AirModule& mod, const std::string& fn_name, const std::vect
+                 break;
+             case 24:
+             case 44: /* STORE */
+-                if (in.args.size() < 2 || !get(in.args[0], a) || a.global == ~0u || !get(in.args[1], b) ||
+-                    b.global != ~0u || !scalar_kind(mod, mod.values[a.global].type_id).ok) {
+-                    why = "a store that is not of a scalar to a global";
++                if (in.args.size() < 2 || !get(in.args[0], a) || !get(in.args[1], b)) {
++                    why = "a store of a value it cannot compute";
++                } else if (a.global != ~0u && b.global != ~0u &&
++                           type_of(a.global) == type_of(b.global)) {
++                    // A whole global copied over another (`store @table, @table2`, the aggregate tables Metal fills at
++                    // creation): the destination's initializer is the source's. Its value is resolved at lowering.
++                    mod.global_init_alias[a.global] = b.global;
++                } else if (a.global == ~0u || b.global != ~0u ||
++                           !scalar_kind(mod, mod.values[a.global].type_id).ok) {
++                    why = store_shape(mod, in.args[0], in.args[1]);
+                 } else {
+                     stores[a.global] = b.bits;
+                 }
+@@ -409,7 +443,8 @@ void run_static_init(AirModule& mod, const std::string& fn_name, const std::vect
+         return;
+     }
+     for (const auto& [g, bits] : stores) mod.global_init_words[g] = {bits};
+-    MLR_LOGI("AIR2SPV", "%s: static initializer run: %zu global(s) set", fn_name.c_str(), stores.size());
++    MLR_LOGI("AIR2SPV", "%s: static initializer run: %zu global(s) set, %zu copied", fn_name.c_str(), stores.size(),
++             mod.global_init_alias.size());
+ }
+ 
+ }  // namespace
+diff --git a/runtime/graphics/metal/air_lower.cpp b/runtime/graphics/metal/air_lower.cpp
+index a4bfa64..74d48b9 100644
+--- a/runtime/graphics/metal/air_lower.cpp
++++ b/runtime/graphics/metal/air_lower.cpp
+@@ -362,6 +362,15 @@ void AirLowering::declare_types() {
+ 
+ // Module-level variables: Private globals and threadgroup (Workgroup) memory.
+ void AirLowering::declare_globals() {
++    // Globals the body names, as an operand of any instruction: a global no instruction names is dead, and the shape
++    // of its initializer does not matter (its "not materialized" warning would be noise: No Man's Sky's stageMain has
++    // one [1 x struct] table like that in every variant).
++    std::vector<uint8_t> global_used(mod.values.size(), 0);
++    for (const AirInst& ins : mod.insts) {
++        for (uint32_t a : ins.args) {
++            if (a < global_used.size()) global_used[a] = 1;
++        }
++    }
+     if (fn.stage == ShaderStage::Compute) {
+         std::vector<int32_t> def(mod.values.size(), -1);
+         std::vector<uint32_t> atomic_ptrs;
+@@ -418,7 +427,8 @@ void AirLowering::declare_globals() {
+         if (gv.kind != AirValue::Global) continue;
+         if (gv.name == "llvm.used" || gv.name == "llvm.compiler.used") continue;
+         if (gv.type_id >= mod.types.size() || mod.types[gv.type_id].kind == AirType::Function) continue;
+-        if (gv.init_id == 0 || gv.init_id - 1 >= mod.values.size()) continue;
++        const bool copied = mod.global_init_alias.count(gidx) != 0;
++        if ((gv.init_id == 0 || gv.init_id - 1 >= mod.values.size()) && !copied) continue;
+         if (gv.addrspace == 2 && gv.name.rfind("__air_sampler_state", 0) == 0) {
+             // A constexpr sampler (MSL `constexpr sampler s(...)`): a constant i64 that packs the sampler's settings,
+             // handed to air.sample_* as the sampler argument (listed in !air.sampler_states). First seen: Stray 1.5,
+@@ -446,10 +456,25 @@ void AirLowering::declare_globals() {
+             mod.values[gidx].spv_id = spv.const_u64(slot ? kSmpGpuIdBase + slot : 0);
+             continue;
+         }
+-        const auto& init_v = mod.values[gv.init_id - 1];
++        // A whole-global copy in the static initializer (`store @table, @table2`): the destination takes the source
++        // global's initializer (and its words, if the source got those from a function constant).
++        uint32_t init_gidx = gidx;
++        if (auto al = mod.global_init_alias.find(gidx); al != mod.global_init_alias.end()) {
++            const uint32_t src = al->second;
++            if (src < mod.values.size() && mod.values[src].kind == AirValue::Global &&
++                mod.values[src].type_id == gv.type_id && mod.values[src].init_id != 0 &&
++                mod.values[src].init_id - 1 < mod.values.size()) {
++                init_gidx = src;
++            }
++        }
++        const auto& init_gv = mod.values[init_gidx];
++        if (init_gv.init_id == 0 || init_gv.init_id - 1 >= mod.values.size()) continue;
++        const auto& init_v = mod.values[init_gv.init_id - 1];
+         uint32_t spv_elem_ty = map_type(gv.type_id);
+         uint32_t spv_init = 0;
+-        if (auto ow = mod.global_init_words.find(gidx); ow != mod.global_init_words.end()) {
++        auto ow = mod.global_init_words.find(gidx);
++        if (ow == mod.global_init_words.end()) ow = mod.global_init_words.find(init_gidx);
++        if (ow != mod.global_init_words.end()) {
+             // A function constant (its specialised value, or 0) or a global the static initializer sets
+             // (air_decode.cpp: apply_function_constants / run_static_init).
+             spv_init = const_from_scalar_words(gv.type_id, ow->second);
+@@ -459,7 +484,7 @@ void AirLowering::declare_globals() {
+             }
+         } else if (!init_v.data_words.empty()) {
+             spv_init = const_from_data_words(gv.type_id, init_v.data_words);
+-            if (spv_init == 0) {
++            if (spv_init == 0 && global_used[gidx]) {
+                 MLR_LOGW("AIR2SPV", "%s: global %u initializer (data, type kind %d) not materialized: left uninitialized",
+                          fn.name.c_str(), gidx, gv.type_id < mod.types.size() ? static_cast<int>(mod.types[gv.type_id].kind) : -1);
+             }
+@@ -473,14 +498,45 @@ void AirLowering::declare_globals() {
+             // (frame probes f866 / f935): fs 8e29bf860e32 (a 5-tap blur with a vignette and a fade) read its weights
+             // and offsets from two such tables and wrote 0 over the whole 1280x720 target (pass#105), from a
+             // tonemapped input with mean 0.14 (pass#104): the black world.
+-            const uint32_t init_vid = gv.init_id - 1;
+-            if (init_v.type_id == gv.type_id && init_v.ce_rec_code == 0 && plain_const_tree(init_vid, 0)) {
+-                spv_init = get_val(init_vid);
++            const uint32_t init_vid = init_gv.init_id - 1;
++            uint32_t use_vid = init_vid;
++            // SPIRV-Cross wraps a constant array in a one-member struct (`struct { T m[N]; }`), so a global of an array
++            // type can be initialized by a nest of one-element aggregates around it. Until 2026-12-17 only an
++            // initializer of the global's own type was taken: No Man's Sky's stageMain tables (2331 variants a run,
++            // "aggregate of 1, type kind 7") were left uninitialized and read as zeros.
++            for (int depth = 0; depth < 4; ++depth) {
++                if (use_vid >= mod.values.size()) break;
++                const AirValue& iv = mod.values[use_vid];
++                if (iv.type_id == gv.type_id) break;
++                if (iv.kind != AirValue::Const || iv.ce_rec_code != 0 || iv.elems.size() != 1 ||
++                    iv.elems[0] >= mod.values.size()) {
++                    break;
++                }
++                use_vid = iv.elems[0];
+             }
+-            if (spv_init == 0) {
++            const AirValue& uv = mod.values[use_vid];
++            if (uv.type_id == gv.type_id && uv.ce_rec_code == 0 && plain_const_tree(use_vid, 0)) {
++                spv_init = get_val(use_vid);
++            }
++            if (spv_init == 0 && global_used[gidx]) {
++                // The initializer's nest, in type kinds and element counts (d = it carries data words), so the shape
++                // that still cannot be materialized is visible in one log line.
++                std::string chain;
++                uint32_t cv_id = init_vid;
++                for (int d = 0; d < 6 && cv_id < mod.values.size(); ++d) {
++                    const AirValue& cv = mod.values[cv_id];
++                    chain += std::to_string(cv.type_id < mod.types.size()
++                                               ? static_cast<int>(mod.types[cv.type_id].kind)
++                                               : -1);
++                    chain += "(" + std::to_string(cv.elems.size()) + (cv.data_words.empty() ? "" : "d") + ")";
++                    if (cv.elems.size() != 1) break;
++                    chain += ">";
++                    cv_id = cv.elems[0];
++                }
+                 MLR_LOGW("AIR2SPV", "%s: global %u initializer (aggregate of %zu, type kind %d) not materialized: left "
+-                         "uninitialized", fn.name.c_str(), gidx, init_v.elems.size(),
+-                         gv.type_id < mod.types.size() ? static_cast<int>(mod.types[gv.type_id].kind) : -1);
++                         "uninitialized (chain %s)", fn.name.c_str(), gidx, init_v.elems.size(),
++                         gv.type_id < mod.types.size() ? static_cast<int>(mod.types[gv.type_id].kind) : -1,
++                         chain.c_str());
+             }
+         }
+         if (gv.addrspace == 3 /* threadgroup */ && fn.stage == ShaderStage::Compute) {
+diff --git a/runtime/graphics/metal/air_lower_interface.cpp b/runtime/graphics/metal/air_lower_interface.cpp
+index 696a890..ce727d3 100644
+--- a/runtime/graphics/metal/air_lower_interface.cpp
++++ b/runtime/graphics/metal/air_lower_interface.cpp
+@@ -1539,6 +1539,14 @@ void AirLowering::bind_parameters() {
+             } else if (spv_t == t_u32) {
+                 v.spv_id = spv.alloc_id();
+                 spv.emit_op(169 /* OpSelect */, {spv_t, v.spv_id, b, spv.const_u32(1), spv.const_u32(0)});
++            } else if (spv_t == t_i32) {
++                v.spv_id = spv.alloc_id();
++                spv.emit_op(169 /* OpSelect */, {spv_t, v.spv_id, b, spv.const_i32(1), spv.const_i32(0)});
++            } else if (spv_t == t_f32) {
++                // No Man's Sky's stageMain declares it `float`: 1.0 for a front face. Until 2026-12-17 any type but bool
++                // or uint read as 0, so every back face was shaded as a front one (666 stageMain variants per run).
++                v.spv_id = spv.alloc_id();
++                spv.emit_op(169 /* OpSelect */, {spv_t, v.spv_id, b, spv.const_f32(1.0f), spv.const_f32(0.0f)});
+             } else {
+                 MLR_LOGW("AIR2SPV", "%s: front_facing parameter of unexpected type: reads as 0", fn.name.c_str());
+                 v.spv_id = spv.const_null(spv_t);
+diff --git a/runtime/graphics/metal/air_module.hpp b/runtime/graphics/metal/air_module.hpp
+index 8e02e48..73b959d 100644
+--- a/runtime/graphics/metal/air_module.hpp
++++ b/runtime/graphics/metal/air_module.hpp
+@@ -205,6 +205,9 @@ struct AirModule {
+     // constants (their value, or 0 when undefined) and the globals the module's static initializer (a function in
+     // section "air.static_init", run by Metal when the function is created) stores to, evaluated here.
+     std::unordered_map<uint32_t, std::vector<uint64_t>> global_init_words;
++    // A global whose static initializer is a whole-global copy of another (`store @table, @table2`: an aggregate
++    // table copied into another global): its initializer is the source global's. No Man's Sky's stageMain does this.
++    std::unordered_map<uint32_t, uint32_t> global_init_alias;
+ };
+ 
+ // Decodes the function's bitcode (fn.air_bitcode) into `mod`; false with the reason in out_error.
+diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
+index 43891ea..fe89169 100644
+--- a/runtime/graphics/metal/metal_shaders.hpp
++++ b/runtime/graphics/metal/metal_shaders.hpp
+@@ -492,7 +492,10 @@ bool translate_linked_vertex_to_spirv(
+ //      arrays of textures as parameters, [[texture(64..127)]], varyings without [[user()]] linked by name.
+ // v69 (2026-12-17, No Man's Sky): air.fmin3 / air.fmax3 (their .f16 and .v4f16 forms: the game's stageMain fragment
+ //      shaders failed to translate and drew nothing, a black screen) and a wider value stored into a 16-bit local.
+-constexpr uint32_t kShaderCacheVersion = 69;
++// v70 (2026-12-17, No Man's Sky): a global's initializer wrapped in a one-member aggregate (SPIRV-Cross's constant
++//      arrays: "aggregate of 1, type kind 7" left uninitialized, 676 stageMain variants a run), a static initializer's
++//      whole-global copies (their destination takes the source's initializer), and [[front_facing]] as int or float.
++constexpr uint32_t kShaderCacheVersion = 70;
+ 
+ // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
+ // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +

@@ -320,7 +320,65 @@ returned `brightness min 0 avg 0 max 0` even though `VS/FS[1..3]` were bound and
    whether `g_writes` continues growing past 360 in the menu or needs nested reflection methods
    (`arrayType` / `structType` / `textureReferenceType` / `pointerType`).
 
-## 11. Reproducing
+## 11. Round four — the picture is real, and "cannot land" was long loads, not a gate
+
+Player session `2026-12-17_095008` (Steam/Game Mode, build from `0001`–`0014`): **the mode-select menu
+is visible, the intro warp plays, the first planet arrives and the player walks on it.** The 8x8 `Flash
+probe` reading 0 in item 1 above was the dark starfield the whole time (the probe's Rec.709 luma of a
+near-black sky), not a second binding gap: the frame's own draws are accounted for and the planet holds
+**29.9–30.0 fps, 2308 draws/frame, GPU 40–50 %** (`Frame pacing`, run `2026-12-17_100403`).
+
+What looked like "the game will not let the user land" is the **first-use loading stalls on the main
+thread**, every one of them inside the engine's synchronous resource path (symbolized against the
+1.17 M-symbol Mach-O):
+
+| Stall | Stack (bottom → top) | What it is |
+| --- | --- | --- |
+| 3.28 s, 11.40 s (`09:06`) | `cGcApplicationGameModeSelectorState::Update` → `cGcGameState::Prepare` → `cGcPlayerFleetManager::Construct` → `EngineUtils::LoadResourcesFromDisk` → `cEgTextureResource::Load` → `LoadFromDds` → `cTkTextureBase::LoadDDS` → **`cTkTexture::CommitMemoryDownToMip`** | DDS textures uploaded synchronously (mip chain committed on the game thread) |
+| 7.30 s (`09:45`) | same `LoadResourcesFromDisk` → `cEgRenderer::ProcessInFlightMaterials` → **`cEgMaterialResource::AllocateUniformBuffers`** (reached from `cGcPlayer::Construct` → `cGcPlayerWeapon::Construct` → `cGcNGuiLayer::LoadMetadata` → `cTkNGui::LoadImageFile`) | the player's weapon/NGui materials allocated at construction |
+| 4.67 s (`10:04`) | *"Frame stall: … (a pipeline compile is in progress)"*, frame 4402, during the descent | a render pipeline compiled at its first draw |
+
+All three are one-time and complete; the run then reaches 30 fps. So the follow-ups are performance, not
+correctness: (a) let the pipeline compile off the draw (Machlator already has a background compile
+governor: this one was requested inline), (b) the DDS/material upload path is the largest single stall
+and is worth profiling next.
+
+### Two more engine-facing gaps fixed in this round (`0015`, `0016`)
+
+- `+[NSHost currentHost]` did not exist at all (`UNRESOLVED ObjC class … NSHost: placeholder NSObject
+  subclass`, every message nil). No Man's Sky asks for it while it builds its device identity, so the
+  host/address strings it sends with its account and telemetry requests were empty. `0015` implements
+  the class (name `machlator` / `Machlator`, loopback addresses).
+- `[[front_facing]]` was read as `bool`/`uint` only and NMS declares it `float`: **666** `stageMain`
+  variants a run shaded every back face as a front one (`reads as 0`). `0016` accepts int and float.
+- The static initializer handled scalar globals only, so NMS's `constant` tables were left at their
+  declared initializers, and those were not materialized either when wrapped in a one-member aggregate
+  (`global 0 initializer (aggregate of 1, type kind 7)`, **2331** variants a run; the nest is
+  `7(1) > 9(3)`, an array of one struct of three). `0016` unwraps such nests down to the global's type,
+  records whole-global copies (`store @table, @table2` → `AirModule::global_init_alias`) so the static
+  initializer now runs for 1141 variants a run instead of refusing, and only warns for globals the body
+  actually names (the `global 0` table above is dead in every variant). Shader cache **v70**.
+
+### Still open after this round
+
+- **The game has no network** — so "can't reach the Hello Games servers" is real, and it is not
+  `NSHost`: `frameworks_net.inl` sends every `NSURLConnection`/libcurl request to a host provider that
+  only `android-app/…/jni_bridge.cpp` installs (`set_host_net(&host_http, &host_trust)`); the Linux
+  launcher never does, so every request fails `-1009 "the launcher gave this runtime no network"` and
+  every `SecTrust` check fails. A Linux provider needs an HTTP client with TLS, and the cross image
+  (`machlator-linux-cross:3`) has neither libcurl nor OpenSSL headers: that is its own project (add
+  libcurl to the image, implement `host_http`/`host_trust` in `linux/host/`, then `set_host_net`).
+- **No save has ever been written**: in a four-minute session that reached the planet and walked, the
+  game wrote only `SETTINGS/*.mxml` (5–7 writes each) and *probed* the save slots 281 times
+  (`stat failed` on `save1…save9`), never opening `st_<id>/save*.hg` for writing. NMS autosaves on
+  specific triggers (entering/leaving the ship, beacons, milestones), so this may be "no save point was
+  reached" — but it must be watched: if a save point does not write, progress is lost.
+- `-[MlrMTLRenderCommandEncoder useHeaps:count:]` (residency hint), `-[<no class> init]`
+  (`MTLResidencySetDescriptor`, weak import), `-[ForgeNSWindow invalidateRestorableState]` and
+  `+[NSHost currentHost]` were the only unimplemented selectors in the run; the first three answer
+  correctly by doing nothing.
+
+## 12. Reproducing
 
 ```bash
 # the game, with the diagnostics (workstation):

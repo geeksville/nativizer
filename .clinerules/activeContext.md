@@ -86,6 +86,30 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-17 (later 8): **`mac-experiment` — No Man's Sky is *playable*: menu, intro warp and the first planet,
+  walkable.** The "the game won't let me land" report was **first-use main-thread loading**, not a gate — every
+  stall symbolized against the game's 1.17 M symbols: `cTkTexture::CommitMemoryDownToMip` under `LoadDDS` (3.3 s
+  and 11.4 s), `cEgMaterialResource::AllocateUniformBuffers` under `ProcessInFlightMaterials` (7.3 s, reached
+  from `cGcPlayer::Construct` → `cGcPlayerWeapon::Construct` → `cGcNGuiLayer::LoadFromMetadata` →
+  `cTkNGui::LoadImageFile`), and a render pipeline compiled at its first draw during the descent (4.7 s). The
+  planet then holds **29.9–30.0 fps, 2308 draws/frame, GPU 40–50 %**. The earlier 8×8 `Flash probe` "still 0" was
+  the dark starfield (the probe's blind spot), not a second gap. Two new patches, both validated off-Steam:
+  **`0015`** implements `NSHost` (`+currentHost`, `-name`, `-addresses`, …) — the class did not exist
+  (`UNRESOLVED ObjC class … NSHost: placeholder`, every message nil) and NMS asks for it while building its
+  device identity; **`0016`** (a) unwraps a constant table's one-member aggregate initializer down to the global's
+  type (NMS's nest `7(1) > 9(3)`; 2331 variants a run were left uninitialized), (b) lets the static initializer
+  record whole-global copies (`store @table, @table2` → `AirModule::global_init_alias`) so it now *runs* for 1141
+  variants instead of refusing, (c) warns only for globals the body actually names (NMS's `global 0` is dead),
+  (d) reads `[[front_facing]]` as int/float too (666 variants shaded back faces as front). Shader cache **v70**.
+  Two findings that outlive this round: **the runtime has no host network on Linux** — only the Android app
+  installs `set_host_net`, so every NMS/PlayFab request is `-1009 "the launcher gave this runtime no network"`
+  (a Linux `host_http`/`host_trust` needs libcurl+TLS, and `machlator-linux-cross:3` has neither header), and
+  **no save has ever been written** (281 save-slot `stat`s, only `SETTINGS/*.mxml` written — NMS autosaves on
+  specific triggers, so watch a save point before calling it a bug). Harness lessons (now in the skill): a run started
+  over ssh dies with the session (logind kills the scope) — `setsid` was not enough, `systemd-run --user --unit=…`
+  survives; `pgrep -f '<pattern>'` matches its own ssh command line; and `pgrep -x machlator` never matches because the
+  game renames its main thread (`comm` = `MainThread`) — list instances with `ps -eo pid,args | grep machlator-dev/machlator`.
+
 - 2026-12-15 (later 3): **Eden Crafters fixed on device — the cure is a *pair* of changes to
   Mesa freedreno.** The crash is a use-after-free of `fd_submit` and its two BO hash tables,
   raced by the threaded-context worker (`gdrv0`). Both halves were built and tested
