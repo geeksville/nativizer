@@ -628,6 +628,15 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   defines the native-vs-FEX procedure and `doc/benchmarks.md` is the single
   record (game → device → dated entry). Use `just compare-reports` for the
   tables; only deltas above the skill's thresholds count.
+- **System-library work on the target is a skill**: `.clinerules/skills/target-container-build/`
+  covers building/patching/sanitising a driver or runtime library in a **Fedora
+  podman container on the device** (the target has no compiler and no gdb, `/usr` is
+  immutable) against a persistent `$HOME` tree, loading it with
+  `LD_LIBRARY_PATH`/`LIBGL_DRIVERS_PATH` instead of installing it, keeping logs off
+  `/tmp` (RAM-backed tmpfs), the `pkill -f` self-match trap, and reclaiming the big
+  trees/cores/images afterwards. Reference tools: `tools/mesa-sym-build.sh`,
+  `tools/mesa-instrument-*.py`, `tools/armada-proton-build.sh`; worked example
+  `doc/plans/eden-fex-crash.md`.
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
 - **Every new library root under `swapper/native-overrides/` gets a licensing
   `README.md`** (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub` are the
