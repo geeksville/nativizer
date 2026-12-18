@@ -1,9 +1,11 @@
 # patches/common — general Darwin & Foundation fixes for Machlator
 
-Standalone, game-agnostic fixes on top of upstream Machlator (`5de3795`), applied by
-`tools/build-machlator.sh` alongside `patches/nms/` and `patches/lensisland/`. Every
-patch here is independent of any specific game and ready to be upstreamed to
-`K1rAQu/Machlator`.
+Standalone, game-agnostic fixes on top of upstream Machlator (`5de3795`, upstream
+`main`), applied by `tools/build-machlator.sh` alongside `patches/nms/` and
+`patches/lensisland/`. Every patch here is independent of any specific game and
+ready to be upstreamed to `K1rAQu/Machlator`. (The dev build's base is that same
+commit plus open PR [#71](https://github.com/K1rAQu/Machlator/pull/71), the Vela
+FSR 4 upscaler; these patches apply on either.)
 
 | Patch | What it fixes |
 | --- | --- |

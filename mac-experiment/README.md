@@ -61,6 +61,11 @@ depot; the game's own `FullLog.txt`/`No Man's Sky.log` are the only exceptions
 - Every claim must be reproducible with one command and a log in
   `artifacts/runs/<timestamp>/`.
 - No PII (SteamIDs) and no game files in `recon/` or in upstream reports.
+- The **dev base** is the submodule branch `upstream-pr71` = upstream `main`
+  `5de3795` + [PR #71](https://github.com/K1rAQu/Machlator/pull/71) (the game's
+  MetalFX temporal scaler through Vela's FSR 4, opt-in with `MLR_VELA_FSR4=1`),
+  so the build script takes it as the base with no `--base` argument. Re-pin and
+  drop the local branch once upstream merges #71.
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.
