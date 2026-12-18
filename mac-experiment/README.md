@@ -85,9 +85,10 @@ run did is in its log: `Vela FSR 4: device prepared by the provider …` when it
 - Every claim must be reproducible with one command and a log in
   `artifacts/runs/<timestamp>/`.
 - No PII (SteamIDs) and no game files in `recon/` or in upstream reports.
-- The **dev base** is upstream `main` (the submodule's `upstream-main` branch, currently `8c5a585`
-  — 0.4.74 plus the merged NMS series, PRs #65/#67/#73, and the Vela FSR 4 PR #71), so the build
-  script takes it as the base with no `--base` argument.
+- The **dev base** is `upstream-pr77` (`7bcae60` = upstream `main` `8c5a585`, 0.4.74 +
+  [PR #77](https://github.com/K1rAQu/Machlator/pull/77) OpenGL-over-host-EGL), so the build
+  script takes it as the base with no `--base` argument. Patches applied on top:
+  `patches/common/` (9) and `patches/jvm/` (2).
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.
