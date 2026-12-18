@@ -55,8 +55,8 @@ themselves live in `mac-experiment/patches/`.
 
 | Script | The patch it produced |
 | --- | --- |
-| `fix_r1.py`, `fix_padtype.py`, `fix_padtype2.py`, `fix_padtype3.py` | R1 (controller glyphs): `-productCategory` hands back the constant object, and the Steam Input type wrapper with its later revisions → `patches/nms/fixes/0014`, `0015` |
-| `fix_0005.py` | Trims `patches/nms/debug/0005` to the "one report per signal" change |
+| `fix_r1.py`, `fix_padtype.py`, `fix_padtype2.py`, `fix_padtype3.py` | R1 (controller glyphs): `-productCategory` hands back the constant object, and the Steam Input type wrapper with its later revisions → the patches that became upstream PR #65's `fixes/0014`, `0015` |
+| `fix_0005.py` | Trimmed the "one report per signal" change out of a patch that had grown two changes (upstream now) |
 | `fix_swapclear.py` | Reads `MACHLATOR_SWAP_CLEAR` once (`env_flag`) instead of per colour attachment of every swapchain pass |
 | `strip_hunk.py` | Keep only the listed hunks of a patch: `./strip_hunk.py <patch> <target-file> <comma-separated hunk numbers> <out>` — used to split a patch that had grown two changes |
 | `strip_patch.py` | Drop every hunk for one target file out of a multi-file patch |

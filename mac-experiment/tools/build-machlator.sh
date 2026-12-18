@@ -58,13 +58,13 @@ git -C "$src" add -A
 git -C "$src" commit -qm "machlator $base7 (upstream) baseline"
 if [ "$apply_patches" = 1 ]; then
   shopt -s nullglob
-  # One series per origin: patches/<name>/{fixes,optimize,debug}/NNNN-*.patch, applied in that order.
-  # Only patches/common/ is left — the NMS series (fixes/optimize/debug) and the Len's Island fix
-  # are upstream now (see patches/nms/README.md) — so a dev build is upstream main + those
+  # Every series under patches/<name>/{fixes,optimize,debug}/NNNN-*.patch, applied in that order.
+  # patches/common/ is the only one left — the NMS series (fixes/optimize/debug) and the Len's Island
+  # fix are upstream now (see patches/nms/README.md) — so a dev build is upstream main + those
   # game-agnostic Darwin/Foundation fixes.
-  game_dirs=("$exp"/patches/nms/)
+  game_dirs=()
   for d in "$exp"/patches/*/; do
-    case "$(basename "$d")" in nms) ;; *) game_dirs+=("$d") ;; esac
+    game_dirs+=("$d")
   done
   patches=()
   for d in "${game_dirs[@]}"; do

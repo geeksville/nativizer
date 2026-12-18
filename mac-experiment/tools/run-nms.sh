@@ -49,7 +49,7 @@ if [ "$VELA" != on ]; then
   # keep them out of the baseline unless asked for.
   export DISABLE_VELA_NPU=1 DISABLE_VELA_NPUSR=1
 fi
-# A runtime built from patches/nms/ reports a guest-handled fatal signal before the
+# A runtime with MACHLATOR_TRACE_SIGNALS (merged upstream) reports a guest-handled fatal signal before the
 # guest's own crash handler runs (tools/build-machlator.sh, Stage 1).
 [ "$TRACE_SIGNALS" = 1 ] && export MACHLATOR_TRACE_SIGNALS=1
 # The launcher's perf diagnostics (GPU profiling, driver stats, the present brightness probe): MACHLATOR_PERF_DIAG=1
