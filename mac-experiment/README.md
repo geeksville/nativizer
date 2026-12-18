@@ -16,15 +16,13 @@ currently showing a black screen.
 | `recon/01-baseline-triage-2026-12-17.md` | What the first evening found: the symbolized crash stack, the deadlocking guest handler, what was excluded (Vela, Steam chain, driver) |
 | `recon/02-fault-2026-12-17.md` | **Stage 1 result**: the runtime's own fault report and its symbolization — the SIGSEGV is in `mlr_objc_lookup_imp` (objc dispatch), `cur->methods.find("level")` on a class pointer the runtime never created; **Stage 2**: the four fixes and what the logs then showed (the window was freed) |
 | `recon/03-boot-log.md` | Stage 3's iteration log: every blocker between "no longer crashes" and the menu; the open one is the startup stall |
-| `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself), split into `fixes/` (`pr-nms-boots`) and `debug/` (`pr-nms-debug`); `README.md` there tracks both, with the reviewer's feedback applied |
-| `patches/lensisland/` | Len's Island (1335830), a **Unity/Mono** target — the second game, whose series is applied after `patches/nms/`; see `patches/lensisland/README.md` and `recon/05-lens-island-crash-2026-12-17.md` |
+| `patches/nms/` | The record of the engine-fix series that is now **merged upstream** — PRs [#65](https://github.com/K1rAQu/Machlator/pull/65) (`fixes/`), [#67](https://github.com/K1rAQu/Machlator/pull/67) (`debug/`), [#73](https://github.com/K1rAQu/Machlator/pull/73) (`optimize/`); nothing is applied from here any more. See `patches/nms/README.md` |
 | `patches/common/` | General Darwin/CoreFoundation/Foundation fixes that apply standalone on upstream `main` and benefit all games (`dladdr`, `___clear_cache`, `MAP_JIT` reservation tracking, mutable `CFString` + encoding handling, `Info.plist` `<array>` parsing, `NSBlockOperation`); see `patches/common/README.md` |
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
-| `tools/build-machlator.sh` | Builds an **unstripped** runtime from the submodule + `patches/nms/` in upstream's cross image; `--install` adds it as the `machlator-dev` compat tool |
+| `tools/build-machlator.sh` | Builds an **unstripped** runtime from the submodule + `patches/common/` in upstream's cross image; `--install` adds it as the `machlator-dev` compat tool |
 | `tools/build-vela-fsr4.sh` | Builds **Vela's FSR 4 provider for aarch64** (`libvela_fsr4.so`, what upstream PR #71's `kImplVela4` loads) from Vela's `provider/` sources; `--install` stages the library and its `fsr411` asset bundle where Machlator looks for them |
-| `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself) |
 | `machlator/` | Upstream submodule — read-only for us |
 | `artifacts/` | Git-ignored run logs, symbolized stacks, builds |
 
@@ -39,7 +37,7 @@ tools/nms.sh symbolize 0x3171108 0x3debf4
 #   0x3171108 -> -[WindowNotificationHelper initialize:]+0x1ec
 #   0x3debf4  -> HandleSignal(int)+0x188
 
-# a runtime that reports a guest-handled fault (patches/nms/debug/0001), unstripped, as
+# a runtime that reports a guest-handled fault (MACHLATOR_TRACE_SIGNALS, merged upstream), unstripped, as
 # the "Machlator DEV (macOS arm64)" compat tool; then run it with the trace on
 tools/build-machlator.sh --install
 TRACE_SIGNALS=1 \
@@ -57,7 +55,7 @@ depot; the game's own `FullLog.txt`/`No Man's Sky.log` are the only exceptions
 
 ## Vela's FSR 4 provider (opt-in)
 
-Upstream PR #71 gives the MetalFX temporal scaler a fifth implementation (`kImplVela4`): the game's colour, depth
+[Merged PR #71](https://github.com/K1rAQu/Machlator/pull/71) gives the MetalFX temporal scaler a fifth implementation (`kImplVela4`): the game's colour, depth
 and motion images go to Vela's FSR 4.1.1 provider, loaded from a native `libvela_fsr4.so`. It is off unless
 `MLR_VELA_FSR4=1`, and falls back to FSR 3.1 for a frame when the provider cannot run.
 
@@ -83,15 +81,13 @@ run did is in its log: `Vela FSR 4: device prepared by the provider …` when it
 ## Ground rules
 
 - The submodule is **never patched in place**; our changes live in
-  `patches/nms/` and are applied by the build script of the stage that needs them.
+  `patches/common/` and are applied by `tools/build-machlator.sh`.
 - Every claim must be reproducible with one command and a log in
   `artifacts/runs/<timestamp>/`.
 - No PII (SteamIDs) and no game files in `recon/` or in upstream reports.
-- The **dev base** is the submodule branch `upstream-pr71` = upstream `main`
-  `5de3795` + [PR #71](https://github.com/K1rAQu/Machlator/pull/71) (the game's
-  MetalFX temporal scaler through Vela's FSR 4, opt-in with `MLR_VELA_FSR4=1`),
-  so the build script takes it as the base with no `--base` argument. Re-pin and
-  drop the local branch once upstream merges #71.
+- The **dev base** is upstream `main` (the submodule's `upstream-main` branch, currently `8c5a585`
+  — 0.4.74 plus the merged NMS series, PRs #65/#67/#73, and the Vela FSR 4 PR #71), so the build
+  script takes it as the base with no `--base` argument.
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.

@@ -58,10 +58,10 @@ git -C "$src" add -A
 git -C "$src" commit -qm "machlator $base7 (upstream) baseline"
 if [ "$apply_patches" = 1 ]; then
   shopt -s nullglob
-  # One series per game: patches/<game>/{fixes,optimize,debug}/NNNN-*.patch. The shared engine series
-  # (patches/nms) lands first; every other game's series then builds on it (e.g. patches/lensisland
-  # fixes the Steam Input wrapper that patches/nms/fixes/0015 adds). Within a game: fixes/ (engine
-  # fixes), then optimize/ (general GPU/translator optimizations), then debug/ (the MACHLATOR_* switches).
+  # One series per origin: patches/<name>/{fixes,optimize,debug}/NNNN-*.patch, applied in that order.
+  # Only patches/common/ is left — the NMS series (fixes/optimize/debug) and the Len's Island fix
+  # are upstream now (see patches/nms/README.md) — so a dev build is upstream main + those
+  # game-agnostic Darwin/Foundation fixes.
   game_dirs=("$exp"/patches/nms/)
   for d in "$exp"/patches/*/; do
     case "$(basename "$d")" in nms) ;; *) game_dirs+=("$d") ;; esac
