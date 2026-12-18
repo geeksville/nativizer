@@ -7,6 +7,19 @@ game and ready to be sent to `K1rAQu/Machlator`; as of `8c5a585` none of them is
 `___clear_cache` symbol registration and the `CFString` encoding handling, for instance, are still
 missing there.
 
+**PR branch.** The whole series is the fork branch **`pr-zomboid`** on `geeksville/Machlator`, based
+on upstream `main` (`6fd0014`) so the PR's diff is only these eleven commits and the branch merges
+straight into `main` with **no conflicts**. Ask the maintainer to merge **PR #77**
+(`virtudude:opengl-main`, `98fd307`, "graphics: OpenGL games draw through the host's GL") **first** —
+that is a functional dependency (Project Zomboid draws through the OpenGL framework #77 adds), not a
+git one: an earlier `pr-zomboid` was based on #77's head and then carried #77 into the PR, which
+conflicts with `main`'s Steam-Cloud work in `runtime/game/game_runner.cpp` (the same conflict #77
+itself has when it merges into today's `main`: `steam_cloud.hpp` vs `gl_api.hpp` includes). Verified:
+every patch `git am`s cleanly onto both `98fd307` and `6fd0014`; the series merges **without
+conflicts** into today's `main` and into `main` with #77 merged in; and it builds (`120/120`, `122/122`
+with #77). Upstream PR #78 (already merged) added its own `_CFBundleCopyResourcesDirectoryURL`, so
+`0009`'s copy is a harmless duplicate registration once both are in `main`.
+
 | Patch | What it fixes |
 | --- | --- |
 | `fixes/0001-darwin-implement-dladdr-from-the-guest-image-range-t.patch` | Implement `darwin_dladdr()` from `DyldRuntime::find_image_for_address()` (with host `dladdr()` fallback) instead of returning 0, so self-locating dylibs/plugins/launchers get a real `dli_fname` and `dli_fbase` |
