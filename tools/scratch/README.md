@@ -29,6 +29,7 @@ Conventions:
 | `sym.py` | Symbolize fixed (module, offset) frames against Mach-O images through `mac-experiment/tools/symbolize.py`; `MLR_BIN_DIR=…` overrides the image directory (the default is that investigation's `/tmp/lens/bin`) and the `frames` list is that crash's — edit it for another |
 | `readcore.py` | Read a mapped address out of an ELF core dump (`MLR_CORE=<core> ./readcore.py 0xADDR N`); it also provides the `read(va, n)` that `disarm.py` / `extract.py` import. The 1.8 GB core it was written for is not in the repo — `tools/core-dump-map.py` is the general version |
 | `disarm.py` / `extract.py` | Disassemble / dump the bytes at an address in that core |
+| `pfdis.py` / `pfdump.py` | Scan / dump the PlayFab Party macOS framework binary's Mach-O load commands (`__TEXT`/`__DATA` layout, sections, symbols) — written to find the symbol and string behind NMS's PlayFab crash |
 
 `macho_*.py`, `disarm2.py`, `disasm_macho.py`, `gc*.py` need `capstone`:
 `python3 -m venv /tmp/venv && /tmp/venv/bin/pip install capstone`.
@@ -43,6 +44,8 @@ Conventions:
 | `ctrl-thronefall.sh` | The control run for the black-screen work: a Unity macOS game under the same `machlator-dev`, with the present-brightness probe |
 | `build-corpus.sh` | Builds the AIR-corpus tool for aarch64 in the Machlator cross image (it runs on the Odin 3, not under qemu) |
 | `odin-cleanup.sh` | One-shot cleanup of debug leftovers on `odin3` (build trees, the Eden core, oversized logs); safe to re-run |
+| `probe-run.sh` | NMS run that lets the built-in frame probe sample one frame ~22 s in (`MACHLATOR_PERF_DIAG=1`) and prints the brightness it read from the present drawable |
+| `texdump-run.sh` | NMS run with `machlator_texdump`: dumps the textures the final composite shader reads |
 
 ## Patch authoring (`fix_*`)
 
@@ -55,9 +58,35 @@ themselves live in `mac-experiment/patches/`.
 | `fix_r1.py`, `fix_padtype.py`, `fix_padtype2.py`, `fix_padtype3.py` | R1 (controller glyphs): `-productCategory` hands back the constant object, and the Steam Input type wrapper with its later revisions → `patches/nms/fixes/0014`, `0015` |
 | `fix_0005.py` | Trims `patches/nms/debug/0005` to the "one report per signal" change |
 | `fix_swapclear.py` | Reads `MACHLATOR_SWAP_CLEAR` once (`env_flag`) instead of per colour attachment of every swapchain pass |
+| `strip_hunk.py` | Keep only the listed hunks of a patch: `./strip_hunk.py <patch> <target-file> <comma-separated hunk numbers> <out>` — used to split a patch that had grown two changes |
+| `strip_patch.py` | Drop every hunk for one target file out of a multi-file patch |
+| `rewrite_watchdog.py` | Rewrites the guest-handler watchdog block in `darwin_signals.cpp` after `git am` (its replacement source was `/tmp/watchdog_block.cpp.txt`) |
 
 ## JVM harness
 
 | Script | What it does |
 | --- | --- |
 | `oom.sh` | `-XX:OnOutOfMemoryError` hook for a Java game (Project Zomboid): SIGQUITs the process so every Java thread's stack is dumped and the frame raising the OutOfMemoryError is named. It is a script because the option's value may not contain spaces |
+
+## Eden Crafters — a Windows-Java game under Proton/FEX (device-side)
+
+Pulled back from `odin3:~/nativizer/` (2026-12-18). These are the experiment variants used to find out
+whether Eden's crash was the game, FEX or wine (`doc/plans/eden-fex-crash.md`); they run on the device and
+write nothing into the depot.
+
+| Script | The variant it runs |
+| --- | --- |
+| `run-dut.sh` | The base device-under-test runner: Eden's stock Steam launch (Proton 11 ARM64 / FEX) through nativizer's `--fex-debug` capture |
+| `run-dut-stock.sh` | The same, with the **unfixed** GL stack (stock Mesa), for crash-stack capture |
+| `run-dut-mesafix.sh` | The same, with the locally built fixed Mesa GL stack (`LD_LIBRARY_PATH` to the built `libgallium`) |
+| `run-dut-clean.sh` | The same, from a clean environment with no preloaded probes |
+| `run-dut-sym.sh` | The same, with symbolised wine/FEX libraries so a core's frames can be named |
+| `eden-fex-debug.sh` | The `nativizer --fex-debug` capture on its own |
+| `eden-agentjava.sh` / `eden-agentjava-errlog.sh` | With `-javaagent` (the ExitDumpAgent) so the JVM's exit path is recorded, with and without the game's own error log |
+| `eden-agentpath.sh` | With `-agentpath` instead of `-javaagent` |
+| `eden-exitdump.sh` | With the exit probe: dumps what the process did before it stopped |
+| `eden-jfr.sh` | With Java Flight Recorder writing a recording |
+| `eden-native.sh` | The **native ARM64** A/B (no Proton, no FEX): the depot with an ARM64 JVM / LWJGL payload swap |
+| `eden-clean.sh` | A clean baseline of the stock launch |
+| `probe-guest.sh` | The deterministic `CpuProbe` under the *same* Proton/FEX chain, using the depot's Windows JVM instead of `EdenCrafters.exe` (no window, no clicks, no Steam) |
+| `probe-matrix.sh` | A matrix of `java.exe` variants through the stock chain under a pty, answering whether *any* Java program survives that path |
