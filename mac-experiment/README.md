@@ -23,6 +23,7 @@ currently showing a black screen.
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
 | `tools/build-machlator.sh` | Builds an **unstripped** runtime from the submodule + `patches/nms/` in upstream's cross image; `--install` adds it as the `machlator-dev` compat tool |
+| `tools/build-vela-fsr4.sh` | Builds **Vela's FSR 4 provider for aarch64** (`libvela_fsr4.so`, what upstream PR #71's `kImplVela4` loads) from Vela's `provider/` sources; `--install` stages the library and its `fsr411` asset bundle where Machlator looks for them |
 | `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself) |
 | `machlator/` | Upstream submodule — read-only for us |
 | `artifacts/` | Git-ignored run logs, symbolized stacks, builds |
@@ -53,6 +54,26 @@ Environment: `MAC_HOST` (default `odin3`), plus `SECS`, `DEBUG=0|1`, `VELA=on|of
 and `MACHLATOR_BIN` for a development build. Nothing is written into the game
 depot; the game's own `FullLog.txt`/`No Man's Sky.log` are the only exceptions
 (the game creates them itself).
+
+## Vela's FSR 4 provider (opt-in)
+
+Upstream PR #71 gives the MetalFX temporal scaler a fifth implementation (`kImplVela4`): the game's colour, depth
+and motion images go to Vela's FSR 4.1.1 provider, loaded from a native `libvela_fsr4.so`. It is off unless
+`MLR_VELA_FSR4=1`, and falls back to FSR 3.1 for a frame when the provider cannot run.
+
+Vela's plugin ships that provider **only as a Windows DLL** (for OptiScaler) and reaches the NPU through its own
+Vulkan *layer*, so Machlator's library has to be built here: `tools/build-vela-fsr4.sh --install` builds it and
+stages it — with the `fsr411` shader/model bundle — in Vela's plugin directory, one of the three places
+`vela_fsr4.hpp` looks.
+
+| Launch option | What runs the network |
+| --- | --- |
+| `MLR_VELA_FSR4=1 %command%` | the **GPU** (the provider's own compute) |
+| `MLR_VELA_FSR4=1 VELA_NPU=1 %command%` | the **Hexagon NPU**: `VELA_NPU=1` is what makes Vela's implicit layer `VK_LAYER_VELA_npu` load (its manifest sits in `~/.local/share/vulkan/implicit_layer.d/` and is enabled only by that variable) and hand the network to `fsr4npud` |
+
+`VELA_NPUSR` / `VELA_NPUFG` enable Vela's other layers (super-resolution, frame generation) and `DISABLE_VELA_*`
+turn them off. What a run did is in its log: `Vela FSR 4: device prepared by the provider …` when it was loaded
+and accepted the device, `Vela FSR 4 not loaded: …` / `… refused this device …` when it was not.
 
 ## Ground rules
 
