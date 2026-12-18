@@ -1,7 +1,7 @@
-From 73286856b1ac9a47029b6c6fb12ba7f62b57bb2b Mon Sep 17 00:00:00 2001
+From 49f62d92a2b5d377b58493037b40dc4d6b21fb63 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 16:10:03 -0800
-Subject: [PATCH 19/19] objc: isolate duplicate guest ObjC classes defined in
+Subject: [PATCH 19/20] objc: isolate duplicate guest ObjC classes defined in
  multiple Mach-O images
 
 When two distinct guest Mach-O images statically embed different versions
@@ -90,6 +90,3 @@ index cb5efe8..150177c 100644
                  {
                      // Both views of the map change together (normalize_class reads the lock-free one on the new
                      // paths, g_raw_class_map on the legacy paths).
--- 
-2.56.1
-

@@ -1,7 +1,7 @@
-From 57f7e7898b1e42cdead704709b648482dab88df4 Mon Sep 17 00:00:00 2001
+From 99b048e115637054b2560fe3a596e51a9f495899 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:28:28 -0800
-Subject: [PATCH] metal: depth state and the swapchain pass's clears in the
+Subject: [PATCH 6/7] metal: depth state and the swapchain pass's clears in the
  log, MACHLATOR_NO_DEPTH
 
 A black frame whose 638 draws are all recorded can be one of two things: fragments the
@@ -231,6 +231,3 @@ index 13fd386..c0dd293 100644
      v.depth_cmp = static_cast<uint8_t>(ds.depth_cmp & 7);
      v.stencil_test = (has_s && (ds.front.active() || ds.back.active())) ? 1 : 0;
      const StencilFace* faces[2] = {&ds.front, &ds.back};
--- 
-2.56.1
-

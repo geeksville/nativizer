@@ -1,7 +1,7 @@
-From f9d38b2e2e0aacf40150dfa9fc3be0de6bb69567 Mon Sep 17 00:00:00 2001
+From db8c5fe2614a9fa16d8885dfe1dc64f966cd7bee Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:00:19 -0800
-Subject: [PATCH] linux: MACHLATOR_PERF_DIAG reaches the launcher's perf
+Subject: [PATCH 4/7] linux: MACHLATOR_PERF_DIAG reaches the launcher's perf
  diagnostics
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -28,10 +28,10 @@ Found with No Man's Sky (macOS) under Machlator on an AYN Odin 3: the game runs
  1 file changed, 6 insertions(+)
 
 diff --git a/linux/host/host_main.cpp b/linux/host/host_main.cpp
-index fd47c41..6f16181 100644
+index 964d40f..30091f3 100644
 --- a/linux/host/host_main.cpp
 +++ b/linux/host/host_main.cpp
-@@ -296,6 +296,12 @@ int main(int argc, char** argv) {
+@@ -297,6 +297,12 @@ int main(int argc, char** argv) {
          const unsigned long long v = std::strtoull(mb, nullptr, 10);
          if (v > 0) darwin_set_reported_memory(static_cast<uint64_t>(v) << 20);
      }
@@ -44,6 +44,3 @@ index fd47c41..6f16181 100644
  
      std::fprintf(stderr, "machlator: %s (%s) %ux%u, data %s, log %s\n", bundle.c_str(), id.c_str(), cfg.width,
                   cfg.height, data_dir.c_str(), log_file.c_str());
--- 
-2.56.1
-

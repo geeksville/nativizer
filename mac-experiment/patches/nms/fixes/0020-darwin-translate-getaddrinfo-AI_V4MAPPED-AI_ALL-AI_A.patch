@@ -1,7 +1,7 @@
-From 0974452b9ba4f831a677de67395c9faac60510fe Mon Sep 17 00:00:00 2001
+From b2364a7970f4a4f20ef14e3c42e324467a899e34 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 16:37:13 -0800
-Subject: [PATCH] darwin: translate getaddrinfo
+Subject: [PATCH 20/20] darwin: translate getaddrinfo
  AI_V4MAPPED/AI_ALL/AI_ADDRCONFIG/EAI_* and NSURL resourceSpecifier
 
 PlayFab Party (XRNM) opens a dual-stack AF_INET6 UDP socket with
@@ -31,10 +31,10 @@ back to Darwin's BSD values, and implement -[NSURL resourceSpecifier]
  2 files changed, 110 insertions(+), 31 deletions(-)
 
 diff --git a/runtime/darwin/darwin_libsystem_ext.cpp b/runtime/darwin/darwin_libsystem_ext.cpp
-index 64212bc..1de549e 100644
+index 228a3fa..988fe9f 100644
 --- a/runtime/darwin/darwin_libsystem_ext.cpp
 +++ b/runtime/darwin/darwin_libsystem_ext.cpp
-@@ -1935,9 +1935,16 @@ int accept_impl(int fd, void* addr, socklen_t* len) {
+@@ -1960,9 +1960,16 @@ int accept_impl(int fd, void* addr, socklen_t* len) {
      return gc;
  }
  
@@ -54,7 +54,7 @@ index 64212bc..1de549e 100644
  struct DarwinAddrinfo {
      int ai_flags;
      int ai_family;
-@@ -1948,14 +1955,48 @@ struct DarwinAddrinfo {
+@@ -1973,14 +1980,48 @@ struct DarwinAddrinfo {
      void* ai_addr;
      DarwinAddrinfo* ai_next;
  };
@@ -106,7 +106,7 @@ index 64212bc..1de549e 100644
      addrinfo hh{};
      if (hints) {
          hh.ai_flags = ai_flags_to_host(hints->ai_flags);
-@@ -1964,36 +2005,69 @@ int getaddrinfo_impl(const char* node, const char* service, const DarwinAddrinfo
+@@ -1989,36 +2030,69 @@ int getaddrinfo_impl(const char* node, const char* service, const DarwinAddrinfo
          hh.ai_protocol = hints->ai_protocol;
      }
      addrinfo* host = nullptr;
@@ -217,6 +217,3 @@ index c81a087..db4d0a7 100644
      M(url, "isFileURL", +[](CFStringObj* self, SEL) -> bool { return self && self->utf8.find("://") == std::string::npos; });
  
      // File URLs made by +fileURLWithPath: (and the NSFileManager / NSBundle URL methods) are NSStrings holding the path,
--- 
-2.56.1
-

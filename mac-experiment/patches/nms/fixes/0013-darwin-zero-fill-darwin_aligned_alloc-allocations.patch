@@ -1,7 +1,7 @@
-From ae0e240c08648527722bf579821f137b5449d131 Mon Sep 17 00:00:00 2001
+From da4b67b7aeb2875d228bb3ff5eac45625dff1543 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 13:06:40 -0800
-Subject: [PATCH] darwin: zero-fill darwin_aligned_alloc allocations
+Subject: [PATCH 13/20] darwin: zero-fill darwin_aligned_alloc allocations
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -23,7 +23,7 @@ the large-allocation path already right above it).
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/runtime/darwin/darwin_crt.cpp b/runtime/darwin/darwin_crt.cpp
-index 55ffa0e..ecbad1b 100644
+index b47f942..1fd371a 100644
 --- a/runtime/darwin/darwin_crt.cpp
 +++ b/runtime/darwin/darwin_crt.cpp
 @@ -380,8 +380,13 @@ void* darwin_aligned_alloc(size_t alignment, size_t size) {
@@ -41,6 +41,3 @@ index 55ffa0e..ecbad1b 100644
      return p;
  }
  
--- 
-2.56.1
-

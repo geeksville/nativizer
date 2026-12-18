@@ -1,8 +1,8 @@
-From 718144060eec22dc4b8cc3fa56fca88e32f9a193 Mon Sep 17 00:00:00 2001
+From 74ececeab7f556c6515202d77a98ea2ea7cb61e7 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 07:31:41 -0800
-Subject: [PATCH] playfab: the offline Party stub covers the framework name No
- Man's Sky loads
+Subject: [PATCH 04/20] playfab: the offline Party stub covers the framework
+ name No Man's Sky loads
 
 The stub registered its dlsym answers for PlayFabPartyMacOS (the Unity bundle) only. No Man's
 Sky 4.70 loads PlayFabPartyMac.framework, the Apple-silicon build, so the real Party ran -
@@ -31,6 +31,3 @@ index fb4bbc6..581a83d 100644
  }
  
  }  // namespace machlator::darwin
--- 
-2.56.1
-

@@ -1,7 +1,7 @@
-From 13ec4391cc13405ff1b559dc8527bbde9cca790a Mon Sep 17 00:00:00 2001
+From 0297bc7111afd14e7a894f798ba9365097451f27 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 07:11:39 -0800
-Subject: [PATCH] signals: end the process when a guest crash handler never
+Subject: [PATCH 2/7] signals: end the process when a guest crash handler never
  returns
 
 A fatal signal handed to the guest's own handler (a plain handler(int), or the
@@ -198,7 +198,7 @@ index b785d60..8bdd0ff 100644
  }
  }  // namespace
 diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
-index 6359e2a..8751287 100644
+index eae455b..672f98b 100644
 --- a/runtime/game/game_runner.cpp
 +++ b/runtime/game/game_runner.cpp
 @@ -503,9 +503,9 @@ void chain_to_previous(int sig, siginfo_t* info, void* uctx) {
@@ -234,7 +234,7 @@ index 6359e2a..8751287 100644
      if (sig == SIGALRM) _exit(128 + sig);  // the test timer ends the run quietly, as before
      errno = saved_errno;
      chain_to_previous(sig, info, uctx_raw);
-@@ -2454,11 +2453,11 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
+@@ -2452,11 +2451,11 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
  // handler(int): it gets no siginfo, so it cannot say where the fault was, and more than one has hung instead of
  // writing its own dump (No Man's Sky 4.70 blocks in pthread_mutex_lock inside it). Written before that handler runs;
  // async-signal-safe, like the handlers themselves.
@@ -250,10 +250,10 @@ index 6359e2a..8751287 100644
  
  void copy_game_log(const std::string& path, const char* tag) { game_log_copy().start(path, tag); }
 diff --git a/runtime/game/game_runner.hpp b/runtime/game/game_runner.hpp
-index 493a661..b10425d 100644
+index 3eb18e4..642ab86 100644
 --- a/runtime/game/game_runner.hpp
 +++ b/runtime/game/game_runner.hpp
-@@ -178,10 +178,11 @@ struct RunnerConfig {
+@@ -179,10 +179,11 @@ struct RunnerConfig {
  int run_game(const RunnerConfig& cfg);
  
  // The runtime's crash report for a fatal signal (registers, guest call chain, memory at the registers, file IO,
@@ -269,6 +269,3 @@ index 493a661..b10425d 100644
  
  // The overlay's "HDR output" switch while the game runs (RunnerConfig::hdr_output is the value at start). On: an HDR10
  // swapchain when the phone can show it and the game asks for HDR (the game may only ask after it is told the screen's
--- 
-2.56.1
-

@@ -1,8 +1,8 @@
-From 531c76db60711f02b1edf2fa3caf87d4aa95e34d Mon Sep 17 00:00:00 2001
+From f89f713c97a9153ab9484b75c0924c68c996ba19 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 06:25:44 -0800
-Subject: [PATCH] signals: report a guest-handled fatal signal before the guest
- handler runs
+Subject: [PATCH 1/7] signals: report a guest-handled fatal signal before the
+ guest handler runs
 
 A guest crash handler installed with signal() (a plain handler(int), no SA_SIGINFO)
 has no siginfo: it cannot say where the fault was, and it may not write anything at
@@ -138,7 +138,7 @@ index a45f40f..b785d60 100644
  
  bool guest_fault_dispatch(int lsig, void* info_raw, void* uctx_raw) {
 diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
-index 85f7084..6359e2a 100644
+index 60d8c60..eae455b 100644
 --- a/runtime/game/game_runner.cpp
 +++ b/runtime/game/game_runner.cpp
 @@ -462,6 +462,16 @@ bool g_prev_saved[NSIG] = {};
@@ -251,7 +251,7 @@ index 85f7084..6359e2a 100644
      if (sig == SIGALRM) _exit(128 + sig);  // the test timer ends the run quietly, as before
      errno = saved_errno;
      chain_to_previous(sig, info, uctx_raw);
-@@ -2419,6 +2449,18 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
+@@ -2417,6 +2447,18 @@ void enter_exec_program(const ExecRequest& request, const RunnerConfig& cfg, Gam
  
  }  // namespace
  
@@ -271,10 +271,10 @@ index 85f7084..6359e2a 100644
  
  void set_relaunch_sink(void (*sink)(const char* request_file)) { g_relaunch_sink = sink; }
 diff --git a/runtime/game/game_runner.hpp b/runtime/game/game_runner.hpp
-index 17cf35d..493a661 100644
+index 697ea6e..3eb18e4 100644
 --- a/runtime/game/game_runner.hpp
 +++ b/runtime/game/game_runner.hpp
-@@ -177,6 +177,12 @@ struct RunnerConfig {
+@@ -178,6 +178,12 @@ struct RunnerConfig {
  // main() result, or 1 when it could not be started.
  int run_game(const RunnerConfig& cfg);
  
@@ -287,6 +287,3 @@ index 17cf35d..493a661 100644
  // The overlay's "HDR output" switch while the game runs (RunnerConfig::hdr_output is the value at start). On: an HDR10
  // swapchain when the phone can show it and the game asks for HDR (the game may only ask after it is told the screen's
  // EDR headroom again, e.g. in its own HDR menu); off: NSScreen EDR 1.0, the swapchain goes back to SDR and a PQ frame
--- 
-2.56.1
-

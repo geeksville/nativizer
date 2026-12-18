@@ -1,7 +1,7 @@
-From dec00ef045dc89c76dc6d1d2fcbacf85701cb20e Mon Sep 17 00:00:00 2001
+From 59598810801110c64ea5570785c1fff440a01183 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 10:07:07 -0800
-Subject: [PATCH] frameworks: implement NSHost (currentHost, name,
+Subject: [PATCH 09/20] frameworks: implement NSHost (currentHost, name,
  localizedName, addresses, address)
 
 No Man's Sky asks +[NSHost currentHost] while it builds its device identity. The class did not exist: the
@@ -83,6 +83,3 @@ index 4097c08..d46b87a 100644
      g_cls_nsfilemanager = objc::register_class("NSFileManager", nsobj);
      objc::register_class_method(g_cls_nsfilemanager, "defaultManager", reinterpret_cast<objc::IMP>(&nsfm_defaultManager));
  
--- 
-2.56.1
-

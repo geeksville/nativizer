@@ -1,7 +1,7 @@
-From a883248fe99c37a62590a4142d530c89d75be2aa Mon Sep 17 00:00:00 2001
+From 667da3f4890b53dca0b7ec08f22eee084237d517 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 15:50:16 -0800
-Subject: [PATCH] linux: implement host_net provider (HTTP via libcurl,
+Subject: [PATCH 17/20] linux: implement host_net provider (HTTP via libcurl,
  SecTrust via libcrypto)
 
 Linux builds previously installed no host_net provider (set_host_net was
@@ -39,7 +39,7 @@ and trust store at run time.
  create mode 100644 linux/host/host_net.hpp
 
 diff --git a/linux/host/host_main.cpp b/linux/host/host_main.cpp
-index fd47c41..8bdcfef 100644
+index 964d40f..462d840 100644
 --- a/linux/host/host_main.cpp
 +++ b/linux/host/host_main.cpp
 @@ -31,6 +31,7 @@
@@ -50,12 +50,12 @@ index fd47c41..8bdcfef 100644
  #include "host_plist.hpp"
  
  namespace fs = std::filesystem;
-@@ -308,6 +309,7 @@ int main(int argc, char** argv) {
+@@ -309,6 +310,7 @@ int main(int argc, char** argv) {
  
      window.start_input_thread();
      start_gamepad_thread();
 +    machlator::linux_host::init_host_net();
-     machlator::linux_host::cloud_pull(data_dir, id);
+     machlator::linux_host::cloud_pull(data_dir);
      machlator::game::set_game_end_hook(&machlator::linux_host::cloud_push);
      const int rc = machlator::game::run_game(cfg);
 diff --git a/linux/host/host_net.cpp b/linux/host/host_net.cpp
@@ -661,6 +661,3 @@ index 17ee87e..3bde851 100644
      MLR_LOGI(kNetTag, "System root certificates: %zu from %s", g_roots.size(), used ? used : "nowhere (none readable)");
      return g_roots;
  }
--- 
-2.56.1
-

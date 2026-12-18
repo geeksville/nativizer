@@ -1,7 +1,7 @@
-From c82acb3d326730f9ba34f320894f3c6243c9f6bf Mon Sep 17 00:00:00 2001
+From be1f0a61a53e71a922e4dd7b062f26b576d9ee0d Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 13:06:18 -0800
-Subject: [PATCH] metal: return real air.arg_name and MTLDataType from
+Subject: [PATCH 11/20] metal: return real air.arg_name and MTLDataType from
  -[MTLFunction vertexAttributes]
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
@@ -29,10 +29,10 @@ attributes.
  3 files changed, 124 insertions(+), 12 deletions(-)
 
 diff --git a/runtime/graphics/metal/air_decode.cpp b/runtime/graphics/metal/air_decode.cpp
-index dabcbd5..6e774f3 100644
+index a6b03a3..31d070b 100644
 --- a/runtime/graphics/metal/air_decode.cpp
 +++ b/runtime/graphics/metal/air_decode.cpp
-@@ -1599,8 +1599,10 @@ bool decode_air_module(const MetallibFunction& fn_in, AirModule& mod, std::strin
+@@ -1657,8 +1657,10 @@ bool decode_air_module(const MetallibFunction& fn_in, AirModule& mod, std::strin
                                      pm.arg_members.push_back(std::move(m));
                                  }
                              }
@@ -44,7 +44,7 @@ index dabcbd5..6e774f3 100644
                          } else if (s.size() > 6 && s.rfind("user(", 0) == 0 && s.back() == ')') {
                              pm.user_name = s.substr(5, s.size() - 6);
                          } else if (pm.semantic == "air.fragment_input" && s.rfind("generated(", 0) == 0) {
-@@ -1637,4 +1639,17 @@ bool air_argument_buffer_layout(const MetallibFunction& fn, uint32_t buffer_inde
+@@ -1695,4 +1697,17 @@ bool air_argument_buffer_layout(const MetallibFunction& fn, uint32_t buffer_inde
      return false;
  }
  
@@ -90,10 +90,10 @@ index 73b959d..fd24595 100644
      uint32_t field_idx = 0;
      std::string semantic;     // "air.position", "air.render_target"
 diff --git a/runtime/graphics/metal/metal_runtime_setup_register.inl b/runtime/graphics/metal/metal_runtime_setup_register.inl
-index 134086f..b00deea 100644
+index cc716e4..37bbe3e 100644
 --- a/runtime/graphics/metal/metal_runtime_setup_register.inl
 +++ b/runtime/graphics/metal/metal_runtime_setup_register.inl
-@@ -1520,20 +1520,25 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
+@@ -1543,20 +1543,25 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
      // -vertexAttributes (vertex functions; nil for the others, as Metal answers): one MTLVertexAttribute per
      // [[attribute(n)]] the function reads. Unity 2022 and later ask for it (Combat Master, Saleblazers, Soulstone
      // Survivors; UnityPlayer.dylib + 0x11f2280 in Combat Master): for a draw that comes without a vertex layout it gives
@@ -125,7 +125,7 @@ index 134086f..b00deea 100644
          std::atomic<void*>& slot = names[a->index];
          if (void* s = slot.load(std::memory_order_acquire)) return s;
          char name[32];
-@@ -1601,19 +1606,102 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
+@@ -1624,19 +1629,102 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
          if (!arr_cls) return nullptr;
          void* arr = objc::mlr_objc_msgSend(arr_cls, objc::register_selector("array"));
          if (!arr) return nullptr;
@@ -233,6 +233,3 @@ index 134086f..b00deea 100644
          }
          return MlrMTLFunction::keep_list(f->vertex_attributes, arr);
      }));
--- 
-2.56.1
-

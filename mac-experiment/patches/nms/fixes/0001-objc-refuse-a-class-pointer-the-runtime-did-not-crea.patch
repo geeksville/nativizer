@@ -1,8 +1,8 @@
-From 332c89accefdcc963ee67ad46f40b2dfa594c398 Mon Sep 17 00:00:00 2001
+From 2e3a68daf73fba79114079a835b11fb28c3c9dd8 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 06:59:51 -0800
-Subject: [PATCH] objc: refuse a class pointer the runtime did not create, and
- heal a written-over isa
+Subject: [PATCH 01/20] objc: refuse a class pointer the runtime did not
+ create, and heal a written-over isa
 
 normalize_class() hands back a pointer it does not know unchanged: a raw class object
 of a guest image that was never registered, or a stale value. The class-chain walks then
@@ -669,6 +669,3 @@ index 0000000..c221f2d
 +
 +if __name__ == "__main__":
 +    sys.exit(main())
--- 
-2.56.1
-

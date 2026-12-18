@@ -71,7 +71,7 @@ the next game.
 | Device | AYN Odin 3, `armada@odin3`, Armada `20261214.f3f57ca`, kernel 7.2.6, Adreno 830, 8 CPUs, 14.9 GB, Game Mode (`gamescope --xwayland-count 2`) |
 | Game | appid `275850`, buildid `27085133`, macOS depot (`No Man's Sky.app`, `uk.co.hellogames.nms`, 4.70), 33 GB on the SD card |
 | Machlator | Armada package `0.4.25-1` = upstream `v0.4.25` (`61a1879`) + Armada patches `0001–0004`; compat tool at `~/.local/share/Steam/compatibilitytools.d/machlator/` |
-| Upstream source | submodule `mac-experiment/machlator` (tracks `K1rAQu/Machlator@main`, currently `5c4cdaf` = `0.4.25` + merged PRs `#51/#54/#55`) |
+| Upstream source | submodule `mac-experiment/machlator` (tracks `K1rAQu/Machlator@main`, currently `5de3795` = `0.4.58` + merged PRs `#51/#54/#55/#59/#61/#63/#64`) |
 | Driver | Mesa **26.3.1** Turnip, system loader, gamescope WSI |
 | Builder | `linux/build.sh` (image `linux/docker`, amd64 base, cross-compiles to aarch64) — runs in **podman/docker on the workstation**; the device's own podman is the fallback |
 | Vela plugin | ON for this app (`VELA_NPU=1`, `VELA_VK_SPOOF_GPU=nvidia`) — the loop disables it by default |
@@ -113,9 +113,9 @@ mac-experiment/
 
 Done:
 
-- `machlator/` submodule added (upstream `main`, `5c4cdaf` = 0.4.25 + #51/#54/#55),
-  `.gitmodules` committed; **never patched in place** — our changes go to
-  `patches/`.
+- `machlator/` submodule added (upstream `main`; rebased onto `5de3795` = 0.4.58 +
+  #51/#54/#55/#59/#61/#63/#64 for the PRs on 2026-12-17), `.gitmodules` committed;
+  **never patched in place** — our changes go to `patches/`.
 - `tools/run-nms.sh` (on-device) + `tools/nms.sh` (workstation): clean env,
   `--debug`, Vela layers off by default, `timeout -s TERM`, and one folder per
   run (`run.log`, `stdout.txt`, `stderr.txt`, `cmd.txt`, `env.txt`,

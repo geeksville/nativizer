@@ -11,7 +11,8 @@ Three series live here, one per pull request:
 `tools/build-machlator.sh` applies `fixes/`, then `optimize/`, then `debug/` onto a clean
 `machlator/` checkout — the submodule stays pristine, so upstream can be re-pinned at any
 time with `git -C machlator checkout <commit>`. Each series also applies and builds
-standalone on the same base (`5c4cdaf`), so the three branches are independent PRs to
+standalone on the same base (`5de3795`, the current upstream `main`), so the three branches are
+independent PRs to
 upstream's `main`. (When `fixes/` and `optimize/` are combined in one local build,
 `build-machlator.sh` automatically resolves the single `kShaderCacheVersion` bump in
 `runtime/graphics/metal/metal_shaders.hpp`.)

@@ -1,4 +1,4 @@
-From 1307c5092ec964b6f6f7a802404c2be8106432ac Mon Sep 17 00:00:00 2001
+From f3a2c10160a03be8342d14641eee9e9b54277ff4 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 21:05:24 -0800
 Subject: [PATCH 2/3] metal: rotate uniform constant-load chains ahead of
@@ -142,6 +142,3 @@ index 2a3d7e8..8f696eb 100644
  
  // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
  // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +
--- 
-2.56.1
-

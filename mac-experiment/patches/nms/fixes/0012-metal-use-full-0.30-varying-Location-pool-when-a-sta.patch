@@ -1,8 +1,8 @@
-From b641c02d8e66a66317fe2fd00419a9425ee2ba9f Mon Sep 17 00:00:00 2001
+From 67ee7bdb62090ec58084164e93e58b8d89ff2b2a Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 13:06:34 -0800
-Subject: [PATCH] metal: use full 0..30 varying Location pool when a stage has
- no known varying names
+Subject: [PATCH 12/20] metal: use full 0..30 varying Location pool when a
+ stage has no known varying names
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -97,6 +97,3 @@ index 8e32ad9..1d7f171 100644
  constexpr uint32_t kShaderCacheVersion = 69;
  
  // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
--- 
-2.56.1
-

@@ -1,7 +1,7 @@
-From 60846bb810f3dead946ef34e0542fff3b437b20a Mon Sep 17 00:00:00 2001
+From 1ed2469a91f3d1e4b8ecd35d605a87f19906daf1 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 16:10:03 -0800
-Subject: [PATCH 18/19] foundation: support HTTPBodyStream, NSData
+Subject: [PATCH 18/20] foundation: support HTTPBodyStream, NSData
  enumerateByteRangesUsingBlock:, and uploadTaskWithRequest:fromData:
 
 Microsoft libHttpClient (used by PlayFab Core and PlayFab Multiplayer)
@@ -126,6 +126,3 @@ index 3bde851..4a2d311 100644
      }
      return r;
  }
--- 
-2.56.1
-

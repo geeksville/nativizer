@@ -1,4 +1,4 @@
-From 83baa5ecfc49ede1939065a33eb2ed0d221676a2 Mon Sep 17 00:00:00 2001
+From 8719bbc6f58c2ab6fccaa56aa47ce0ee9fbc436b Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 21:06:01 -0800
 Subject: [PATCH 3/3] metal: promote read-only constant-buffer allocas to
@@ -323,6 +323,3 @@ index 8e02e48..790426e 100644
  // Moves the entry block's uniform constant-load chains to its top (sets mod.entry_uniform_prefix).
  void hoist_uniform_constant_loads(AirModule& mod, const std::string& fn_name);
  
--- 
-2.56.1
-

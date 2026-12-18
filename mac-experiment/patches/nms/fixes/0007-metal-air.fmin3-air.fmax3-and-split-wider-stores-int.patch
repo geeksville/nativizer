@@ -1,8 +1,8 @@
-From 3d6e0aa7e88ff9cbbaffd4dd9e3baa7c281b3907 Mon Sep 17 00:00:00 2001
+From eb0856c68bf6083189859ecac44d89cb6c834b35 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:13:09 -0800
-Subject: [PATCH] metal: air.fmin3 / air.fmax3, and split wider stores into
- 16-bit locals
+Subject: [PATCH 07/20] metal: air.fmin3 / air.fmax3, and split wider stores
+ into 16-bit locals
 
 No Man's Sky 4.70 (macOS) ran - presents, draws, audio - and the screen stayed
 black: the present brightness probe showed every presented image at exactly 0.
@@ -173,6 +173,3 @@ index 2a3d7e8..43891ea 100644
  
  // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
  // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +
--- 
-2.56.1
-

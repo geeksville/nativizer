@@ -1,7 +1,7 @@
-From 5101f6496b35b3a1727e71c607bbbf69ac0726be Mon Sep 17 00:00:00 2001
+From 0897fb26b89a16ffe4eb8d0ea54828372e3fa787 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 09:06:44 -0800
-Subject: [PATCH] metal: return MTLArgument reflection from
+Subject: [PATCH 08/20] metal: return MTLArgument reflection from
  newArgumentEncoderWithBufferIndex:reflection:
 
 -[MTLFunction newArgumentEncoderWithBufferIndex:reflection:] always set
@@ -180,6 +180,3 @@ index d8a1d62..dca6df2 100644
          }));
      objc::register_method(g_cls, "encodedLength", reinterpret_cast<IMP>(+[](Encoder* e, objc::SEL) -> uint64_t {
          return e && e->layout ? e->layout->size : 0;
--- 
-2.56.1
-

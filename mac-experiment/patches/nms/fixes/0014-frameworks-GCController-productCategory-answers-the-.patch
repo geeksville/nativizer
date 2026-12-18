@@ -1,7 +1,7 @@
-From acb2ebf95a193b516642e43aa38aad2c57d59b84 Mon Sep 17 00:00:00 2001
+From b1f0f0543af2968c5e4113b0b016d70a0ee6b26c Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 14:38:42 -0800
-Subject: [PATCH] frameworks: -[GCController productCategory] answers the
+Subject: [PATCH 14/20] frameworks: -[GCController productCategory] answers the
  framework's own constant
 
 The category a game reads from a controller is, on a Mac, the GameController framework's own
@@ -133,6 +133,3 @@ index d46b87a..c43a59d 100644
      reg_cf_new_str("GameController", "_GCMouseDidConnectNotification", "GCMouseDidConnectNotification");
      reg_cf_new_str("GameController", "_GCMouseDidDisconnectNotification", "GCMouseDidDisconnectNotification");
      // NSString constants of GameController and CoreHaptics, one string per name (Control's input.dylib, 0.1.67 log
--- 
-2.56.1
-

@@ -1,8 +1,8 @@
-From fd4abe42ee7c42be97e91b436feb16127d4ce955 Mon Sep 17 00:00:00 2001
+From 1fcdb7606f642e1005d0cb820ab5c181bf066727 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 10:07:07 -0800
-Subject: [PATCH] metal: constant tables in one-member aggregates, static-init
- copies & pointer skips, [[front_facing]] of any type
+Subject: [PATCH 10/20] metal: constant tables in one-member aggregates,
+ static-init copies & pointer skips, [[front_facing]] of any type
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -41,7 +41,7 @@ Shader cache v70.
  6 files changed, 221 insertions(+), 29 deletions(-)
 
 diff --git a/runtime/graphics/metal/air_decode.cpp b/runtime/graphics/metal/air_decode.cpp
-index a839380..dabcbd5 100644
+index 7b91781..a6b03a3 100644
 --- a/runtime/graphics/metal/air_decode.cpp
 +++ b/runtime/graphics/metal/air_decode.cpp
 @@ -4,7 +4,9 @@
@@ -436,6 +436,3 @@ index 43891ea..8e32ad9 100644
  constexpr uint32_t kShaderCacheVersion = 69;
  
  // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
--- 
-2.56.1
-

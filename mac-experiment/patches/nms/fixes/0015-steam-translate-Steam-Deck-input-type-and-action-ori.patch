@@ -1,7 +1,7 @@
-From 58056af9a075b5b5ddef0725b9107b10cb869da3 Mon Sep 17 00:00:00 2001
+From 381c77875377189c60c3cc397f2f522391bc494f Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 15:34:18 -0800
-Subject: [PATCH 15/16] steam: translate Steam Deck input type and action
+Subject: [PATCH 15/20] steam: translate Steam Deck input type and action
  origins on handhelds
 
 On ARM64 Linux handhelds in Steam Game Mode (e.g. Odin 3 / SteamOS),
@@ -256,6 +256,3 @@ index f584fae..d435afc 100644
      }
      if (!out && rc) *rc = 1;
      return out;
--- 
-2.56.1
-

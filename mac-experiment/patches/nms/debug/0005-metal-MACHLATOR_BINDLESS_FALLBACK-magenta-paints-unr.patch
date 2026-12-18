@@ -1,7 +1,7 @@
-From 06f6e2091666c2c19f8346e53428e2b831a4f63a Mon Sep 17 00:00:00 2001
+From 48bb7b9829f4144aca95dfec8441e37d8706730c Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Thu, 17 Dec 2026 08:16:18 -0800
-Subject: [PATCH] metal: MACHLATOR_BINDLESS_FALLBACK=magenta paints
+Subject: [PATCH 5/7] metal: MACHLATOR_BINDLESS_FALLBACK=magenta paints
  unregistered slots magenta
 
 Every slot of every bindless binding starts out holding a zeroed 1x1 image, so a
@@ -36,6 +36,3 @@ index 49cc625..b7fdddf 100644
          VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, img.array_layers};
          vkCmdClearColorImage(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
          VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
--- 
-2.56.1
-
