@@ -862,6 +862,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 ## Important Patterns & Preferences
 
 - **Plans live in `doc/plans/`**; memory bank lives in `.clinerules/`. Keep design docs and agent memory separate but cross-referenced.
+- **Throwaway tools are committed, not left in `/tmp`.** A script written for one investigation goes to
+  `tools/scratch/` (with a header comment naming the evidence it answered) and is committed with the work
+  that used it; `tools/scratch/README.md` indexes them by area. Binaries, cores, logs and run output stay in
+  the git-ignored `artifacts/`; real tooling stays in `tools/` or `mac-experiment/tools/`.
 - **Reverse-engineering playbook**: `.clinerules/skills/reverse-engineering/SKILL.md`
   (workflow, verified JNIEnv call-table offsets, pitfalls, checklist,
   `scripts/disas.sh`). Use it whenever a private/vendor native has to be
