@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 18 Dec 2026 00:00:00 -0800
+Subject: [PATCH] steam: copy the whole ISteamClient vtable so no slot is left NULL
+
+Len's Island (appid 1335830) is the first target that is not No Man's Sky, and it
+crashed ~13 s into startup, after SteamAPI_Init and "Loading save files...", on the
+main thread with no frame ever presented.
+
+The runtime's own crash report and the core show:
+
+    [CRASH SIGNAL 11 code 1] thread 138308 'tid_21c44' addr=(nil) ... x0=0xffffaf1f6420
+      PC: 0x0 (<unknown>)
+      LR: 0xffff5967fcc8 (<unknown>)   # a Mono JIT page (RWX, 0xffff59670000)
+
+x0 is the wrapped `SteamClient021` (from the shared Steam Input wrapper in
+`patches/nms/fixes/0015`), and the JIT code at the fault is:
+
+    0xffff5967fca8: mov  x4, #0x817c
+    0xffff5967fcac: movk x4, #0x5001, lsl #16
+    0xffff5967fcb0: movk x4, #0xffff, lsl #32     ; x4 = 0xffff5001817c
+    0xffff5967fcc4: blr  x4                        ; SteamAPI_ISteamClient_GetISteamRemotePlay
+
+The game's own `steam_api.dylib` at that address is a 3-instruction tail-call thunk:
+
+    ldr x8, [x0]            ; x8 = client->vtable (the wrapper's replacement array)
+    ldr x4, [x8, #0x130]    ; x4 = vtable[0x130/8] = slot 38 -> NULL in the wrapper
+    br  x4                  ; -> address 0 -> SIGSEGV at PC = 0
+
+The neighbouring thunks show the real layout (`GetISteamInput` slot 36, `GetISteamParties`
+37, `GetISteamRemotePlay` 38), so the real SteamClient021 vtable has at least 39 entries.
+The wrapper copied only a guessed prefix (`nslots = 38` for SteamClient020+, i.e. slots
+0..37) and left everything past it NULL in a `void* vtable[40]`. No Man's Sky never calls
+`SteamRemotePlay`, so the gap went unnoticed until a game that does.
+
+Fix: copy a generous, fixed prefix of the real vtable (64 slots, more than any
+ISteamClient version's method count; 023 is the newest) and only replace the accessors
+whose `(user, pipe, version)` ABI we intercept. Slots past the real vtable are never
+called by a correct game, so copying them is harmless; leaving a real one NULL is not.
+
+Also intercept `GetISteamInput` at slot 36 as well as 34: the SteamClient021 that the
+Android/ARM client hands out puts it at 36 (slot 34 there is `GetISteamVideo`), while the
+1.64 header numbers it 34. Both are `ISteamX(user, pipe, version)` accessors in every
+layout, so the thunk is ABI-correct at either index.
+
+Depends on the shared engine series: this fixes the wrapper that
+`patches/nms/fixes/0015` adds, so it is applied after `patches/nms/`.
+---
+ runtime/frameworks/steam_bridge.cpp | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/frameworks/steam_bridge.cpp b/runtime/frameworks/steam_bridge.cpp
+index d435afc..e221480 100644
+--- a/runtime/frameworks/steam_bridge.cpp
++++ b/runtime/frameworks/steam_bridge.cpp
+@@ -309,8 +309,8 @@ void wrap_input_interface(void* in, const char* version) {
+ 
+ struct WrappedClient {
+     void* obj = nullptr;
+-    void* vtable[40] = {};
+-    void* orig[40] = {};
++    void* vtable[64] = {};
++    void* orig[64] = {};
+ };
+ std::mutex g_client_wrap_mtx;
+ std::vector<std::unique_ptr<WrappedClient>> g_wrapped_clients;
+@@ -343,19 +343,27 @@ void wrap_client_vtable(void* client, const char* version) {
+     }
+     void** vt = *static_cast<void***>(client);
+     if (!vt) return;
+-    // ISteamClient017+ all have GetISteamGenericInterface at slot 12; ISteamClient018+ have GetISteamInput at slot 34.
++    // ISteamClient017+ all have GetISteamGenericInterface at slot 12; the ISteamInput accessor sits near the end
++    // of the interface. Copy the client's *whole* real vtable, never a guessed prefix: a partial copy leaves every
++    // slot past the count NULL, and the first call a game makes through one jumps to address 0 (PC = 0). Len's
++    // Island's SteamAPI_ISteamClient_GetISteamRemotePlay is `ldr x8,[x0]; ldr x4,[x8,#0x130]; br x4` -> slot 38,
++    // and the old count (38 for SteamClient020+, i.e. slots 0..37) left slot 38 NULL, so the game died on startup.
+     const int ver_num = (version && std::strncmp(version, "SteamClient", 11) == 0) ? std::atoi(version + 11) : 0;
+     if (ver_num < 17) return;
+-    const int nslots = ver_num >= 20 ? 38 : (ver_num >= 18 ? 37 : 34);
++    constexpr int kClientVtableSlots = 64;  // >= any ISteamClient version's method count (023 is the newest)
+     auto w = std::make_unique<WrappedClient>();
+     w->obj = client;
+-    for (int i = 0; i < nslots; ++i) {
++    for (int i = 0; i < kClientVtableSlots; ++i) {
+         w->vtable[i] = vt[i];
+         w->orig[i] = vt[i];
+     }
+     w->vtable[12] = reinterpret_cast<void*>(&client_get_interface_thunk<12>);
+     if (ver_num >= 18) {
++        // GetISteamInput: slot 34 in the 1.64 header, slot 36 in the SteamClient021 the Android client hands out.
++        // Intercept both — each slot is an ISteamX(user, pipe, version) accessor in every layout, so the thunk's
++        // ABI matches at either index.
+         w->vtable[34] = reinterpret_cast<void*>(&client_get_interface_thunk<34>);
++        w->vtable[36] = reinterpret_cast<void*>(&client_get_interface_thunk<36>);
+     }
+     *reinterpret_cast<void***>(client) = w->vtable;
+     g_wrapped_clients.push_back(std::move(w));
+-- 
+2.43.0
+

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Machlator's Linux (aarch64) runtime from the submodule + patches/nms/, unstripped.
+# Builds Machlator's Linux (aarch64) runtime from the submodule + patches/<game>/, unstripped.
 #
 #   ./build-machlator.sh                 # pinned submodule commit + every patch, build
 #   ./build-machlator.sh --install       # ... and install it on the device as machlator-dev
@@ -58,9 +58,20 @@ git -C "$src" add -A
 git -C "$src" commit -qm "machlator $base7 (upstream) baseline"
 if [ "$apply_patches" = 1 ]; then
   shopt -s nullglob
-  # fixes/ first (the engine fixes: objc, frameworks, metal), then optimize/ (general GPU/translator
-  # optimizations), then debug/ (the MACHLATOR_* developer switches).
-  patches=("$exp"/patches/nms/fixes/[0-9]*.patch "$exp"/patches/nms/optimize/[0-9]*.patch "$exp"/patches/nms/debug/[0-9]*.patch)
+  # One series per game: patches/<game>/{fixes,optimize,debug}/NNNN-*.patch. The shared engine series
+  # (patches/nms) lands first; every other game's series then builds on it (e.g. patches/lensisland
+  # fixes the Steam Input wrapper that patches/nms/fixes/0015 adds). Within a game: fixes/ (engine
+  # fixes), then optimize/ (general GPU/translator optimizations), then debug/ (the MACHLATOR_* switches).
+  game_dirs=("$exp"/patches/nms/)
+  for d in "$exp"/patches/*/; do
+    case "$(basename "$d")" in nms) ;; *) game_dirs+=("$d") ;; esac
+  done
+  patches=()
+  for d in "${game_dirs[@]}"; do
+    for kind in fixes optimize debug; do
+      patches+=("$d$kind"/[0-9]*.patch)
+    done
+  done
   shopt -u nullglob
   for p in "${patches[@]}"; do
     echo "  applying $(basename "$(dirname "$p")")/$(basename "$p")"
