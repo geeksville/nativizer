@@ -18,6 +18,7 @@ currently showing a black screen.
 | `recon/03-boot-log.md` | Stage 3's iteration log: every blocker between "no longer crashes" and the menu; the open one is the startup stall |
 | `patches/nms/` | Our patch series on top of the submodule (never in the submodule itself), split into `fixes/` (`pr-nms-boots`) and `debug/` (`pr-nms-debug`); `README.md` there tracks both, with the reviewer's feedback applied |
 | `patches/lensisland/` | Len's Island (1335830), a **Unity/Mono** target — the second game, whose series is applied after `patches/nms/`; see `patches/lensisland/README.md` and `recon/05-lens-island-crash-2026-12-17.md` |
+| `patches/common/` | General Darwin/CoreFoundation/Foundation fixes that apply standalone on upstream `main` and benefit all games (`dladdr`, `___clear_cache`, `MAP_JIT` reservation tracking, mutable `CFString` + encoding handling, `Info.plist` `<array>` parsing, `NSBlockOperation`); see `patches/common/README.md` |
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |

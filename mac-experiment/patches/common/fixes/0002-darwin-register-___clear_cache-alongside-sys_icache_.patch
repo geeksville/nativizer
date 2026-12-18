@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Fri, 18 Dec 2026 07:47:47 -0800
+Subject: [PATCH 2/7] darwin: register ___clear_cache alongside
+ sys_icache_invalidate
+
+Machlator implemented _sys_icache_invalidate(start, len), but not
+___clear_cache(begin, end), the compiler-rt/libSystem builtin that clang
+lowers __builtin___clear_cache() to on macOS arm64.
+
+When unbound, calls to ___clear_cache returned without invalidating the
+instruction cache, leaving freshly emitted JIT stubs stale on arm64.
+Register ___clear_cache(begin, end) forwarding to __builtin___clear_cache().
+---
+ runtime/darwin/darwin_libsystem_ext.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/runtime/darwin/darwin_libsystem_ext.cpp b/runtime/darwin/darwin_libsystem_ext.cpp
+index 228a3fa..1062f7e 100644
+--- a/runtime/darwin/darwin_libsystem_ext.cpp
++++ b/runtime/darwin/darwin_libsystem_ext.cpp
+@@ -2681,6 +2681,11 @@ void register_libsystem_ext(loader::SymbolResolver& resolver) {
+     reg(sys, "_sys_icache_invalidate", +[](void* start, size_t len) {
+         __builtin___clear_cache(static_cast<char*>(start), static_cast<char*>(start) + len);
+     });
++    // ___clear_cache(begin, end): compiler-rt/libSystem builtin that clang lowers __builtin___clear_cache to.
++    // Takes (begin, end) rather than (start, len); without it any guest JIT using the clang builtin runs stale icache.
++    reg(sys, "___clear_cache", +[](void* begin, void* end) {
++        if (begin && end > begin) __builtin___clear_cache(static_cast<char*>(begin), static_cast<char*>(end));
++    });
+ 
+     // Files
+     reg(sys, "_dup", +[](int fd) -> int {
+-- 
+2.56.1
+

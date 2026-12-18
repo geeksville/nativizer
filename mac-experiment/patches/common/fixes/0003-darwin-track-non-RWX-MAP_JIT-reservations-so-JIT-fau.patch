@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Fri, 18 Dec 2026 07:47:47 -0800
+Subject: [PATCH 3/7] darwin: track non-RWX MAP_JIT reservations so JIT fault
+ dispatch sees committed chunks
+
+darwin_mmap() only added a mapping to g_jit_regions when it was created
+with MAP_JIT and PROT_WRITE|PROT_EXEC simultaneously. JIT runtimes that
+reserve their code cache up front with mmap(..., PROT_NONE, MAP_JIT) and
+commit executable sub-ranges later with mprotect(..., PROT_READ|PROT_WRITE|PROT_EXEC)
+were never recorded in g_jit_regions.
+
+As a result:
+1. darwin_mprotect() falsely warned that RWX was requested outside MAP_JIT.
+2. darwin_is_jit_address(pc) returned false for faults inside committed JIT
+   code, so guest_fault_dispatch() refused to forward SIGSEGV (e.g. implicit
+   null checks) to the guest's SA_SIGINFO signal handler and terminated the
+   process instead.
+
+Record any MAP_JIT mapping in g_jit_regions (marking it rwx_active=false
+until committed via mprotect so toggle-mode fallback on W^X kernels never
+unguards PROT_NONE reservations).
+---
+ runtime/darwin/darwin_memory.cpp | 41 ++++++++++++++++++++++++++------
+ 1 file changed, 34 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/darwin/darwin_memory.cpp b/runtime/darwin/darwin_memory.cpp
+index 3fafb83..3329679 100644
+--- a/runtime/darwin/darwin_memory.cpp
++++ b/runtime/darwin/darwin_memory.cpp
+@@ -163,6 +163,7 @@ namespace {
+ struct JitRegion {
+     std::atomic<uintptr_t> start{0};  // 0 = free slot
+     std::atomic<uintptr_t> end{0};
++    std::atomic<bool> rwx_active{false};  // true once committed RWX (so toggle mode does not unguard PROT_NONE reserves)
+ };
+ constexpr int kMaxJitRegions = 1024;
+ JitRegion g_jit_regions[kMaxJitRegions];
+@@ -173,11 +174,12 @@ std::atomic<uint32_t> g_jit_maps{0};
+ std::atomic<uint64_t> g_jit_switches{0};
+ thread_local bool t_jit_write_protected = true;  // macOS: a thread starts with MAP_JIT memory executable
+ 
+-void jit_region_add(uintptr_t start, size_t len) {
++void jit_region_add(uintptr_t start, size_t len, bool rwx_active) {
+     std::lock_guard lock(g_jit_mtx);
+     for (auto& r : g_jit_regions) {
+         if (r.start.load(std::memory_order_relaxed) == 0) {
+             r.end.store(start + len, std::memory_order_relaxed);
++            r.rwx_active.store(rwx_active, std::memory_order_relaxed);
+             r.start.store(start, std::memory_order_release);
+             return;
+         }
+@@ -211,7 +213,7 @@ void jit_regions_protect(int prot) {
+     std::lock_guard lock(g_jit_mtx);
+     for (auto& r : g_jit_regions) {
+         const uintptr_t rs = r.start.load(std::memory_order_relaxed);
+-        if (rs == 0) continue;
++        if (rs == 0 || !r.rwx_active.load(std::memory_order_relaxed)) continue;
+         const uintptr_t re = r.end.load(std::memory_order_relaxed);
+         ::mprotect(reinterpret_cast<void*>(rs), re - rs, prot);
+         if (prot & PROT_EXEC) __builtin___clear_cache(reinterpret_cast<char*>(rs), reinterpret_cast<char*>(re));
+@@ -240,7 +242,7 @@ void* jit_mmap(void* addr, size_t len, int prot, int lflags, int fd, off_t offse
+         return MAP_FAILED;
+     }
+     if (lflags & MAP_ANONYMOUS) ::prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, len, "mlr_jit");
+-    jit_region_add(reinterpret_cast<uintptr_t>(p), len);
++    jit_region_add(reinterpret_cast<uintptr_t>(p), len, true);
+     const uint64_t total = g_jit_bytes.fetch_add(len, std::memory_order_relaxed) + len;
+     if (n < 8 || (n & (n - 1)) == 0) {
+         MLR_LOGI(kTag, "mmap MAP_JIT #%u: %p len=0x%zx %s, caller=%p (JIT memory now %.1f MiB)", n + 1, p, len,
+@@ -329,8 +331,17 @@ extern "C" void* darwin_mmap(void* addr, size_t len, int prot, int flags, int fd
+         MLR_LOGW(kTag, "mmap FAILED(addr=%p, len=%zu [0x%zx], prot=0x%x, flags=0x%x, fd=%d) errno=%d",
+                  addr, len, len, prot, flags, fd, errno);
+     } else {
+-        // A name for the memory statistics only; a kernel without anonymous VMA names refuses it and nothing changes.
+-        if (lflags & MAP_ANONYMOUS) ::prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, len, kGuestVmaName);
++        // A JIT that reserves its code cache with mmap(..., PROT_NONE, MAP_JIT) and commits chunks later via
++        // mprotect(..., RWX) must still be tracked in g_jit_regions so darwin_mprotect() recognizes it as MAP_JIT and
++        // guest_fault_dispatch() forwards faults in committed JIT code to the guest's SA_SIGINFO signal handler.
++        if (flags & kDarwinMapJit) {
++            if (lflags & MAP_ANONYMOUS) ::prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, len, "mlr_jit");
++            jit_region_add(reinterpret_cast<uintptr_t>(p), len, false);
++            g_jit_bytes.fetch_add(len, std::memory_order_relaxed);
++        } else if (lflags & MAP_ANONYMOUS) {
++            // A name for the memory statistics only; a kernel without anonymous VMA names refuses it and nothing changes.
++            ::prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, p, len, kGuestVmaName);
++        }
+         if (len >= (64ULL << 20)) MLR_LOGI(kTag, "mmap(len=%zu [0x%zx], prot=0x%x) -> %p", len, len, prot, p);
+     }
+     return p;
+@@ -363,9 +374,25 @@ extern "C" int darwin_mprotect(void* addr, size_t len, int prot) {
+                      "MAP_JIT memory; passed through", addr, len, prot, __builtin_return_address(0));
+         }
+     }
+-    int r = ::mprotect(addr, len, prot);
++    int eff_prot = prot;
++    const bool rwx = (prot & PROT_WRITE) && (prot & PROT_EXEC);
++    if (rwx && g_jit_toggle_mode.load(std::memory_order_relaxed) &&
++        darwin_is_jit_address(reinterpret_cast<uintptr_t>(addr))) {
++        eff_prot = t_jit_write_protected ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE);
++    }
++    int r = ::mprotect(addr, len, eff_prot);
++    if (r < 0 && rwx && (errno == EACCES || errno == EPERM) &&
++        darwin_is_jit_address(reinterpret_cast<uintptr_t>(addr))) {
++        g_jit_toggle_mode.store(true, std::memory_order_relaxed);
++        eff_prot = t_jit_write_protected ? (PROT_READ | PROT_EXEC) : (PROT_READ | PROT_WRITE);
++        r = ::mprotect(addr, len, eff_prot);
++    }
+     if (r < 0) sync_darwin_errno_from_host();
+-    if (r == 0 && (prot & PROT_EXEC)) {
++    if (r == 0 && rwx && darwin_is_jit_address(reinterpret_cast<uintptr_t>(addr))) {
++        // Track committed sub-range as active for toggle mode without unguarding surrounding PROT_NONE pages.
++        jit_region_add(reinterpret_cast<uintptr_t>(addr), len, true);
++    }
++    if (r == 0 && (eff_prot & PROT_EXEC)) {
+         __builtin___clear_cache(static_cast<char*>(addr), static_cast<char*>(addr) + len);
+     }
+     return r;
+-- 
+2.56.1
+
