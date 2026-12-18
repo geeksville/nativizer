@@ -58,13 +58,48 @@ git -C "$src" add -A
 git -C "$src" commit -qm "machlator $base7 (upstream) baseline"
 if [ "$apply_patches" = 1 ]; then
   shopt -s nullglob
-  # fixes/ first (the engine fixes: objc, frameworks, metal), then debug/ (the MACHLATOR_* developer switches).
-  patches=("$exp"/patches/nms/fixes/[0-9]*.patch "$exp"/patches/nms/debug/[0-9]*.patch)
+  # fixes/ first (the engine fixes: objc, frameworks, metal), then optimize/ (general GPU/translator
+  # optimizations), then debug/ (the MACHLATOR_* developer switches).
+  patches=("$exp"/patches/nms/fixes/[0-9]*.patch "$exp"/patches/nms/optimize/[0-9]*.patch "$exp"/patches/nms/debug/[0-9]*.patch)
   shopt -u nullglob
   for p in "${patches[@]}"; do
-    echo "  applying $(basename "$p")"
-    git -C "$src" -c advice.detachedHead=false am -q "$p" || {
-      echo "build-machlator.sh: $(basename "$p") does not apply to $base7" >&2; exit 1; }
+    echo "  applying $(basename "$(dirname "$p")")/$(basename "$p")"
+    if ! git -C "$src" -c advice.detachedHead=false am -3 -q "$p" 2>/dev/null; then
+      # Both fixes/ and optimize/ are independent standalone PRs that bump kShaderCacheVersion in
+      # runtime/graphics/metal/metal_shaders.hpp from upstream v68 -> v69. When combined in one
+      # local build, resolve only that single header conflict by keeping both comment blocks and
+      # bumping kShaderCacheVersion by 1 so the combined cache stays distinct.
+      unmerged=$(git -C "$src" diff --name-only --diff-filter=U)
+      if [ "$unmerged" = "runtime/graphics/metal/metal_shaders.hpp" ]; then
+        python3 - "$src/runtime/graphics/metal/metal_shaders.hpp" <<'PY'
+import re, sys
+p = sys.argv[1]
+txt = open(p).read()
+def resolve(m):
+    ours, theirs = m.group(1), m.group(2)
+    ours_c = "\n".join(l for l in ours.splitlines() if not l.startswith("constexpr uint32_t kShaderCacheVersion"))
+    theirs_c = "\n".join(l for l in theirs.splitlines() if not l.startswith("constexpr uint32_t kShaderCacheVersion"))
+    return f"{ours_c}\n{theirs_c}"
+new_txt, n = re.subn(r"<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> [^\n]*", resolve, txt, flags=re.S)
+assert n == 1, f"expected 1 conflict in {p}, got {n}"
+# Bump the single kShaderCacheVersion declaration by 1 so the combined build has its own cache dir.
+new_txt, n2 = re.subn(
+    r"(constexpr uint32_t kShaderCacheVersion = )(\d+)(;)",
+    lambda m: f"{m.group(1)}{int(m.group(2)) + 1}{m.group(3)}",
+    new_txt,
+    count=1,
+)
+assert n2 == 1, f"expected kShaderCacheVersion in {p}"
+open(p, "w").write(new_txt)
+PY
+        git -C "$src" add runtime/graphics/metal/metal_shaders.hpp
+        git -C "$src" -c advice.detachedHead=false am --continue -q || {
+          echo "build-machlator.sh: $(basename "$p") failed after metal_shaders.hpp resolve" >&2; exit 1; }
+      else
+        echo "build-machlator.sh: $(basename "$p") does not apply to $base7 (unmerged: $unmerged)" >&2
+        exit 1
+      fi
+    fi
   done
   [ ${#patches[@]} -gt 0 ] && echo "  ${#patches[@]} patch(es) applied"
 fi
