@@ -501,27 +501,38 @@ serialises: neither processor is the limit, yet the frame time is ~23.8 ms.
   per-frame wait) rather than a faster translator. Only then does the "how much faster?" benchmark
   matter, and it is measured on this scene at the 60 cap.
 
-### R4 — Networking is not implemented on Linux builds
+### R4 — Networking is not implemented on Linux builds — ✅ FIXED (`fixes/0017`, 2026-12-17)
 
-Every online path is dead: the runtime has **no network provider on Linux**. Only the Android app
-installs one (`android-app/…/HostNet.kt` through `jni_bridge.cpp`), so on a handheld Linux build every
-`NSURLConnection`/`NSURLSession` request answers "not connected to the internet" and every `SecTrust`
-check "not trusted" — `recon/04` §11 recorded the game's own `-1009`. No multiplayer, no crossplay,
-no online discovery, nothing that talks to PlayFab/Hello Games.
+Every online path was dead because only the Android launcher called `set_host_net()`, so every
+`NSURLConnection` / `NSURLSession` / `libcurl` shim request failed with `-1009 "the launcher gave this
+runtime no network"` and every `SecTrust` evaluation failed.
 
-- **Where:** `runtime/frameworks/host_net.hpp` — the provider interface, whose own header comment
-  says the runtime itself "has no TLS and does not know Android", and that "without a provider every
-  request fails"; `runtime/frameworks/frameworks_net.inl` (the HTTP + trust consumers),
-  `runtime/frameworks/curl_shims.cpp` (the `libcurl.4.dylib` shim that stands on the same provider),
-  and the Linux launcher (`linux/host/host_main.cpp`) where a provider must be installed
-  (the Android side's `set_host_net` equivalent).
-- **Plan:** add a Linux `host_net` provider — libcurl with a TLS backend and the system CA store
-  (`/etc/ssl/certs`, which the device has), wired at launcher start; a `SecTrust` that validates
-  against the same store; then validate with one plain GET and one TLS GET from inside the game and
-  re-test its online services. Decide first whether to link the system libcurl or vendor one (the
-  device's Steam runtime ships its own).
-- **Impact:** this is the largest remaining **feature** item, and it is upstream-relevant on its own
-  (upstream calls the same two pieces `host_http` / `host_trust`).
+- **Fix (`fixes/0017`):** Added `linux/host/host_net.{hpp,cpp}` and called `init_host_net()` from
+  `linux/host/host_main.cpp`:
+  - **HTTP(S) via `dlopen("libcurl.so.4")`:** zero extra build-time deps in `machlator-linux-cross:3`,
+    supports `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/custom methods, headers (filtering client-managed headers
+    and suppressing `Expect: 100-continue`), request bodies, gzip/deflate/br auto-decompression (stripping
+    `Content-Encoding` and adjusting `Content-Length` to the decoded body length, matching Foundation /
+    `HostNet.kt`), redirects, timeouts, 256 MiB cap, `HostHttpProgress` via `CURLOPT_XFERINFOFUNCTION`,
+    and `CURLcode → NSURLError` mapping.
+  - **`SecTrust` X.509 verification via `dlopen("libcrypto.so.3")` (fallback `1.1`):** verifies DER chains
+    against the system CA store and/or caller anchors (`anchors_only` respected) with hostname/IP checks
+    (`X509_VERIFY_PARAM_set1_host` / `set1_ip_asc`).
+  - **System roots (`runtime/frameworks/frameworks_net.inl`):** `system_roots()` now falls back to Linux
+    CA bundle files (`/etc/ssl/certs/ca-certificates.crt`, `/etc/ssl/certs/ca-bundle.crt`,
+    `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/cert.pem`) when Android's `cacerts` dirs do not exist.
+- **Validated live on `odin3` against NMS:**
+  - `NSURLConnection, SecTrust and the keychain registered (host network: yes)`
+  - `POST https://api.gameanalytics.com/v2/…/init -> 200 (50 bytes)`
+  - `POST https://merged-nms-auth.nomanssky.com/Steam -> 200 (5429 bytes)`
+  - `POST https://merged-nms-static.nomanssky.com/season -> 200 (142967 bytes)`
+  - `GET / PUT https://merged-nms-cloudsave2.nomanssky.com/api/CloudSave/v1/accountdata -> 200 (60738 / 0 bytes)`
+  - `POST https://A247C.playfabapi.com/MultiplayerServer/ListPartyQosServers -> 200 (1431 bytes)`
+- **Follow-up fix for PlayFab Multiplayer / Space Anomaly (`fixes/0018`, `fixes/0019`, 2026-12-17):** With `0017` alone, NMS connected to Hello Games (discovery, cross-save), but the Space Anomaly was empty because **PlayFab Multiplayer's HTTP client (`libHttpClient`) failed every request**:
+  1. `NSMutableURLRequest -setHTTPBodyStream:` dropped the request body (`POST /Client/LoginWithSteam` went out empty → 138-byte error) and `-[NSData enumerateByteRangesUsingBlock:]` was unimplemented (response body read as 0 bytes → `nlohmann::json::parse_error`). Fixed in **`fixes/0018`** (plus `NSURLSession -uploadTaskWithRequest:fromData:completionHandler:`).
+  2. Even worse, NMS ships **both** `HttpClient.framework` (`SessionDelegate` `inst=24`, `HC_CALL+0x130` = writeFn) and `PlayFabMultiplayerFramework_macOS` (`SessionDelegate` `inst=40`, `HC_CALL+0x138` = writeFn). `register_macho_objc_metadata()` previously clobbered `HttpClient`'s `SessionDelegate` methods with `PlayFabMultiplayer`'s, causing `HttpClient` to read `HC_CALL+0x138` (a heap pointer!) as a function pointer and SIGSEGV on `mlr-urlsession`. Fixed in **`fixes/0019`**: isolate duplicate guest ObjC classes per Mach-O image via `g_raw_class_map`.
+  3. **Validated live on `odin3`:** zero crashes, zero JSON errors; `LoginWithSteam` (`200`, 1046 B), `GetUserData`, `GetPlayFabIDsFromSteamIDs`, `GetFriendsList`, `UpdateUserData`, `UpdateUserTitleDisplayName`, `GetTitlePlayersFromMasterPlayerAccountIds`, **`Lobby/FindLobbies` (`200`)**, and `Event/WriteTelemetryEvents` all succeed!
+- **Final root cause of empty Space Anomaly (`fixes/0020`, 2026-12-17):** Enabling `PlayFabPartyLogger.json` revealed why NMS immediately called `LeaveLobby` after `JoinLobby`: every single PlayFab Party QoS beacon and Azure relay hostname lookup failed in `CXrnmEndpoint::BeginResolvingNameString` with **`error -5` (glibc `EAI_NODATA`)**! Disassembling `BeginResolvingNameString` (`0x2f650c`) showed PlayFab Party uses a dual-stack `AF_INET6` (`IPV6_V6ONLY=0`) UDP socket and calls `getaddrinfo(host, NULL, {AF_INET6, AI_V4MAPPED | AI_ALL})` (`0x0900`). Machlator's `getaddrinfo_impl()` previously dropped `AI_V4MAPPED`/`AI_ALL` (for Android Bionic), masked `AI_ADDRCONFIG` with the host macro (colliding with glibc `AI_NUMERICSERV = 0x0400`), and returned raw negative glibc `EAI_*` values. Fixed in **`fixes/0020`**: properly translate all Darwin `AI_*` flags (passing `AI_V4MAPPED | AI_ALL` to glibc on Linux, synthesizing `::ffff:` on Android) and `EAI_*` return codes, plus implement `-[NSURL resourceSpecifier]`. Installed to `odin3` `machlator-dev` — ready for Space Anomaly test!
 
 ### R5 — "save game free space low … 0 mb available" at startup — ✅ FIXED (`fixes/0016`, 2026-12-17)
 

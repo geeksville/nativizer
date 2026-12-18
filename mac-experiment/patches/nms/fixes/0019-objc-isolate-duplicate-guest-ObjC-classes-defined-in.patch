@@ -1,0 +1,95 @@
+From 73286856b1ac9a47029b6c6fb12ba7f62b57bb2b Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Thu, 17 Dec 2026 16:10:03 -0800
+Subject: [PATCH 19/19] objc: isolate duplicate guest ObjC classes defined in
+ multiple Mach-O images
+
+When two distinct guest Mach-O images statically embed different versions
+of the same ObjC helper class (e.g. No Man's Sky ships both
+HttpClient.framework with SessionDelegate inst=24 / HC_CALL+0x130 and
+PlayFabMultiplayerFramework_macOS with SessionDelegate inst=40 /
+HC_CALL+0x138), register_macho_objc_metadata() previously called
+register_class(cname, ...) which returned the first image's ObjcClass*
+and overwrote its method table with the second image's methods.
+
+When the first image later dispatched a message on its own object, it
+ran the second image's IMP against the first image's struct layout,
+reading a heap pointer as a function pointer and crashing with SIGSEGV.
+
+When registering a guest class whose name already belongs to an earlier
+guest image (existing->from_game), allocate an isolated ObjcClass* pair
+for the new image's RawObjcClass* instead of clobbering the existing one.
+Each image's __objc_classrefs rewrites through g_raw_class_map to its
+own class with its own instance_size and methods, while global name
+lookups keep the first-loaded class.
+---
+ runtime/objc/objc_runtime.cpp | 38 ++++++++++++++++++++++++++++-------
+ 1 file changed, 31 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/objc/objc_runtime.cpp b/runtime/objc/objc_runtime.cpp
+index cb5efe8..150177c 100644
+--- a/runtime/objc/objc_runtime.cpp
++++ b/runtime/objc/objc_runtime.cpp
+@@ -636,11 +636,8 @@ SEL register_selector(const char* name) {
+     return interned;
+ }
+ 
+-ObjcClass* register_class(const char* name, ObjcClass* superclass, size_t instance_size) {
+-    std::lock_guard lock(g_objc_mtx);
+-    if (auto it = g_classes.find(std::string_view(name)); it != g_classes.end()) {
+-        return it->second;
+-    }
++namespace {
++ObjcClass* create_class_pair_locked(const char* name, ObjcClass* superclass, size_t instance_size) {
+     auto* meta = new ObjcClass();
+     meta->name = strdup(name);
+     meta->is_metaclass = true;
+@@ -657,7 +654,21 @@ ObjcClass* register_class(const char* name, ObjcClass* superclass, size_t instan
+     cls->instance_size = instance_size;
+     cls->stats_index = g_next_stats_index.fetch_add(1, std::memory_order_relaxed);
+     register_host_class(cls);
++    return cls;
++}
++
++ObjcClass* make_isolated_class(const char* name, ObjcClass* superclass, size_t instance_size) {
++    std::lock_guard lock(g_objc_mtx);
++    return create_class_pair_locked(name, superclass, instance_size);
++}
++}  // namespace
+ 
++ObjcClass* register_class(const char* name, ObjcClass* superclass, size_t instance_size) {
++    std::lock_guard lock(g_objc_mtx);
++    if (auto it = g_classes.find(std::string_view(name)); it != g_classes.end()) {
++        return it->second;
++    }
++    ObjcClass* cls = create_class_pair_locked(name, superclass, instance_size);
+     g_classes.emplace(cls->name, cls);
+     return cls;
+ }
+@@ -2724,8 +2735,21 @@ void register_macho_objc_metadata(const loader::LoadedImage& img) {
+                 auto* ro = reinterpret_cast<const RawObjcClassRo*>(rc->data & ~0x7ULL);
+                 if (!ro || !ro->name) continue;
+                 const char* cname = reinterpret_cast<const char*>(ro->name);
+-                ObjcClass* registered = register_class(cname, g_ns_object_class,
+-                                                       std::max<size_t>(ro->instance_size, sizeof(ObjcObject)));
++                const size_t inst_size = std::max<size_t>(ro->instance_size, sizeof(ObjcObject));
++                ObjcClass* existing = lookup_class(cname);
++                ObjcClass* registered = nullptr;
++                if (existing && existing->from_game) {
++                    // Another guest image already defined a class with this name (e.g. HttpClient.framework and
++                    // PlayFabMultiplayerFramework_macOS both embed private SessionDelegate / RequestBodyStream classes
++                    // with incompatible HC_CALL struct layouts). Isolate this image's RawObjcClass* onto its own
++                    // ObjcClass* so neither image clobbers the other's methods or instance_size; __objc_classrefs in
++                    // each image then bind to its own class via g_raw_class_map.
++                    registered = make_isolated_class(cname, g_ns_object_class, inst_size);
++                    MLR_LOGW(kTag, "Duplicate guest ObjC class '%s' (inst=%u, existing inst=%zu): isolated per image",
++                             cname, ro->instance_size, existing->instance_size);
++                } else {
++                    registered = register_class(cname, g_ns_object_class, inst_size);
++                }
+                 {
+                     // Both views of the map change together (normalize_class reads the lock-free one on the new
+                     // paths, g_raw_class_map on the legacy paths).
+-- 
+2.56.1
+
