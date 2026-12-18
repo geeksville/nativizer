@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Fri, 18 Dec 2026 11:25:00 -0800
+Subject: [PATCH] iokit_hid: set virtual Xbox 360 VersionNumber to 0 and expose
+ a HID hat switch for the D-pad
+
+1. kVersion = 0 matches the canonical macOS 360Controller GUID
+   (030000005e0400008e02000000000000) in GLFW and GameControllerDB.
+2. Expose a standard HID Hat Switch (0x01/0x39, logical 0..7, null=8)
+   mirroring the 4 D-pad bits while keeping kButtons and the 20-byte
+   XInput report untouched, so glfwGetJoystickHats() (used by Project
+   Zomboid's LWJGLx Controller) reports D-pad input too.
+---
+ runtime/frameworks/iokit_hid.cpp | 46 +++++++++++++++++++++++++++++---
+ 1 file changed, 42 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/frameworks/iokit_hid.cpp b/runtime/frameworks/iokit_hid.cpp
+index b2d7928..c9a1e31 100644
+--- a/runtime/frameworks/iokit_hid.cpp
++++ b/runtime/frameworks/iokit_hid.cpp
+@@ -60,10 +60,16 @@ constexpr uint32_t kCollectionApplication = 1;
+ constexpr uint32_t kReportInput = 0, kReportOutput = 1;
+ constexpr uint32_t kScaleCalibrated = 0, kScalePhysical = 1;
+ 
+-constexpr uint32_t kVendorId = 0x045E, kProductId = 0x028E, kVersion = 0x0114;
++// Version 0 matches the canonical macOS 360Controller SDL/GLFW GameControllerDB GUID
++// (030000005e0400008e02000000000000: a:b0..dpright:b14, a0..a5 with +Y down).
++// Version 0x0114 only exists as a Linux xpad entry (POV hat), leaving GLFW's
++// glfwJoystickIsGamepad() / glfwGetGamepadState() returning false on macOS, while
++// 0x0110 has inverted Y axes (a1~/a4~).
++constexpr uint32_t kVendorId = 0x045E, kProductId = 0x028E, kVersion = 0x0000;
+ constexpr const char* kProductName = "Xbox 360 Wired Controller";
+ constexpr const char* kManufacturer = "Microsoft";
+ constexpr uint32_t kUsagePageDesktop = 0x01, kUsageGamePad = 0x05, kUsageJoystick = 0x04, kUsageMultiAxis = 0x08;
++constexpr uint32_t kUsageHatSwitch = 0x39;
+ constexpr uint32_t kUsagePageButton = 0x09;
+ constexpr size_t kReportSize = 20;
+ constexpr uint32_t kLocationId = 0x14200000;
+@@ -308,6 +314,22 @@ constexpr AxisDef kAxes[kAxisCount] = {
+     {0x33, 80, 16, -32768, 32767}, {0x34, 96, 16, -32768, 32767},
+ };
+ 
++// Standard HID Hat Switch value (0=N, 1=NE, 2=E, 3=SE, 4=S, 5=SW, 6=W, 7=NW, 8=centered/null).
++int64_t hat_value(uint32_t buttons) {
++    const bool u = ((buttons >> kVgpDpadUp) & 1u) != 0;
++    const bool d = ((buttons >> kVgpDpadDown) & 1u) != 0;
++    const bool l = ((buttons >> kVgpDpadLeft) & 1u) != 0;
++    const bool r = ((buttons >> kVgpDpadRight) & 1u) != 0;
++    const int y = (u ? -1 : 0) + (d ? 1 : 0);
++    const int x = (l ? -1 : 0) + (r ? 1 : 0);
++    if (y < 0) return x > 0 ? 1 : (x < 0 ? 7 : 0);
++    if (y > 0) return x > 0 ? 3 : (x < 0 ? 5 : 4);
++    if (x > 0) return 2;
++    if (x < 0) return 6;
++    return 8;  // centered (out of logical 0..7 range -> GLFW_HAT_CENTERED)
++}
++constexpr size_t kHatElementOffset = 1 + kButtonCount + kAxisCount;
++
+ // The report descriptor of that layout (kIOHIDReportDescriptorKey).
+ constexpr uint8_t kDescriptor[] = {
+     0x05, 0x01, 0x09, 0x05, 0xA1, 0x01,              // Generic Desktop, Game Pad, Collection (Application)
+@@ -369,6 +391,9 @@ DeviceObj* device_locked() {
+     for (const AxisDef& a : kAxes) {
+         d->elements.push_back(new_element(cookie++, kTypeMisc, kUsagePageDesktop, a.usage, a.lmin, a.lmax, a.size, a.bit));
+     }
++    // Mirror the D-pad as a standard HID Hat Switch (usage 0x39, logical 0..7, null=8) so callers
++    // that poll glfwGetJoystickHats() (e.g. Project Zomboid's LWJGLx Controller) see D-pad presses too.
++    d->elements.push_back(new_element(cookie++, kTypeMisc, kUsagePageDesktop, kUsageHatSwitch, 0, 7, 8, 0));
+     std::vector<void*> kids;
+     for (size_t i = 1; i < d->elements.size(); ++i) {
+         d->elements[i]->parent = app;
+@@ -377,7 +402,11 @@ DeviceObj* device_locked() {
+     app->children = cf_array(kids);
+     const uint64_t ts = darwin_mach_absolute_time();
+     for (ElementObj* e : d->elements) {
+-        if (e->type != kTypeCollection) e->value_obj = new_value(e, 0, ts);
++        if (e->type != kTypeCollection) {
++            const int64_t init_v = (e->page == kUsagePageDesktop && e->usage == kUsageHatSwitch) ? 8 : 0;
++            e->value = init_v;
++            e->value_obj = new_value(e, init_v, ts);
++        }
+     }
+     d->report[1] = static_cast<uint8_t>(kReportSize);
+ 
+@@ -614,10 +643,11 @@ void put_bits(Report& r, uint32_t bit, uint32_t size, int64_t v) {
+ void hid_gamepad_feed(const VirtualGamepadState& st) {
+     if (!g_cls_device) return;  // not registered (Cyberpunk's set)
+     // Element values of this state.
+-    int64_t nv[kButtonCount + kAxisCount];
++    int64_t nv[kButtonCount + kAxisCount + 1];
+     for (size_t i = 0; i < kButtonCount; ++i) nv[i] = (st.buttons >> kButtons[i].vgp) & 1u;
+     const float axes[kAxisCount] = {st.lt, st.rt, st.lx, -st.ly, st.rx, -st.ry};  // HID: +Y down
+     for (int a = 0; a < kAxisCount; ++a) nv[kButtonCount + a] = axis_value(kAxes[a], axes[a]);
++    nv[kButtonCount + kAxisCount] = hat_value(st.buttons);
+     bool any = st.buttons != 0;
+     for (int a = 0; a < kAxisCount; ++a) any = any || std::llabs(nv[kButtonCount + a]) > (kAxes[a].lmin < 0 ? 8000 : 30);
+ 
+@@ -645,12 +675,14 @@ void hid_gamepad_feed(const VirtualGamepadState& st) {
+         }
+         const uint64_t ts = darwin_mach_absolute_time();
+         bool changed = false;
+-        for (size_t i = 0; i < kButtonCount + kAxisCount; ++i) {
++        for (size_t i = 0; i < kButtonCount + kAxisCount + 1; ++i) {
+             ElementObj* e = d->elements[1 + i];
+             if (e->value == nv[i]) continue;
+             changed = true;
+             e->value = nv[i];
+-            put_bits(d->report, e->bit_offset, e->report_size, nv[i]);
++            if (1 + i != kHatElementOffset) {
++                put_bits(d->report, e->bit_offset, e->report_size, nv[i]);
++            }
+             release(e->value_obj_old);
+             e->value_obj_old = e->value_obj;
+             e->value_obj = new_value(e, nv[i], ts);
+-- 
+2.47.0
