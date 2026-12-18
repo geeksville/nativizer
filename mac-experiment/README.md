@@ -72,8 +72,13 @@ stages it — with the `fsr411` shader/model bundle — in Vela's plugin directo
 | `MLR_VELA_FSR4=1 VELA_NPU=1 %command%` | the **Hexagon NPU**: `VELA_NPU=1` is what makes Vela's implicit layer `VK_LAYER_VELA_npu` load (its manifest sits in `~/.local/share/vulkan/implicit_layer.d/` and is enabled only by that variable) and hand the network to `fsr4npud` |
 
 `VELA_NPUSR` / `VELA_NPUFG` enable Vela's other layers (super-resolution, frame generation) and `DISABLE_VELA_*`
-turn them off. What a run did is in its log: `Vela FSR 4: device prepared by the provider …` when it was loaded
-and accepted the device, `Vela FSR 4 not loaded: …` / `… refused this device …` when it was not.
+turn them off. One catch: the layer's manifest lives in the **real** home (`~/.local/share/vulkan/implicit_layer.d`)
+while Machlator redirects `HOME` to the game's Mac home, and the loader resolves that directory through
+`XDG_DATA_HOME` first — which Steam's `machlator-tool` already exports, so a Steam/Game Mode launch needs nothing
+extra, but an off-Steam run must set `XDG_DATA_HOME=$HOME/.local/share` or the layer is never found (the loader's
+`VK_LOADER_DEBUG=info` output in stderr shows `Insert instance layer "VK_LAYER_VELA_npu"` when it is live). What a
+run did is in its log: `Vela FSR 4: device prepared by the provider …` when it was loaded and accepted the device,
+`Vela FSR 4 not loaded: …` / `… refused this device …` when it was not.
 
 ## Ground rules
 
