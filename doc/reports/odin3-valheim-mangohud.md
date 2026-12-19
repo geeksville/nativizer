@@ -117,7 +117,37 @@ The user spotted that Valheim holds ~60 FPS while the GPU is only ~71% busy (~71
 3. **Panel/Gamescope output is 120 Hz:** `crtc-0/status` reports `1080×1920` mode at `vblank fps:120`, `GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK=120`, `GAMESCOPE_DYNAMIC_REFRESH=120`.
 4. **GPU is at max OPP 1100 MHz (100% residency)**; ~28% headroom is left idle waiting on the 60 Hz vblank.
 
-**Implication for Stage 1:** with a 60 FPS cap and ~28% GPU headroom, an overlay costing ~2 ms/s GPU cannot reduce FPS; the observed **0.0 FPS delta** is therefore consistent with the measured tiny GPU work but does not by itself rule out FPS loss on a saturated/uncapped GPU workload. It *does* rule out the old ~9 FPS penalty on this Armada 20261218 stack for a GPU-headroom Vulkan title, since Gamescope GPU work is 0.00 ms/s and `mangoapp` only ~2.2 ms/s. The real remaining costs here are DPU bandwidth/clock, extra DRM commits, and a bit of CPU (§4).
+**Implication for Stage 1 (capped):** with a 60 FPS cap and ~28% GPU headroom, an overlay costing ~2 ms/s GPU cannot reduce FPS; the observed **0.0 FPS delta** is therefore consistent with the measured tiny GPU work but does not by itself rule out FPS loss on a saturated/uncapped GPU workload. It *does* rule out the old ~9 FPS penalty on this Armada 20261218 stack for a GPU-headroom Vulkan title, since Gamescope GPU work is 0.00 ms/s and `mangoapp` only ~2.2 ms/s. The real remaining costs here are DPU bandwidth/clock, extra DRM commits, and a bit of CPU (§4).
+
+## 5b. Uncapped Regime A Follow-up (120 Hz, 100% GPU-saturated at ~75 FPS)
+
+To test the exact same scene (`oner1`, static camera) under **zero GPU headroom**, we fixed two Machlator bugs (`mac-experiment/patches/common/fixes/0012` and `0013`) and ran with `GAMESCOPE_FPS_LIMIT=0`:
+
+1. **`0012` (Linux XRandR refresh rate):** queries `libXrandr.so.2` via `dlopen` (120 Hz on Odin 3) and calls `frameworks::set_screen_rate(cfg.display_hz)` so `DisplayConfig::refresh_hz` and `CVDisplayLink` run at 120 Hz (`8.333 ms` ticks).
+2. **`0013` (`addScheduledHandler:` dispatch on submit):** initially, telling Valheim (Unity 6000.0.85) 120 Hz actually *dropped* shown FPS from `60.0 → ~50.1 FPS` while GPU hit 100% (`80 frames/s` rendered by `TimerTick`, only `50 frames/s` shown — 37% discarded). Root cause: Unity blits to `CAMetalDrawable` on `CVDisplayLink` and calls `[drawable present]` inside `addScheduledHandler:`. Machlator ran `scheduled_handlers` on `mlr-mtl-done`, serialized behind earlier frames' `vkWaitForFences()` (~17 ms backlog), locking all 3 swapchain images and stalling `nextDrawable`. Dispatching `scheduled_handlers` on submit (`mlr-mtl-sched`) immediately restored full GPU throughput: **~76–77 FPS shown** (both with `MAILBOX` and with default `FIFO`, `0` frames wasted on swapchain stalls).
+
+### Uncapped ABBA + forced-composition results (`artifacts/mangohud-overhead/stage1-valheim-uncapped/`)
+
+60 s per case, first 10 s ignored (50 steady samples); GPU 100% busy at 1100 MHz (`gpuss0` 97.8–100.4 °C, no clock throttling). Exact Mach FPS is `Δframes/Δt` from Machlator's timestamped `Present frame` log over the same steady window.
+
+| Seq / Case | Exact Mach FPS | Reported Mach FPS | DRM commits/s | Valheim GPU ms/s (ms/f) | gamescope GPU ms/s | mangoapp GPU ms/s | mangoapp CPU ms/s | DPU clk MHz | `bw_ctl` MB/s | Planes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `01 V0-off` (hidden) | 75.15 | 74.81 | 75.11 | 999.3 (13.36) | 0.00 | 0.00 | 6.2 | 269 | 4373 | 2 |
+| `02 V4-p4` (preset 4) | 74.51 | 74.59 | 85.83 | 995.3 (13.34) | 0.00 | 2.15 | 65.2 | 417 | 5174 | 3 |
+| `03 V4-p4` (preset 4) | 74.78 | 75.56 | 85.69 | 995.7 (13.18) | 0.00 | 2.16 | 65.6 | 417 | 5174 | 3 |
+| `04 V0-off` (hidden) | 76.28 | 76.83 | 76.31 | 999.2 (13.00) | 0.00 | 0.00 | 5.8 | 269 | 4373 | 2 |
+| **`V0-off` ABBA mean** | **75.72** | **75.82** | **75.71** | **999.25 (13.18)** | **0.00** | **0.00** | **6.0** | **269** | **4373** | **2** |
+| **`V4-p4` ABBA mean** | **74.65** | **75.08** | **85.76** | **995.50 (13.26)** | **0.00** | **2.16** | **65.4** | **417** | **5174** | **3** |
+| **ABBA Δ (`V4-p4` vs `V0-off`)** | **−1.07 (−1.4%)** | **−0.75 (−1.0%)** | **+10.05 (+13.3%)** | **−3.75 (−0.4%)** | **0.00** | **+2.16** | **+59.4** | **+55%** | **+18.3%** | **+1** |
+| `05 V6-forcecomp` (hidden) | 74.34 | 74.97 | 74.35 | 953.7 (12.72) | 24.26 | 0.00 | 5.8 | 269 | 2186 | 1 |
+| `06 V6b-forcecomp-p4` | 72.78 | 72.63 | 81.65 | 947.4 (13.04) | 28.03 | 2.19 | 63.2 | 269 | 2186 | 1 |
+
+### Uncapped Regime A takeaways
+
+1. **Direct-scanout overlay FPS cost under 100% GPU saturation is ~0.7–1.1 FPS (−1.0% to −1.4%).** `gamescope` GPU remains **0.00 ms/s** (3 UBWC inline-rotated planes), `mangoapp` takes **2.16 ms/s** GPU (~0.2% of the GPU), and Valheim's GPU share drops by 3.75 ms/s (`999.3 → 995.5 ms/s`). The old ~9 FPS penalty is definitively gone on Armada `20261218` even at 100% GPU load.
+2. **Forced full composition (`V6`/`V6b`) adds a real ~1.6–2.9 FPS penalty at 100% GPU load:** `V6-forcecomp` (hidden) runs at `74.34 FPS` (`gamescope` 24.26 ms/s) and `V6b-forcecomp-p4` drops to `72.78 FPS` (`gamescope` 28.03 ms/s + `mangoapp` 2.19 ms/s = 30.2 ms/s, −2.94 FPS / −3.9% vs `V0-off` direct scanout). Preserving direct scanout saves ~2–3 FPS under GPU saturation.
+3. **`mangoapp` CPU scales sharply with framerate:** from `29.5 ms/s` at 60 FPS up to **`65.4 ms/s`** at 75 FPS (+59.4 ms/s vs hidden `6.0 ms/s`), while `gamescope` CPU rises `43.3 → 55.7 ms/s` (+12.4 ms/s) and extra DRM commits stay `+10.05/s` (`75.7 → 85.8/s`).
+4. **Control check on `FIFO` vs `MAILBOX`:** relaunching with `0013` on default Vulkan `FIFO` (no `MLR_PRESENT_UNLOCKED`) still achieved `75.6–76.6 FPS` (`767 shown` / `830 began`, 100% GPU busy) — confirming `0013` alone fixes the Unity 120 Hz stall.
 
 ## 6. Stage 3 follow-ups proposed by these measurements
 

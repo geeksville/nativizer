@@ -1,0 +1,112 @@
+From 412190f82d077aa74814746a6702715fbe3284f9 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Sat, 19 Dec 2026 12:03:12 -0800
+Subject: [PATCH] linux: report the real X11 display refresh rate to the game
+
+The Android launcher calls nativeSetGameScreenRate() with the display's
+refresh rate before starting a game, which sets DisplayConfig::refresh_hz
+(what NSScreen, CGDisplayMode and CVDisplayLink tell the game). The Linux
+host never did: HostWindow::refresh_hz() defaulted to 60 Hz and
+MLR_REFRESH_HZ only reached cfg.display_hz (frame generation and the log).
+CVDisplayLink therefore ticked every 16.667 ms (the GPU idled ~28% of the
+frame), and Valheim was held at 60 FPS on the Odin 3's 120 Hz panel even
+with gamescope's FPS limit disabled.
+
+Query XRandR's current rate for DISPLAY when the Linux host opens its
+window (gamescope's Xwayland reports 120 Hz) and pass it to
+frameworks::set_screen_rate() before running the game. libX11/libXrandr
+are opened with dlopen so the cross build needs no extra headers or link
+libraries; MLR_REFRESH_HZ still overrides the queried rate, and the old
+60 Hz default remains when XRandR is unavailable.
+
+Logged as:
+  machlator: display refresh rate 120.00 Hz (Xrandr)
+---
+ linux/host/host_input.cpp | 48 ++++++++++++++++++++++++++++++++++++++-
+ linux/host/host_main.cpp  |  4 ++++
+ 2 files changed, 51 insertions(+), 1 deletion(-)
+
+diff --git a/linux/host/host_input.cpp b/linux/host/host_input.cpp
+index b89ed38..c321360 100644
+--- a/linux/host/host_input.cpp
++++ b/linux/host/host_input.cpp
+@@ -46,6 +46,41 @@ xcb_atom_t intern(xcb_connection_t* c, const char* name) {
+     return a;
+ }
+ 
++// The X server's current refresh rate for the display Machlator is on, from XRandR.  libX11 and libXrandr are
++// opened at run time (the cross build has no XRandR headers): gamescope's Xwayland reports the compositor's mode
++// (120 Hz on the Odin 3) and an X11 desktop its output's mode.  0 when XRandR is unavailable.
++float xrandr_refresh_hz() {
++    void* x11 = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
++    void* xr = dlopen("libXrandr.so.2", RTLD_NOW | RTLD_LOCAL);
++    float hz = 0.0f;
++    if (x11 && xr) {
++        auto open_display = reinterpret_cast<void* (*)(const char*)>(dlsym(x11, "XOpenDisplay"));
++        auto close_display = reinterpret_cast<int (*)(void*)>(dlsym(x11, "XCloseDisplay"));
++        auto root_window = reinterpret_cast<unsigned long (*)(void*)>(dlsym(x11, "XDefaultRootWindow"));
++        auto query_ext = reinterpret_cast<int (*)(void*, int*, int*)>(dlsym(xr, "XRRQueryExtension"));
++        auto get_screen_info = reinterpret_cast<void* (*)(void*, unsigned long)>(dlsym(xr, "XRRGetScreenInfo"));
++        auto current_rate = reinterpret_cast<short (*)(void*)>(dlsym(xr, "XRRConfigCurrentRate"));
++        auto free_screen_info = reinterpret_cast<void (*)(void*)>(dlsym(xr, "XRRFreeScreenConfigInfo"));
++        if (open_display && close_display && root_window && query_ext && get_screen_info && current_rate &&
++            free_screen_info) {
++            void* dpy = open_display(nullptr);
++            if (dpy) {
++                int event_base = 0, error_base = 0;
++                if (query_ext(dpy, &event_base, &error_base)) {
++                    void* config = get_screen_info(dpy, root_window(dpy));
++                    if (config) {
++                        const short rate = current_rate(config);
++                        if (rate >= 20 && rate <= 480) hz = static_cast<float>(rate);
++                        free_screen_info(config);
++                    }
++                }
++                close_display(dpy);
++            }
++        }
++    }
++    return hz;
++}
++
+ // Touch screens reach X clients only as XInput 2.2 touch events (gamescope passes touches through, and Xwayland sends a
+ // client that never asked for them nothing it can click with). libxcb-xinput is opened at run time: without it there
+ // is no touch input, everything else works.
+@@ -95,7 +130,18 @@ bool HostWindow::open(const std::string& title, uint32_t width, uint32_t height)
+     xcb_screen_t* screen = it.data;
+     width_ = width ? width : screen->width_in_pixels;
+     height_ = height ? height : screen->height_in_pixels;
+-    if (const char* hz = std::getenv("MLR_REFRESH_HZ")) refresh_hz_ = std::strtof(hz, nullptr);
++    const char* hz_source = "default 60";
++    if (const char* hz = std::getenv("MLR_REFRESH_HZ"); hz && *hz) {
++        const float rate = std::strtof(hz, nullptr);
++        if (rate >= 20.0f && rate <= 480.0f) {
++            refresh_hz_ = rate;
++            hz_source = "MLR_REFRESH_HZ";
++        }
++    } else if (const float rate = xrandr_refresh_hz(); rate >= 20.0f && rate <= 480.0f) {
++        refresh_hz_ = rate;
++        hz_source = "Xrandr";
++    }
++    std::fprintf(stderr, "machlator: display refresh rate %.2f Hz (%s)\n", refresh_hz_, hz_source);
+ 
+     const xcb_window_t w = xcb_generate_id(c);
+     const uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
+diff --git a/linux/host/host_main.cpp b/linux/host/host_main.cpp
+index ba1fd09..d6c3ba7 100644
+--- a/linux/host/host_main.cpp
++++ b/linux/host/host_main.cpp
+@@ -294,6 +294,10 @@ int main(int argc, char** argv) {
+     cfg.height = window.height();
+     cfg.min_log_level = opt.debug_log ? machlator::LogLevel::Debug : machlator::LogLevel::Info;
+     cfg.display_hz = window.refresh_hz();
++    // Android's launcher calls nativeSetGameScreenRate() with the display's refresh rate; the Linux host has no
++    // launcher, so hand the rate reported by HostWindow::refresh_hz() to the frameworks. Otherwise DisplayConfig's
++    // refresh_hz stays at its 60 Hz default and the game (CVDisplayLink / NSScreen / CGDisplayMode) runs at 60 Hz.
++    machlator::frameworks::set_screen_rate(cfg.display_hz);
+     if (machlator::game::GameProfile* p = machlator::game::find_profile(id)) cfg.profile_id = p->id();
+     // Steam's HDR switch still decides: with it off, gamescope offers no HDR10 surface.
+     cfg.hdr_output = read_display_hdr();
+-- 
+2.56.1
+
