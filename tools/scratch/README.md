@@ -90,3 +90,12 @@ write nothing into the depot.
 | `eden-clean.sh` | A clean baseline of the stock launch |
 | `probe-guest.sh` | The deterministic `CpuProbe` under the *same* Proton/FEX chain, using the depot's Windows JVM instead of `EdenCrafters.exe` (no window, no clicks, no Steam) |
 | `probe-matrix.sh` | A matrix of `java.exe` variants through the stock chain under a pty, answering whether *any* Java program survives that path |
+
+## Odin 3 Gamescope / MangoHud overlay overhead
+
+Stage 0/1 harness for `doc/plans/mangohud-overhead.md` (Valheim `892970` on Armada OS / Odin 3).
+
+| Script | What it does |
+| --- | --- |
+| `overlay_bench.py` | Host-side orchestrator that streams a stdlib-only 1 Hz collector over ssh (`drm-fdinfo` GPU ns/cycles per process, DRM planes with format/UBWC/inline rotation/SSPP/color pipeline, DPU `bw_ctl`/core clock, interconnect votes, GPU freq residency, CPU, temps, `mangoapp` window geometry, Machlator/`stats.pipe` FPS). Drives the Case matrix by toggling `$MANGOHUD_CONFIGFILE` and Gamescope root atoms (`GAMESCOPE_COMPOSITE_FORCE`, `GAMESCOPE_FPS_LIMIT`, `SIGSTOP` mangoapp), restoring baseline after every case. Artifacts under git-ignored `artifacts/mangohud-overhead/<run>/<seq>-<case>/{raw.json,samples.csv,summary.json}` plus `report.md`. |
+

@@ -165,7 +165,7 @@ For every case, report:
 
 ---
 
-### Stage 2 — Cross-Check Beyond Valheim (0.5 day)
+### Stage 2 — (Defer for now!) Cross-Check Beyond Valheim (0.5 day)
 
 **Goal:** Ensure Stage 1 findings aren't an artifact of Valheim or Machlator (Metal→Vulkan translation).
 
