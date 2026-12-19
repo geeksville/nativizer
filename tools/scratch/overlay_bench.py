@@ -625,13 +625,20 @@ def main():
             xprop_set("GAMESCOPE_COMPOSITE_FORCE", int(cspec["composite_force"]))
         if cspec.get("fps_limit") is not None:
             xprop_set("GAMESCOPE_FPS_LIMIT", str(cspec["fps_limit"]))
-        if cspec.get("sigstop") and pids["mangoapp"]:
+        if cspec.get("sigstop") and not cspec.get("sigstop_after_settle") and pids["mangoapp"]:
             try:
                 os.kill(pids["mangoapp"], signal.SIGSTOP)
                 sigstopped = True
             except Exception:
                 pass
         time.sleep(float(cspec.get("settle", 1.5)))
+        if cspec.get("sigstop") and cspec.get("sigstop_after_settle") and pids["mangoapp"]:
+            try:
+                os.kill(pids["mangoapp"], signal.SIGSTOP)
+                sigstopped = True
+            except Exception:
+                pass
+            time.sleep(0.5)
 
         stats_pipe = StatsPipe(stats_path)
         mach_log = MachLog(log_path)

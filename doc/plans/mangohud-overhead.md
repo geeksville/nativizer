@@ -30,6 +30,8 @@ Armada OS has **very recently landed a major optimization series** (Dec 16–18,
   - `0009`: Throttle `mangoapp` to at most **one render per game frame** (fixes flat-out rendering).
   - `0011`: Resize the `mangoapp` X11 window to tightly wrap its ImGui draw bounds (32 px grid) instead of a full `1920×1080` / `1280×800` transparent surface.
 
+**Scope:** only **Vulkan games** (Machlator, FEX-emulated Vulkan, or native ARM64 Vulkan) and **FEX-emulated DX12 games** (Proton + DXVK/vkd3d-proton). OpenGL games are out of scope — they are unlikely to be what users run and do not exercise the Vulkan/DX12 presentation paths. (`mangoapp`'s own GLX/Gallium renderer is still in scope as the overlay's renderer, not as a target game.)
+
 **What this means for our investigation:**
 1. The classic ~9 FPS penalty may already be largely mitigated *when the fast path engages*, **or** specific Odin 3 / Valheim conditions (e.g., X11 `mangoapp` GLX linear/tiled buffer format, HDR/AutoHDR state, 120 Hz panel refresh, missing `CAP_SYS_NICE`, GPU ring contention without preemption, or a plane/modifier refusal forcing full or partial GPU composition) may still defeat the fast path or leave significant residual cost.
 2. Live recon of `odin3` **already spotted concrete anomalies** worth verifying immediately (detailed in §2 and §5):
@@ -129,14 +131,14 @@ All of the following were verified working over `ssh armada@odin3` (passwordless
 | Case ID | MangoHud State | Config written to `$MANGOHUD_CONFIGFILE` | Purpose |
 | --- | --- | --- | --- |
 | `V0-off` | Hidden | `no_display` | Baseline (direct scanout expected) |
-| `V1-p1` | Preset 1 (FPS only, horizontal bar) | `preset=1` | Minimal overlay (smallest window/blit) |
-| `V2-p2` | Preset 2 (compact horizontal bar) | `preset=2` | Common handheld bar |
-| `V3-p3` | Preset 3 (compact vertical / stats) | `preset=3` | Medium overlay + sensor polling |
+| `V1-p1` | Preset 1 (FPS only, horizontal bar) | `preset=1` | *Optional — not needed in future runs* (measured 2026-12-19; minimal overlay) |
+| `V2-p2` | Preset 2 (compact horizontal bar) | `preset=2` | *Optional — not needed in future runs* (measured 2026-12-19; horizontal bar) |
+| `V3-p3` | Preset 3 (compact vertical / stats) | `preset=3` | *Optional — not needed in future runs* (measured 2026-12-19; medium overlay) |
 | `V4-p4` | Preset 4 (full stats + frametime graph) | `preset=4` | Worst-case overlay (matches current `odin3` config) |
 | `V5-killed` | `mangoapp` stopped/paused | `SIGSTOP` `mangoapp` while `V0-off` | Verify whether idle `mangoapp` (`no_display`) has any residual cost |
 | `V6-forcecomp` | Hidden + `GAMESCOPE_COMPOSITE_FORCE=1` | `no_display` + forced full composition | Calibration ceiling: cost of full-screen GPU composition on Odin 3 |
 
-Run `V0-off` ↔ `V4-p4` in **ABBA** order for both **Regime A (uncapped)** and **Regime B (60 FPS cap)**, plus single steady-state sweeps of `V1..V3`, `V5`, `V6`. Also repeat one `V0-off` ↔ `V4-p4` check with **HDR/AutoHDR toggled** (off vs. on) if Valheim/Odin 3 engages HDR output (`GAMESCOPE_DISPLAY_HDR_ENABLED=1` was active at idle).
+Run `V0-off` ↔ `V4-p4` in **ABBA** order for both **Regime A (uncapped)** and **Regime B (60 FPS cap)**, plus single steady-state sweeps of `V5`, `V6`. (`V1-p1`, `V2-p2`, `V3-p3` were covered in the 2026-12-19 run and do not need to be tested in future runs.) Also repeat one `V0-off` ↔ `V4-p4` check with **HDR/AutoHDR toggled** (off vs. on) if Valheim/Odin 3 engages HDR output (`GAMESCOPE_DISPLAY_HDR_ENABLED=1` was active at idle).
 
 #### Required Output Report (recorded in `doc/reports/odin3-valheim-mangohud.md` and linked here)
 
@@ -167,11 +169,13 @@ For every case, report:
 
 ### Stage 2 — (Defer for now!) Cross-Check Beyond Valheim (0.5 day)
 
+**Scope:** Vulkan only — Machlator / FEX-emulated Vulkan / native ARM64 Vulkan, and FEX-emulated DX12 (Proton + DXVK/vkd3d-proton). OpenGL games are out of scope.
+
 **Goal:** Ensure Stage 1 findings aren't an artifact of Valheim or Machlator (Metal→Vulkan translation).
 
-Run a compact `V0-off` vs `V4-p4` ABBA check on **one additional workload on `odin3`**:
-1. **A native/Proton Vulkan or OpenGL game** (e.g., an installed Proton/DXVK or native ARM64 title, or a controlled GPU-bound Vulkan/GL microbenchmark) at 1080p SDR and (if supported) HDR.
-2. **A bandwidth-heavy vs. ALU-heavy synthetic shader pair** (optional if Stage 1 shows Valheim's own GPU ms/frame rising): cleanly distinguishes **DRAM bandwidth pressure** from **GPU preemption/ring serialization**.
+Run a compact `V0-off` vs `V4-p4` ABBA check on **one additional Vulkan workload on `odin3`**:
+1. **A second Vulkan game**: another Machlator title, a FEX-emulated Vulkan game, or a FEX-emulated DX12 game (Proton + DXVK/vkd3d-proton) at 1080p SDR and (if supported) HDR.
+2. **A Vulkan compute/graphics shader pair** (bandwidth-heavy vs. ALU-heavy; optional if Stage 1 shows Valheim's own GPU ms/frame rising): cleanly distinguishes **DRAM bandwidth pressure** from **GPU preemption/ring serialization**.
 
 **Deliverable:** Confirmation of which overhead terms are universal to Odin 3 / Gamescope / MangoHud vs. specific to Valheim/Machlator.
 
@@ -186,7 +190,7 @@ Run a compact `V0-off` vs `V4-p4` ABBA check on **one additional workload on `od
 Walk the pipeline end-to-end and test each hypothesis with a targeted experiment:
 
 ```text
-[Game (Vulkan/GL/Machlator)]
+[Game (Vulkan — Machlator / FEX-emulated; DX12 via FEX + Proton)]
    │  (1) WSI swapchain (Xwayland :1 or Wayland, explicit sync, format/UBWC)
    ▼
 [mangoapp (GLX/Gallium on Xwayland :0)]
@@ -246,7 +250,7 @@ Each candidate optimization is validated with the **exact same Stage 0/1 ABBA Va
 | Milestone | Exit Criteria | Artifacts |
 | --- | --- | --- |
 | **M0: Bench Harness Ready** | Single command captures 1 Hz FPS, per-process `drm-fdinfo` GPU ms/s, DRM plane/modifier/rotation state, DPU `bw_ctl`/clock, GPU OPP residency, CPU, temps, and `mangoapp` window rect cleanly over SSH. | `tools/scratch/overlay_bench.py`, dry-run JSON/CSV under `artifacts/mangohud-overhead/` |
-| **M1: Valheim Baseline Report** | Complete ABBA data for `V0-off` vs `V1..V4` (uncapped + 60 FPS cap) + `V5-killed` + `V6-forcecomp`. Exact FPS delta and root-cause time breakdown (game GPU vs `gamescope` GPU vs `mangoapp` GPU vs bandwidth vs pacing). | `doc/reports/odin3-valheim-mangohud.md` (linked here) |
+| **M1: Valheim Baseline Report** | Complete ABBA data for `V0-off` vs `V4-p4` (uncapped + 60 FPS cap; `V1–V3` optional, measured 2026-12-19) + `V5`/`V5b` + `V6-forcecomp`. Exact FPS delta and root-cause time breakdown (game GPU vs `gamescope` GPU vs `mangoapp` GPU vs bandwidth vs pacing). | `doc/reports/odin3-valheim-mangohud.md` (linked here) |
 | **M2: Cross-Game Verification** | Second non-Machlator workload confirms whether findings are general to Odin 3 Gamescope/MangoHud. | Summary table added to report |
 | **M3: Pipeline Bottleneck Ranking** | Hypotheses `H1–H9` each marked **Confirmed (quantified ms/frame & FPS impact)** or **Ruled out**, ranked by expected FPS/wattage win vs. engineering complexity. | Ranked optimization shortlist |
 | **M4: Prototype & A/B Proof** | Top 1–2 optimizations prototyped (container build, non-destructive test on `odin3`), verified visually + numerically via ABBA benchmark, and prepared as clean upstreamable patches for `armada-os/armada`. | Patches + before/after benchmark table |
@@ -270,3 +274,17 @@ Captured directly from `armada@odin3` while preparing this plan (kept here so St
 - **Kernel `drm-fdinfo` works out of the box on `odin3`:**
   - Both `gamescope` (`drm-client-id=30`) and `mangoapp` (`drm-client-id=37`) report nanosecond-resolution `drm-engine-gpu` and `drm-cycles-gpu` against `drm-maxfreq-gpu: 1100000000 Hz`.
 - **Minor kernel debugfs note:** Reading `/sys/kernel/debug/dri/1/crtc-0/state` logged a non-fatal kernel `WARNING` in `dpu_crtc_get_intf_mode` (seen in `dmesg`); prefer `/sys/kernel/debug/dri/1/state`, `crtc-0/status`, and `interconnect_summary` for 1 Hz polling, and read `crtc-0/state` once per run to avoid spamming `dmesg`.
+
+---
+
+## 6. Stage 0 & Stage 1 Execution Results (2026-12-19)
+
+**Stage 0 (harness)** is implemented in `tools/scratch/overlay_bench.py` (indexed in `tools/scratch/README.md`): a host-side orchestrator streaming a stdlib-only 1 Hz collector over ssh, with per-case config/atom/SIGSTOP control and baseline restore; artifacts under git-ignored `artifacts/mangohud-overhead/`. Smoke-tested and used for the full Stage 1 run.
+
+**Stage 1 (Valheim `892970` / Machlator 0.4.74, 60 s windows, 10 s ignored):** complete report at **`doc/reports/odin3-valheim-mangohud.md`**; raw results in `artifacts/mangohud-overhead/stage1-valheim/` (11 cases + `stage1-v5b/`). Headline ABBA (`V0-off` hidden vs `V4-p4` preset 4):
+- **FPS:** 59.94 vs 59.97 (0.0 delta — Valheim is capped at 60 FPS by Machlator telling the game 60 Hz; `GAMESCOPE_FPS_LIMIT=0` did not uncap it; panel/Gamescope is 120 Hz; GPU 1100 MHz max OPP ~71% busy).
+- **GPU:** `gamescope` **0.00 ms/s** in all direct-scanout cases (3 UBWC/inline-rotated VIG planes: Valheim `XR24 1920×1080` + `mangoapp` `AR24` tight window + blank Steam-overlay placeholder `AR24 1920×1080`); `mangoapp` 1.07–2.21 ms/s (preset 1–4); Valheim's own GPU 715.99 vs 716.48 ms/s (+0.07%) and cycles/frame identical (no bandwidth contention on the game).
+- **DPU/commits/CPU:** preset 4 raises `bw_ctl` 4373 → 5174 MB/s (+18.3%) and DPU clock 269 → 417 MHz (+55%, its 768-px physical width crosses the dual-mixer x=540 split); preset 2's full-width `1920×64` (rotates to `64×1920`) costs **6559 MB/s (+50%)**; blank placeholder ≈ half of hidden-overlay `bw_ctl` (forced composition: single `XR30` plane 2186 MB/s); live `mangoapp` adds ~+9.4 DRM commits/s (+15.8%) and inflates Gamescope `stats.pipe` fps to ~65–73 (real 60); `mangoapp` CPU 3 → 29.5 ms/s.
+- **Forced composition** (`GAMESCOPE_COMPOSITE_FORCE=1`, the old Reddit regime): `gamescope` 19.54 ms/s hidden / 25.14 ms/s with preset 4 (+0.09 ms/frame), still 60.0 FPS. `V5b` hidden+SIGSTOP equals `V0-off`.
+
+**Scope edit (2026-12-19):** this investigation targets **Vulkan only** (Machlator / FEX-emulated / native ARM64 Vulkan) and **FEX-emulated DX12** (Proton + DXVK/vkd3d-proton); OpenGL games are out of scope.
