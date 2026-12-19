@@ -1,9 +1,9 @@
 # Investigation Plan: MangoHud (`mangoapp`) Overlay Overhead & Gamescope Composition Pipeline on AYN Odin 3 (Armada OS)
 
-**Status:** Stages 0, 1 (capped + uncapped), and 3 complete (2026-12-19) — grounded in live inspection of `odin3` (`Armada 20261218.f5af3ab`) and the current `armada-os/armada` Gamescope/MangoHud/kernel patch stack.
+**Status:** Stages 0, 1 (capped + uncapped), 3 and Machlator Stage 4 (`0014`–`0016`) complete (2026-12-19) — grounded in live inspection of `odin3` (`Armada 20261218.f5af3ab`) and the current `armada-os/armada` Gamescope/MangoHud/kernel patch stack.
 - Stage 1 Valheim A/B report: `doc/reports/odin3-valheim-mangohud.md`
-- Stage 3 full-pipeline audit report (`H1–H9` scorecard + ranked optimizations): `doc/reports/odin3-stage3-pipeline-audit.md`
-- Machlator Stage 4 implementation plan (Unity frame-drop elimination + Linux `GAMESCOPE_FPS_LIMIT` support): `doc/plans/machlator-presentation-fixes.md`
+- Stage 3 full-pipeline audit report (`H1–H9` scorecard + ranked optimizations + §5 Stage 4 validation): `doc/reports/odin3-stage3-pipeline-audit.md`
+- Machlator Stage 4 implementation plan (Unity frame-drop elimination + Linux `GAMESCOPE_FPS_LIMIT` support): `doc/plans/machlator-presentation-fixes.md` — implemented as `mac-experiment/patches/common/fixes/0014`–`0016`, validated on `odin3` (Valheim 120 Hz uncapped `86.9–87.2` FPS overlay-hidden / `85.9–86.0` FPS preset 4 at 100% GPU, dropped frames `7–14% → 1.6–2.9%`; conditional `0017` not needed).
 
 ---
 

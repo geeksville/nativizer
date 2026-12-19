@@ -28,12 +28,17 @@ For the record:
 | --- | --- |
 | `fixes/0012-linux-host-report-the-real-X11-display-refresh-rate-to.patch` | Query XRandR's current display refresh rate via `dlopen` of `libX11.so.6`/`libXrandr.so.2` (honoring `MLR_REFRESH_HZ` override, 60 Hz fallback) and pass it to `frameworks::set_screen_rate()` on Linux so `NSScreen`/`CGDisplayMode`/`CVDisplayLink` see 120 Hz on the Odin 3 instead of staying stuck at 60 Hz |
 | `fixes/0013-metal-dispatch-addScheduledHandler-blocks-on-submit-.patch` | Mark command buffers Scheduled on `vkQueueSubmit` in `enqueue_completion()` and run `addScheduledHandler:` blocks on a dedicated `mlr-mtl-sched` thread instead of behind earlier frames' `vkWaitForFences()` on `mlr-mtl-done`; fixes Unity 6's `CVDisplayLink` blit → `addScheduledHandler:^{ [drawable present]; }` starving the 3-image swapchain at 100% GPU load (Valheim 120 Hz: ~50 → ~76.6 FPS shown, +53%) |
+| `fixes/0014-linux-honor-GAMESCOPE_FPS_LIMIT-Steam-QAM-frame-limi.patch` | Linux counterpart of the Android launcher's `nativeSetFpsLimit()`: read gamescope's `GAMESCOPE_FPS_LIMIT` root property (Steam QAM frame limit slider; on the first Xwayland `:0` when the game runs on `:1` under `--xwayland-count 2`), follow live changes via `XCB_PROPERTY_CHANGE` and call `gfx::metal::set_fps_limit()`; `MLR_FPS_LIMIT` overrides it. Before this patch the QAM frame limit had no effect on Machlator games (Valheim ran uncapped ~76–79 FPS even with the atom at 60) |
+| `fixes/0015-metal-do-not-block-the-drawable-present-worker-in-in.patch` | Mark the `-[CAMetalDrawable present]` worker's command buffer `skip_in_flight_wait` so `present_after_commit()` does not sleep in `in_flight::wait()` (~4.5 ms/frame in Valheim) or the low-latency delay on the single `mlr-drw-present` thread (that wait is meant to pace the game's render thread); also apply the runtime's `"present"` thread policy to `mlr-drw-present` |
+| `fixes/0016-vk-ask-for-one-extra-swapchain-image-when-the-surfac.patch` | Ask for 4 swapchain images instead of the surface's minimum 3 when `extra_swapchain_images_ == 0` and `maxImageCount` allows it (X11/XCB under gamescope reports `3..0`): the pacer holds an acquired image until the GPU finishes its frame while the compositor holds the scanned-out one, so Unity's `CVDisplayLink` found no free image and skipped ticks. With 4 images + `0015` + `0014`, Valheim at 120 Hz uncapped reaches **86.9–87.2 FPS** overlay-hidden / **85.9–86.0 FPS** preset 4 at `~999 ms/s` GPU (vs 75–78 FPS in Stage 3); `CVDisplayLink` callback 2.7–3.1 → 0.44–0.56 ms avg, skipped ticks 123–180 → 2–6/10 s, dropped frames 7–14% → 1.6–2.9%, `in_flight` wait 4.2–6.0 → 0.0 ms; details in `doc/reports/odin3-stage3-pipeline-audit.md` §5 |
 
 The `pr-zomboid` fork branch (`geeksville/Machlator`, `82be4ee`) was the source of
 the merged eleven-commit series; upstream `main` now contains it and also
 PR #77 (OpenGL-over-host-EGL, `1f35646`), so the dev base is upstream `main`.
 
-**PR branch for `0012`–`0013`:** `pr-speedups` on `geeksville/Machlator`, based on
-upstream `main` `d5088dd`, with the two remaining patches as one commit each
-(`4dd9759`, `6f5ad27`). `patches/common/fixes/` still applies cleanly on `upstream-main`
-(`d5088dd`) for local builds.
+**PR branch for `0012`–`0016`:** the fork branch `pr-speedups` on `geeksville/Machlator`
+has `0012`–`0013` (one commit each: `4dd9759`, `6f5ad27`, based on upstream `main`
+`d5088dd`); `0014`–`0016` are on the local submodule branch `pr-presentation`
+(`39fdad3`, `6c4875f`, `5ae59a9`), three commits on top of `pr-speedups`.
+`patches/common/fixes/` still applies cleanly on `upstream-main` (`d5088dd`) for local
+builds (7 patches with `patches/jvm/`).

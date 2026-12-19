@@ -140,3 +140,48 @@ All 16 cases ran at fixed `1080×1920 @ 120 Hz`, GPU `1100 MHz` (100% residency)
 | **4** | `armada-os/armada` (`gamescope`) | Unconditionally drop the static transparent `1920×1080` Steam-overlay placeholder (`0x2400035`) when Steam overlay is hidden (extending patch `0042`) | **−50% DPU memory bandwidth** (`4,373 → 2,186 MB/s`) in *every* game, overlay on or off |
 | **5** | `armada-os/armada` (`mangohud`) | Keep preset 4 vertical height `≤540 px` (avoids `x=540` dual-LM split) and shrink preset 2 width to text bounds (instead of `1920×64`) | Drops preset 4 DPU clock **`417 → 269 MHz` (−35%)**; cuts preset 2 `bw_ctl` by **~1.5–2.0 GB/s** |
 | **6** | `armada-os/armada` (OS packaging / `gamescope`) | Grant `cap_sys_nice` to `/usr/bin/gamescope` and investigate the `18–23 ms/s` forced-composition GPU bubble | Recovers ~1–1.5 FPS whenever scaling / FSR / Steam overlay requires GPU composition |
+
+---
+
+## 5. Stage 4 — Machlator presentation fixes (`0014`–`0016`) validated (2026-12-19)
+
+Implemented `doc/plans/machlator-presentation-fixes.md` as three patches on top of `0012`+`0013` (local submodule branch `pr-presentation`, commits `39fdad3`, `6c4875f`, `5ae59a9`; `patches/common/fixes/0014`–`0016`) and installed `machlator-dev 0.4.74-dev+gd5088dd` (7 patches, `126/126`, unstripped) on `odin3`:
+
+- **`0014` Linux `GAMESCOPE_FPS_LIMIT` / `MLR_FPS_LIMIT`** — reads gamescope's root-window `CARDINAL` property on `:0` when the game is on `:1` (`--xwayland-count 2`), follows `XCB_PROPERTY_CHANGE` live and calls `gfx::metal::set_fps_limit()`; `MLR_FPS_LIMIT` overrides and locks it.
+- **`0015` drawable-present worker** — `skip_in_flight_wait` on the `mlr-drw-present` command buffer (skip `in_flight::wait()` and low-latency delay; still `in_flight::push()` and `fg_pacer` wait-for-GPU); applies the `"present"` thread policy to `mlr-drw-present`.
+- **`0016` 4th swapchain image** — `create_swapchain()` requests 4 images instead of the surface's minimum 3 when `extra_swapchain_images_ == 0` and `maxImageCount` allows it, and logs the surface range (`3..0` on Turnip/XCB; Gamescope WSI reports `minImageCount: 4`).
+- **`0017` (conditional TimerTick backpressure) was NOT implemented**: the Stage 4 decision gate dropped frames to 1.6–2.9% (mean 2.2%, max 2.9% < the 4% threshold).
+
+### 5.1 Fix 1 live verification (Valheim demanding scene + NMS)
+
+| Check | Result |
+| --- | --- |
+| initial read (Valheim on `:1`, atom on `:0`) | `machlator: FPS limit 60 (GAMESCOPE_FPS_LIMIT)` → `Frame rate limit: 60 fps (16.67 ms per game frame; was 0)` → `Frame timer 10.0s: 600 began; held by the frame rate limit`, `Present 10.0s: 600`; `vGPU 659.1 ms/s` (vs `999.1 ms/s` uncapped) |
+| live toggle `GAMESCOPE_FPS_LIMIT=40` | `machlator: GAMESCOPE_FPS_LIMIT = 40`, `Frame rate limit: 40 fps (25.00 ms ...; was 60)`, `Frame timer 10.0s: 400 began`, `Present 10.0s: 401` |
+| live toggle `0` (uncapped) | `GAMESCOPE_FPS_LIMIT = 0`, `Frame rate limit: off (was 40 fps)`, ~88–89 began/s, `vGPU 999.1 ms/s` |
+| live toggle back to `60` | `GAMESCOPE_FPS_LIMIT = 60`, `Frame rate limit: 60 fps (was 0)` |
+| non-Unity `NMS 275850` (new build) | booted, 4 images requested, `FPS limit 60 (GAMESCOPE_FPS_LIMIT)`; 40 → `Present frame fps=40.0` (398 presents/10 s), 0 → `off`, ~48–51 FPS uncapped, 20 → `Frame rate limit: 20 fps (50.00 ms)` and `fps=20.0`, 60 → natural ~49–51 FPS; no crash/SIGSEGV (its 30 FPS in-game cap was removed for the test) |
+
+No `MLR_FPS_LIMIT` was present in either game's environment (verified `/proc/<pid>/environ`); the 60 FPS cap seen after the benchmark is Steam QAM's `GAMESCOPE_FPS_LIMIT=60` baseline atom (restored by the collector), which `0014` now honors.
+
+### 5.2 Stage 4 uncapped dataset vs Stage 3 baseline
+
+Raw data: `artifacts/mangohud-overhead/stage4-valheim/` (7 cases, ~375 s; `machlator-dev 0.4.74-dev+gd5088dd`; same world `oner1`, static camera; `context/machlator_last-run.txt` + `machlator_run.log`). `logFPS` is from `Present frame #N` timestamps; `began/s` from `Frame timer 10.0s`.
+
+| Case | Stage 3 `logFPS` | Stage 4 `logFPS` | Δ | `began/s` (S3 → S4) | drop % (S3 → S4) | `ms/began` (S3 → S4) | CV avg ms (S3 → S4) | CV skipped/10 s (S3 → S4) | in_flight ms (S3 → S4) | flips/s (S4) | vGPU ms/s (S4) | mGPU ms/s (S4) | mCPU ms/s (S4) | DPU MHz / `bw_ctl` (S4) |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| `A0-off` | 75.14 | **86.86** | **+11.72 (+15.6%)** | 81.0 → 88.8 | 7.3% → 2.2% | 12.333 → 11.246 | 2.70 → 0.46 | 122.8 → 4.2 | 4.98 → 0.0 | 86.99 | 999.1 | 0.00 | 6.4 | 269 / 4,372,808 |
+| `A4-p4` | 73.89 | **85.87** | **+11.98 (+16.2%)** | 81.0 → 88.5 | 8.8% → 2.9% | 12.298 → 11.252 | 3.06 → 0.56 | 150.6 → 6.0 | 4.78 → 0.0 | 93.53 | 995.6 | 2.25 | 72.6 | 417 / 5,174,490 |
+| `A4-p4-b` | 74.30 | **86.00** | **+11.70 (+15.7%)** | 81.6 → 88.3 | 9.0% → 2.6% | 12.200 → 11.272 | 3.03 → 0.46 | 154.2 → 4.6 | 4.62 → 0.0 | 93.25 | 995.6 | 2.28 | 74.2 | 417 / 5,174,490 |
+| `A0-off-b` | 76.06 | **87.18** | **+11.12 (+14.6%)** | 82.2 → 88.6 | 7.4% → 1.7% | 12.161 → 11.270 | 2.78 → 0.45 | 139.6 → 2.2 | 4.84 → 0.0 | 87.19 | 998.9 | 0.00 | 6.6 | 269 / 4,372,808 |
+| `A5-sigstop` | 78.46 | **87.09** | **+8.63 (+11.0%)** | 88.6 → 88.7 | 11.4% → 1.8% | 11.282 → 11.267 | 3.12 → 0.46 | 167.2 → 3.8 | 4.38 → 0.0 | 87.01 | 999.1 | 0.00 | 0.0 | 269 / 4,372,808 |
+| `A0-off-hdr0` | 78.25 | **86.16** | **+7.91 (+10.1%)** | 88.1 → 88.3 | 11.2% → 2.5% | 11.345 → 11.312 | 3.12 → 0.44 | 159.0 → 2.2 | 4.53 → 0.0 | 86.18 | 999.1 | 0.00 | 6.7 | 269 / 4,372,808 |
+| `A4-p4-hdr0` | 75.80 | **84.37** | **+8.57 (+11.3%)** | 87.6 → 85.8 | 13.5% → 1.6% | 11.368 → 11.611 | 3.06 → 0.46 | 158.5 → 3.5 | 4.25 → 0.0 | 90.33 | 995.6 | 2.28 | 75.5 | 417 / 5,174,490 |
+
+**Key results:**
+- **Overlay hidden (`A0-off` ABBA mean): 87.02 FPS vs 75.60 in Stage 3 (+11.4 FPS, +15.1%)** at the same GPU load (`999 ms/s`, 100% residency) — every rendered frame is now shown within 1.7–2.2% (Stage 3 dropped 7.3–7.4%).
+- **Preset 4 (`A4-p4` ABBA mean): 85.94 FPS vs 74.10 in Stage 3 (+11.8 FPS, +16.0%)**; the remaining `A4-p4` vs `A0-off` ABBA cost is **−0.99 / −1.18 FPS (mean −1.08 FPS, −1.25%)**, down from −1.25 / −1.76 FPS (mean −1.50, −2.0%) in Stage 3.
+- **`CVDisplayLink 10.0s`**: callback avg `2.7–3.1 ms → 0.44–0.56 ms`, skipped ticks `122.8–180 → 2.2–6.0 / 10 s`; `in_flight::wait` `4.2–6.0 → 0.0 ms`; `Present` wait-for-GPU avg 17.4–18.2 ms; present intervals min 0.2–0.3 ms (17–28 of ~860 under 6 ms within the transition windows) / max 23–38 ms.
+- **`A5-sigstop` 87.09 FPS = `A0-off` 87.02 FPS** (hidden `mangoapp` still costs ~0 FPS, only ~6 ms/s CPU vs 0).
+- **`A4-p4-hdr0`** shows slight thermal/scene drift (`ms/began` 11.611 vs 11.25–11.31), matching Stage 3's late-run drift; DPU/GPU/bandwidth numbers otherwise unchanged (`bw_ctl` 4373 → 5174 MB/s, DPU 269 → 417 MHz on preset 4, still write-only DPU cost, `gamescope` GPU 0.00 ms/s).
+- **Residual cost is now Armada-side** (`mangoapp` still adds +6.3–6.6 extra DRM commits/s at preset 4, CPU `+90 ms/s` across `mangoapp`+`gamescope`+`Xwayland`): the Armada items 2–6 in §4 remain, while the Machlator frame-drop issue is resolved (Fix 4 `0017` not needed).
