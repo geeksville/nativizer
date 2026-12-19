@@ -1,6 +1,9 @@
 # Investigation Plan: MangoHud (`mangoapp`) Overlay Overhead & Gamescope Composition Pipeline on AYN Odin 3 (Armada OS)
 
-**Status:** Draft plan (2026-12-19) — grounded in live inspection of `odin3` (`Armada 20261218.f5af3ab`) and the current `armada-os/armada` Gamescope/MangoHud/kernel patch stack.
+**Status:** Stages 0, 1 (capped + uncapped), and 3 complete (2026-12-19) — grounded in live inspection of `odin3` (`Armada 20261218.f5af3ab`) and the current `armada-os/armada` Gamescope/MangoHud/kernel patch stack.
+- Stage 1 Valheim A/B report: `doc/reports/odin3-valheim-mangohud.md`
+- Stage 3 full-pipeline audit report (`H1–H9` scorecard + ranked optimizations): `doc/reports/odin3-stage3-pipeline-audit.md`
+- Machlator Stage 4 implementation plan (Unity frame-drop elimination + Linux `GAMESCOPE_FPS_LIMIT` support): `doc/plans/machlator-presentation-fixes.md`
 
 ---
 
