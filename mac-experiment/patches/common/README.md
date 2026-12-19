@@ -36,9 +36,12 @@ The `pr-zomboid` fork branch (`geeksville/Machlator`, `82be4ee`) was the source 
 the merged eleven-commit series; upstream `main` now contains it and also
 PR #77 (OpenGL-over-host-EGL, `1f35646`), so the dev base is upstream `main`.
 
-**PR branch for `0012`–`0016`:** the fork branch `pr-speedups` on `geeksville/Machlator`
-has `0012`–`0013` (one commit each: `4dd9759`, `6f5ad27`, based on upstream `main`
-`d5088dd`); `0014`–`0016` are on the local submodule branch `pr-presentation`
-(`39fdad3`, `6c4875f`, `5ae59a9`), three commits on top of `pr-speedups`.
-`patches/common/fixes/` still applies cleanly on `upstream-main` (`d5088dd`) for local
-builds (7 patches with `patches/jvm/`).
+**PR branches:** upstream `main` has since moved to `3588441` (0.5.20) and contains
+`0012` (`4dd9759`) and `0013` (`6f5ad27`) via PR #105 (merge `c17d97b`), so a PR against
+current upstream only needs `0014`–`0016`: **`geeksville/Machlator:pr-8fps`** is
+`3588441` + `53019de` + `06547e6` + `9555967` (the rebased `0014`–`0016`; built cleanly,
+131/131, `artifacts/build/machlator-9555967`). The earlier fork branch `pr-speedups`
+(`4dd9759`, `6f5ad27` on `d5088dd`) and local `pr-presentation` (`39fdad3`, `6c4875f`,
+`5ae59a9` on `pr-speedups`) remain in the history; `patches/common/fixes/` (0012–0016)
+still applies cleanly to the pinned dev base `d5088dd` for local builds (7 patches with
+`patches/jvm/`).
