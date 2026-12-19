@@ -32,3 +32,8 @@ For the record:
 The `pr-zomboid` fork branch (`geeksville/Machlator`, `82be4ee`) was the source of
 the merged eleven-commit series; upstream `main` now contains it and also
 PR #77 (OpenGL-over-host-EGL, `1f35646`), so the dev base is upstream `main`.
+
+**PR branch for `0012`–`0013`:** `pr-speedups` on `geeksville/Machlator`, based on
+upstream `main` `d5088dd`, with the two remaining patches as one commit each
+(`4dd9759`, `6f5ad27`). `patches/common/fixes/` still applies cleanly on `upstream-main`
+(`d5088dd`) for local builds.
