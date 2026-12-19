@@ -17,7 +17,7 @@ Proton/arm64ec/FEX). Short answers first, then the longer version with what I th
 | **Batch is 1-shot; submit may outlive the batch** | Agreed, and that part is not the problem. The submit holds the `bo_table`, and the submit does outlive the batch - what is missing is the mirror-image guarantee: nothing keeps the **submit** alive while its **rings** are being walked. The worker dereferences `ring->submit` and then `submit->bo_table`, so the lifetime that has to be pinned is "as long as any ring of this submit can still be walked". |
 | **After a flush we should not be recording more draws to it** | I have **not** observed the crash arising from that, and it is not needed to explain the signature (the fault is a walk of a submit that is already *destroyed*, with the freeing thread long gone). I am not claiming it does not happen - a recording is what would show it; see the trace item below. |
 | **Rule out submit merging: make `should_defer()` always return false** | **Done - crash unchanged.** Same thread (`gdrv0`), same signature (`ht->table` NULL, fault at `NULL + idx*24 + 4`, same `fd_bo` as the key). Worth noting *why* it survives: the submit **queue** (`flush_deferred_submits()`, `flush_submit_list()`, and the util_queue job that drops the last reference) is a separate mechanism from `should_defer()`'s batching of draw calls into one batch/submit, and it is still there with merging off. So deferral/merging is exonerated, and the "make merging not happen" direction cannot be the fix. |
-| **Try apitrace (java + fex)** | **Done, and it worked.** A trace of a failing run is going with this message (trimmed: last 160 frames, 40.9 MB); the full 860-frame trace is available. Building apitrace for aarch64 was the easy part (container, `-DENABLE_GUI=OFF`, `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`, and it does need its git submodules); the plumbing was preloading the GLX wrapper into the *real* Steam chain, after which the wrapper reports `apitrace: redirecting dlopen("libGL.so.1", ...) from .../armada-proton/files/lib/wine...`. The headline result is in "The apitrace" below, and I think it is the most useful thing in this document: **at the moment it fails the app is doing no resource deletion or blitting at all.** |
+| **Try apitrace (java + fex)** | **Done, and it worked.** A trace of a failing run is going with this message (trimmed: last 160 frames, 40 899 735 bytes, sha256 `d7d0fb7d…`).  The full 860-frame capture lived in the device's RAM-backed `/tmp` and did not survive a reboot; it is one run to re-capture on request (`trace.md` next to this file has the recipe). Building apitrace for aarch64 was the easy part (container, `-DENABLE_GUI=OFF`, `-DCMAKE_POLICY_VERSION_MINIMUM=3.5`, and it does need its git submodules); the plumbing was preloading the GLX wrapper into the *real* Steam chain, after which the wrapper reports `apitrace: redirecting dlopen("libGL.so.1", ...) from .../armada-proton/files/lib/wine...`. The headline result is in "The apitrace" below, and I think it is the most useful thing in this document: **at the moment it fails the app is doing no resource deletion or blitting at all.** |
 
 ## What was measured
 
@@ -92,8 +92,10 @@ apitrace: redirecting dlopen("libGL.so.1", ...) from .../armada-proton/files/lib
 
 The reporter then reproduced the failure (the co-op UI actions) while it was recording, so the trace covers
 boot -> asset load -> in-world `Ready.` -> the button presses -> exit: **860 frames, ~555 MB of call data**
-(311 MB packed).  You are getting the last 160 frames (40.9 MB, `tail.trace`) - the region around the
-failure; the full trace is still on the device and I can send it if it would help.  The trace contains no
+(311 MB packed).  You are getting the last 160 frames (40 899 735 bytes, `tail.trace`) - the region around the
+failure.  The full capture (860 frames, ~555 MB of call data / 311 MB packed) is gone: it lived in the
+device's RAM-backed `/tmp` and did not survive a reboot.  Re-capturing it is one run with the same wrapper,
+so say the word - `trace.md` next to this file has the recipe and the hashes.  The trace contains no
 account identifiers (checked for SteamID64 and login-name shapes: 0 hits), though it does contain asset
 paths and shader sources.
 
@@ -425,9 +427,15 @@ you prefer; the facts in this document are independent of the shape.
 * **`GALLIUM_THREAD=0`** (no worker) and **`MESA_GLTHREAD=false`** (no threaded context) both avoid the
   crash - diagnostic only; with the worker gone the app stalls in the render thread. That is what
   pointed at the worker first.
-* **Trace.**  Done - see "The apitrace" above.  The trimmed trace (last 160 frames, 40.9 MB) goes with this
-  message; the full one (860 frames, ~555 MB of call data / 311 MB packed) is on the device and I can send
-  it if it is useful.  It is GL-level only, so it bounds the *application's* contribution; the
+* **Trace.**  Done - see "The apitrace" above.  The trimmed trace (last 160 frames, 40 899 735 bytes,
+  sha256 `d7d0fb7d19623009f626ac1d9d42fab7f62de6be68a795cba16beafe98b1859d`) goes with this message; it is the
+  clean, fully parseable artifact.  The original full capture did not survive (device `/tmp`), so I
+  re-captured one: **2026-12-18, stock Mesa 26.3.1, 536 766 620 bytes, sha256
+  `c2c1309709966ab832e0d424d4781a57f45263a71a89eb0e95372d57d25db4d3`**, with the crash core (`java.exe`,
+  SIGSEGV, 17:50:42, `wine-preloader`).  Caveat, stated rather than hidden: a crash truncates the file the
+  wrapper is still writing, so the new one is only *partially* parseable - `trim`/`repack` stop with
+  "invalid compressed chunk length" and trim emits a 232 KB valid prefix.  Say which you want: the clean
+  40.9 MB failure region, or the fresh full session; `trace.md` records both.  It is GL-level only, so it bounds the *application's* contribution; the
   driver-internal submit churn still needs driver-side logging (point 3 above).
 
 ## How to reproduce, and disclosure
