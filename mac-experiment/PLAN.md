@@ -71,7 +71,7 @@ the next game.
 | Device | AYN Odin 3, `armada@odin3`, Armada `20261214.f3f57ca`, kernel 7.2.6, Adreno 830, 8 CPUs, 14.9 GB, Game Mode (`gamescope --xwayland-count 2`) |
 | Game | appid `275850`, buildid `27085133`, macOS depot (`No Man's Sky.app`, `uk.co.hellogames.nms`, 4.70), 33 GB on the SD card |
 | Machlator | Armada package `0.4.25-1` = upstream `v0.4.25` (`61a1879`) + Armada patches `0001–0004`; compat tool at `~/.local/share/Steam/compatibilitytools.d/machlator/` |
-| Upstream source | submodule `mac-experiment/machlator` (tracks `K1rAQu/Machlator@main`; the dev base is its local branch `upstream-main` = upstream `main` `8c5a585`, 0.4.74, which now contains our NMS series — PRs `#65`/`#67`/`#73` — and the Vela FSR 4 PR `#71`) |
+| Upstream source | submodule `mac-experiment/machlator` (tracks `K1rAQu/Machlator@main`; the dev base is its local branch `upstream-main` = upstream `main` `d5088dd`, 0.4.74 + PR #77 OpenGL + PR #83 Project Zomboid; it contains our NMS series — PRs `#65`/`#67`/`#73` — the Vela FSR 4 PR `#71`, and the eleven common fixes merged in PR `#83`) |
 | Driver | Mesa **26.3.1** Turnip, system loader, gamescope WSI |
 | Builder | `linux/build.sh` (image `linux/docker`, amd64 base, cross-compiles to aarch64) — runs in **podman/docker on the workstation**; the device's own podman is the fallback |
 | Vela plugin | ON for this app (`VELA_NPU=1`, `VELA_VK_SPOOF_GPU=nvidia`) — the loop disables it by default |

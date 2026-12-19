@@ -17,7 +17,7 @@ currently showing a black screen.
 | `recon/02-fault-2026-12-17.md` | **Stage 1 result**: the runtime's own fault report and its symbolization — the SIGSEGV is in `mlr_objc_lookup_imp` (objc dispatch), `cur->methods.find("level")` on a class pointer the runtime never created; **Stage 2**: the four fixes and what the logs then showed (the window was freed) |
 | `recon/03-boot-log.md` | Stage 3's iteration log: every blocker between "no longer crashes" and the menu; the open one is the startup stall |
 | `patches/nms/` | The record of the engine-fix series that is now **merged upstream** — PRs [#65](https://github.com/K1rAQu/Machlator/pull/65) (`fixes/`), [#67](https://github.com/K1rAQu/Machlator/pull/67) (`debug/`), [#73](https://github.com/K1rAQu/Machlator/pull/73) (`optimize/`); nothing is applied from here any more. See `patches/nms/README.md` |
-| `patches/common/` | General Darwin/CoreFoundation/Foundation fixes that apply standalone on upstream `main` and benefit all games (`dladdr`, `___clear_cache`, `MAP_JIT` reservation tracking, mutable `CFString` + encoding handling, `Info.plist` `<array>` parsing, `NSBlockOperation`); see `patches/common/README.md` |
+| `patches/common/` | Game-agnostic fixes on top of upstream `main` (`0012` Linux XRandR refresh rate, `0013` `addScheduledHandler:` dispatch on submit); the earlier `0001`–`0011` (`dladdr`, `___clear_cache`, `MAP_JIT`, `CFString`, `NSBlockOperation`, `CFBundle`, etc.) were merged upstream via PR #83 (`a09a507`) on 2026-12-19 and their patch files deleted; see `patches/common/README.md` |
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
@@ -85,10 +85,10 @@ run did is in its log: `Vela FSR 4: device prepared by the provider …` when it
 - Every claim must be reproducible with one command and a log in
   `artifacts/runs/<timestamp>/`.
 - No PII (SteamIDs) and no game files in `recon/` or in upstream reports.
-- The **dev base** is `upstream-pr77` (`7bcae60` = upstream `main` `8c5a585`, 0.4.74 +
-  [PR #77](https://github.com/K1rAQu/Machlator/pull/77) OpenGL-over-host-EGL), so the build
-  script takes it as the base with no `--base` argument. Patches applied on top:
-  `patches/common/` (9) and `patches/jvm/` (2).
+- The **dev base** is `upstream-main` (= upstream `main` `d5088dd`, 0.4.74 + PR #77 OpenGL-over-host-EGL
+  + PR #83 Project Zomboid/Java 11-commit series), so the build script takes it as the base with no
+  `--base` argument. Patches applied on top: `patches/common/` (`0012`–`0013`, 2) and
+  `patches/jvm/` (2).
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.

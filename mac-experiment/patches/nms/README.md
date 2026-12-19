@@ -20,9 +20,10 @@ branches — is the source of truth. The fork branches `pr-nms-boots` / `pr-nms-
 in the submodule are the only local copies of the pre-merge commits.
 
 What is still ours and applied on top of upstream `main` by `tools/build-machlator.sh`:
-**`patches/common/fixes/`** — seven game-agnostic Darwin/Foundation fixes (`dladdr`,
-`___clear_cache`, `MAP_JIT` reservation tracking, mutable/encoded `CFString`, `Info.plist`
-arrays, `NSBlockOperation`), each still absent upstream as of `8c5a585`.
+**`patches/common/fixes/`** — only `0012` (Linux XRandR refresh rate) and `0013`
+(`addScheduledHandler:` dispatch on submit) remain unmerged as of `d5088dd`; the eleven
+earlier common patches were merged upstream via [PR #83](https://github.com/K1rAQu/Machlator/pull/83)
+(`a09a507`) on 2026-12-19 and their files were deleted (see `patches/common/README.md`).
 
 The history of that work — one patch, one log line, the reviewer's feedback — is in
 `recon/01`–`recon/03` and `PLAN.md`.

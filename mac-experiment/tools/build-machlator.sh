@@ -59,9 +59,10 @@ git -C "$src" commit -qm "machlator $base7 (upstream) baseline"
 if [ "$apply_patches" = 1 ]; then
   shopt -s nullglob
   # Every series under patches/<name>/{fixes,optimize,debug}/NNNN-*.patch, applied in that order.
-  # patches/common/ is the only one left — the NMS series (fixes/optimize/debug) and the Len's Island
-  # fix are upstream now (see patches/nms/README.md) — so a dev build is upstream main + those
-  # game-agnostic Darwin/Foundation fixes.
+  # patches/common/ (0012-0013) and patches/jvm/ are the only ones left — the NMS series
+  # (fixes/optimize/debug), the Len's Island fix and patches/common 0001-0011 are upstream now
+  # (see patches/nms/README.md and patches/common/README.md) — so a dev build is upstream main +
+  # those remaining fixes.
   game_dirs=()
   for d in "$exp"/patches/*/; do
     game_dirs+=("$d")
