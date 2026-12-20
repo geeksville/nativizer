@@ -95,6 +95,12 @@ write nothing into the depot.
 ## Odin 3 Gamescope / MangoHud overlay overhead
 
 Stage 0/1 harness for `doc/plans/mangohud-overhead.md` (Valheim `892970` on Armada OS / Odin 3).
+For **any other Steam game**, use `tools/perf_capture.py` (host) +
+`tools/perf_capture_remote.py` (device helper) and the `perf-capture` skill
+(`.clinerules/skills/perf-capture/SKILL.md`): it launches the game, logs 1 Hz
+telemetry from launch, takes deep snapshots at the player's busy scene, and
+pulls a `report.md` with app/FEX/Mesa/graphics-driver attribution. The two
+scripts below remain the Valheim-specific overlay case matrix.
 
 | Script | What it does |
 | --- | --- |

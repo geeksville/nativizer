@@ -75,7 +75,7 @@ test: build-sim build-launcher build-steam-stub
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
     shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/*/scripts/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh mac-experiment/tools/*.sh
-    python3 -c 'import ast, pathlib, sys; [ast.parse(p.read_text()) for p in map(pathlib.Path, sys.argv[1:])]' .clinerules/skills/benchmarking/scripts/*.py mac-experiment/tools/*.py
+    python3 -c 'import ast, pathlib, sys; [ast.parse(p.read_text()) for p in map(pathlib.Path, sys.argv[1:])]' .clinerules/skills/benchmarking/scripts/*.py mac-experiment/tools/*.py tools/perf_capture.py tools/perf_capture_remote.py
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
     swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \
