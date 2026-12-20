@@ -1708,7 +1708,11 @@ def main():
     selected = CASES
     if args.only:
         toks = [t.strip() for t in args.only.split(",") if t.strip()]
-        selected = [c for c in CASES if any(t in c[0] for t in toks)]
+        names = {c[0] for c in CASES}
+        selected = [
+            c for c in CASES
+            if any((c[0] == t) if t in names else (t in c[0]) for t in toks)
+        ]
     print(f"running {len(selected)} cases (~{sum(c[2] for c in selected)}s sampling + ~2s settle/dump each) ...", flush=True)
     summaries = []
     t_all = time.time()

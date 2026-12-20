@@ -4,7 +4,7 @@
 - Stage 1 Valheim A/B report: `doc/reports/odin3-valheim-mangohud.md`
 - Stage 3 full-pipeline audit report (`H1–H9` scorecard + ranked optimizations + §5 Stage 4 validation): `doc/reports/odin3-stage3-pipeline-audit.md`
 - Machlator Stage 4 implementation plan (Unity frame-drop elimination + Linux `GAMESCOPE_FPS_LIMIT` support): `doc/plans/machlator-presentation-fixes.md` — implemented as `mac-experiment/patches/common/fixes/0014`–`0016`, validated on `odin3` (Valheim 120 Hz uncapped `86.9–87.2` FPS overlay-hidden / `85.9–86.0` FPS preset 4 at 100% GPU, dropped frames `7–14% → 1.6–2.9%`; conditional `0017` not needed).
-- Armada Gamescope Stage 4b implementation plan (coalesce `mangoapp`-only commits onto the next game commit): `doc/plans/gamescope-coalesce-mangoapp.md`.
+- Armada Gamescope Stage 4b implementation plan (coalesce `mangoapp`-only commits onto the next game commit): `doc/plans/gamescope-coalesce-mangoapp.md` — **SHELVED (2026-12-19)**; validated (extra DRM flips `+7–14/s → 0/s`, fixes `stats.pipe` over-reporting) but post-Stage-4 FPS gain ≤0.3 FPS, so the PRs are not submitted.
 
 ---
 

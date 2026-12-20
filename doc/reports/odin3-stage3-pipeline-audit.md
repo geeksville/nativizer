@@ -135,7 +135,7 @@ All 16 cases ran at fixed `1080×1920 @ 120 Hz`, GPU `1100 MHz` (100% residency)
 | Priority | Repo / Component | Change | Expected Impact |
 | --- | --- | --- | --- |
 | **1** | `Machlator` (implementation plan: `doc/plans/machlator-presentation-fixes.md`) | Eliminate remaining ~10% Unity/Metal frame drops (`mlr-drw-present` / `in_flight` / swapchain image count / `TimerTick` pacing) + wire Linux `GAMESCOPE_FPS_LIMIT` watcher into `set_fps_limit()` | **+8–10 FPS (+11–13%)** uncapped in Valheim; working Steam QAM 30/40/60 FPS cap with zero wasted GPU work |
-| **2** | `armada-os/armada` (`gamescope`, implementation plan: `doc/plans/gamescope-coalesce-mangoapp.md`) | Coalesce `mangoapp`-only commits onto the next game commit when the game is actively presenting (>30 FPS) | Recovers **+1.5 to +3.0 FPS** uncapped with overlay on (Stage 3; ~**+1.1 FPS** remaining post-Stage 4); eliminates `+6–16` extra DRM commits/s; fixes `stats.pipe` FPS inflation |
+| **2** | `armada-os/armada` (`gamescope`, implementation plan: `doc/plans/gamescope-coalesce-mangoapp.md`) | **SHELVED (2026-12-19)** — coalesce `mangoapp`-only commits onto the next game commit when the game is actively presenting (>30 FPS) | Recovers **+1.5 to +3.0 FPS** uncapped with overlay on (Stage 3; ~**+1.1 FPS** remaining post-Stage 4); eliminates `+6–16` extra DRM commits/s; fixes `stats.pipe` FPS inflation. Validated (§5.3) but **not submitted** — post-Stage-4 gain is ≤0.3 FPS; item 3 (`mangoapp` redraw throttle) fixes the actual cause |
 | **3** | `armada-os/armada` (`mangohud`) | Dirty-check / throttle `mangoapp` GLX redraws (2–4 Hz on text presets 1–3; 10–15 Hz on preset 4 graph) + fix 79-socket FD leak + fix `nis_steam_sharpness` warning | Cuts **`~80 ms/s` CPU** across `mangoapp`/`Xwayland`/`gamescope`; cuts `mangoapp` GPU `<0.2 ms/s`; fixes FD leak |
 | **4** | `armada-os/armada` (`gamescope`) | Unconditionally drop the static transparent `1920×1080` Steam-overlay placeholder (`0x2400035`) when Steam overlay is hidden (extending patch `0042`) | **−50% DPU memory bandwidth** (`4,373 → 2,186 MB/s`) in *every* game, overlay on or off |
 | **5** | `armada-os/armada` (`mangohud`) | Keep preset 4 vertical height `≤540 px` (avoids `x=540` dual-LM split) and shrink preset 2 width to text bounds (instead of `1920×64`) | Drops preset 4 DPU clock **`417 → 269 MHz` (−35%)**; cuts preset 2 `bw_ctl` by **~1.5–2.0 GB/s** |
@@ -185,3 +185,51 @@ Raw data: `artifacts/mangohud-overhead/stage4-valheim/` (7 cases, ~375 s; `machl
 - **`A5-sigstop` 87.09 FPS = `A0-off` 87.02 FPS** (hidden `mangoapp` still costs ~0 FPS, only ~6 ms/s CPU vs 0).
 - **`A4-p4-hdr0`** shows slight thermal/scene drift (`ms/began` 11.611 vs 11.25–11.31), matching Stage 3's late-run drift; DPU/GPU/bandwidth numbers otherwise unchanged (`bw_ctl` 4373 → 5174 MB/s, DPU 269 → 417 MHz on preset 4, still write-only DPU cost, `gamescope` GPU 0.00 ms/s).
 - **Residual cost is now Armada-side** (`mangoapp` still adds +6.3–6.6 extra DRM commits/s at preset 4, CPU `+90 ms/s` across `mangoapp`+`gamescope`+`Xwayland`): the Armada items 2–6 in §4 remain, while the Machlator frame-drop issue is resolved (Fix 4 `0017` not needed).
+
+### 5.3 Stage 4b — Gamescope external-overlay coalescing validation (`0048`) — **SHELVED (2026-12-19)**
+
+> **Outcome:** validated but **not submitted upstream**. Post-Stage-4 the remaining overlay penalty is `mangoapp`'s per-frame redraw (`mGPU 2.36 ms/s`, `+90 ms/s` CPU), which coalescing does not address; the patch's only standalone value is fixing `stats.pipe` FPS over-reporting. Branches remain parked on `geeksville/armada:coalesce-external-overlay` and `geeksville/gamescope:coalesce-external-overlay`. Reverting `odin3` to stock `/usr/bin/gamescope` (removing the `GAMESCOPE_BIN` session override, `gs-dev`, `~/gs-build`, `~/gs-test`) is scripted in `tools/scratch/gamescope-revert-odin3.sh` (run when the device is online; reboot / restart Game Mode to pick up stock gamescope).
+
+Implemented `doc/plans/gamescope-coalesce-mangoapp.md` on top of the exact Armada Gamescope base (`3.17.0-ogc1` + terra patches + Armada `0001`–`0047`), adding `src/Utils/OverlayCoalesce.h`, `external_overlay_coalesce_min_fps` (default 30, 0 = disabled), `hasRepaintExternalOverlay` tracking in `src/steamcompmgr.cpp`, and Catch2 unit tests `tests/test_overlay_coalesce.cpp` (`meson test overlay_coalesce` 1/1 OK). Deployed as `~/gs-test/gamescope-patched` (`3.17.0-ogc1-2-gd04c5c3`) via `~/.config/gamescope-session-plus/sessions.d/steam`.
+
+Raw data: `artifacts/mangohud-overhead/stage4-gamescope-coalesce/` (13 cases, same world/scene; note in-game weather/daylight shifted during `A0-off-b` → `A5-sigstop`, and rain started before the live sweep below).
+
+| Case | `logFPS` | `flips/s` | Extra flips/s | Stage 4a Extra flips/s | `vGPU ms/s` | `gGPU ms/s` | `mGPU ms/s` | `mCPU ms/s` | `gCPU ms/s` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `A0-off` | 87.43 | 87.46 | `+0.03` | `+0.08` | 998.7 | 0.00 | 0.00 | 6.8 | 49.6 |
+| `A4-p4` | 86.21 | 86.17 | **`−0.04`** | `+7.70` | 993.9 | 0.00 | 2.36 | 76.0 | 61.4 |
+| `A4-p4-b` | 86.24 | 86.21 | **`−0.03`** | `+7.20` | 994.9 | 0.00 | 2.33 | 75.8 | 61.4 |
+| `A0-off-b` | 90.34 | 90.36 | `+0.02` | `−0.03` | 998.4 | 0.00 | 0.00 | 6.6 | 47.6 |
+| `A5-sigstop` | 90.06 | 89.96 | `−0.09` | `−0.01` | 998.5 | 0.00 | 0.00 | 0.0 | 45.5 |
+| `A6-forcecomp` | 83.13 | 83.08 | `−0.05` | — | 949.4 | 27.09 | 0.00 | 5.5 | 45.2 |
+| `A6b-forcecomp-p4` | 82.76 | 82.78 | **`+0.02`** | — | 942.5 | 28.66 | 2.37 | 66.3 | 55.3 |
+| `A0-off-hdr0` | 89.31 | 89.22 | `−0.09` | `+0.07` | 998.6 | 0.00 | 0.00 | 6.5 | 48.0 |
+| `A4-p4-hdr0` | 87.90 | 87.91 | **`+0.01`** | `+5.88` | 993.1 | 0.00 | 2.42 | 74.8 | 61.8 |
+| `B0-off` (60 cap) | 59.95 | 59.95 | `+0.00` | — | 651.5 | 0.00 | 0.00 | 3.2 | 24.0 |
+| `B4-p4` (60 cap) | 59.92 | 59.91 | **`−0.01`** | — | 644.2 | 0.00 | 2.24 | 29.5 | 30.7 |
+| `B4-p4-b` (60 cap) | 59.98 | 59.97 | **`−0.01`** | — | 641.7 | 0.00 | 2.26 | 30.0 | 30.3 |
+| `B0-off-b` (60 cap) | 59.97 | 59.97 | `−0.01` | — | 640.0 | 0.00 | 0.00 | 3.2 | 25.0 |
+
+
+**Live A/B/A toggle & FPS-limit sweep (`gamescopectl external_overlay_coalesce_min_fps`, rain scene, preset 4):**
+- `coalesce=30` (patched): `logFPS 69.18`, `flips/s 69.07` (**`−0.12` extra/s**), `stats_fps 70.25`.
+- `coalesce=0` (stock control): `logFPS 68.92`, `flips/s 83.05` (**`+14.13` extra/s**), `stats_fps 83.50` (over-reporting by +14.6 FPS).
+- `coalesce=30` (restored): `logFPS 57.78`, `flips/s 57.86` (**`+0.08` extra/s**), `stats_fps 59.71`.
+- Live `GAMESCOPE_FPS_LIMIT` sweep at `coalesce=30`:
+  - `60`: `58.06` logFPS / `57.90` flips/s (`−0.16` extra/s)
+  - `40`: `39.89` logFPS / `39.94` flips/s (`+0.05` extra/s)
+  - `30`: `30.02` logFPS / `30.14` flips/s (`+0.12` extra/s — half-refresh grace prevents jitter oscillation)
+  - `20`: `20.00` logFPS / `22.35` flips/s (`+2.35` extra/s — below 30 FPS threshold, overlay flushes promptly as designed)
+  - `0` (uncapped): `65.29` logFPS / `65.31` flips/s (`+0.02` extra/s)
+
+**Takeaways & remaining gap:**
+- Coalescing completely eliminates standalone `mangoapp` DRM commits (`+7–14/s → 0/s`) across direct scanout, HDR=0, force-composite, and 30/40/60/uncapped modes, and fixes `stats.pipe` FPS over-reporting (`83.5 → 70.2` at `69.2` actual FPS).
+- Residual `A4-p4` vs `A0-off` FPS delta is now purely `mangoapp`'s per-frame Vulkan render + CPU/Xwayland wakeup cost (`mGPU 2.36 ms/s`, `mCPU +69 ms/s`, `gCPU +13 ms/s`, `xwCPU +18 ms/s`) — i.e. **item 3 (`mangoapp` redraw-rate throttle)** is what will remove the remaining ~1 FPS cost.
+- Exported patches (`artifacts/gamescope-coalesce-patches/`): Armada `0048-steamcompmgr-coalesce-external-overlay-repaints-with.patch` (`geeksville/armada:coalesce-external-overlay`) and OGC `ogc-0001-steamcompmgr-coalesce-external-overlay-repaints-with.patch` (`geeksville/gamescope:coalesce-external-overlay`).
+
+**Separate finding — why Valheim started capped at 60 FPS with QAM Frame Limit "off":**
+- Steam's `systemperfmanager.txt` logs `Set FPS limit enabled: 0`, `Set FPS limit: 60`, `YldUpdateFPSLimitIfNecessary restoring fps limit to: 60` on every session start and app focus switch (`config.vdf` `Perf/GameProfiles/App/769 = 0x103c`, field 2 `fps_limit = 60`, with `is_fps_limit_enabled` unset/false).
+- On Armada (`STEAM_GAMESCOPE_DYNAMIC_FPSLIMITER=1`), Steam's modern QAM uses the Wayland `gamescope_control.set_app_target_refresh_cycle` protocol (which updates `g_nSteamCompMgrTargetFPS` and `GAMESCOPE_LIMITER_FEEDBACK` / `GAMESCOPE_LIMITER_FILE`), **not** the legacy `GAMESCOPE_FPS_LIMIT` X11 atom. Steam still leaves `GAMESCOPE_FPS_LIMIT = 60` on `:0` as a stale value even when `is_fps_limit_enabled = 0`.
+- Furthermore, in Gamescope's `paint_all()`, `update_app_target_refresh_cycle()` runs every frame and overwrites `g_nSteamCompMgrTargetFPS` from `g_nCombinedAppRefreshCycleOverride` (the Wayland protocol state), so `xprop GAMESCOPE_FPS_LIMIT` changes do not persist in Gamescope when `set_app_target_refresh_cycle` is in use.
+- **Implication for Machlator `0014` (`pr-8fps`):** Machlator `0014` reads the X11 `GAMESCOPE_FPS_LIMIT` atom unconditionally, so on Armada it picks up Steam's stale `60` even when Steam's frame limiter is disabled. Machlator `0014` needs a follow-up to gate `GAMESCOPE_FPS_LIMIT` on `GAMESCOPE_LIMITER_FEEDBACK != 0` (or `GAMESCOPE_LIMITER_FILE`) — or read the Wayland `gamescope_limiter` state — so "Disable Frame Limit" in QAM leaves Machlator uncapped.
+

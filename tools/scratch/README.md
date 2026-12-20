@@ -44,6 +44,7 @@ Conventions:
 | `ctrl-thronefall.sh` | The control run for the black-screen work: a Unity macOS game under the same `machlator-dev`, with the present-brightness probe |
 | `build-corpus.sh` | Builds the AIR-corpus tool for aarch64 in the Machlator cross image (it runs on the Odin 3, not under qemu) |
 | `odin-cleanup.sh` | One-shot cleanup of debug leftovers on `odin3` (build trees, the Eden core, oversized logs); safe to re-run |
+| `gamescope-revert-odin3.sh` | Revert `odin3` to stock `/usr/bin/gamescope` after the shelved coalescing test: remove the `sessions.d/steam` `GAMESCOPE_BIN` override, drop `gs-dev`, delete `~/gs-build` and `~/gs-test`; safe to re-run |
 | `probe-run.sh` | NMS run that lets the built-in frame probe sample one frame ~22 s in (`MACHLATOR_PERF_DIAG=1`) and prints the brightness it read from the present drawable |
 | `texdump-run.sh` | NMS run with `machlator_texdump`: dumps the textures the final composite shader reads |
 

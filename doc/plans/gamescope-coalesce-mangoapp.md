@@ -1,5 +1,7 @@
 # Implementation Plan: Coalesce `mangoapp`-Only Commits onto the Next Game Commit in Gamescope
 
+**Status:** **SHELVED (2026-12-19)** — implemented and validated (Armada `0048`, OGC `28c60c7`), but the upstream PRs are **not being submitted**. After the Machlator Stage 4 presentation fixes (4 swapchain images), the remaining gain is ≤0.3 FPS (the residual ~1 FPS overlay cost is `mangoapp`'s per-frame redraw, item 3 in `doc/reports/odin3-stage3-pipeline-audit.md` §4). The branches stay parked on `geeksville/armada:coalesce-external-overlay` and `geeksville/gamescope:coalesce-external-overlay`; patches are kept in `artifacts/gamescope-coalesce-patches/`. Retained as a historical record and as the reference if we ever revisit the `stats.pipe` FPS over-reporting bug or `mangoapp` throttling.
+
 **Date:** 2026-12-19
 **Author / Evidence Source:** Stage 3 & Stage 4 Odin 3 Valheim (`892970`) pipeline audits (`doc/reports/odin3-stage3-pipeline-audit.md` §1–§5; raw data `artifacts/mangohud-overhead/stage3-valheim/` and `stage4-valheim/`)
 **Target Upstream & Packaging Repos:**
@@ -354,7 +356,9 @@ Run `tools/scratch/overlay_stage3_collect.py` (saving to git-ignored `artifacts/
 
 ---
 
-## 5. Packaging & Upstream PR Preparation
+## 5. Packaging & Upstream PR Preparation — **SHELVED, not executed**
+
+*(The patch files and fork branches listed below exist as parked artifacts; no PRs were opened.)*
 
 ### 5.1 Armada OS Packaging PR (`armada-os/armada`)
 
