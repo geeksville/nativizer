@@ -48,6 +48,20 @@ Conventions:
 | `probe-run.sh` | NMS run that lets the built-in frame probe sample one frame ~22 s in (`MACHLATOR_PERF_DIAG=1`) and prints the brightness it read from the present drawable |
 | `texdump-run.sh` | NMS run with `machlator_texdump`: dumps the textures the final composite shader reads |
 
+## Machlator shader dumps / IR3 (Len's Island Phase 2)
+
+Written for `doc/plans/lens-optim.md` Phase 2 ("Identify & Profile the Real Shaders Inside RP#20"):
+`mac-msl-ir3.py` unpacks Machlator's `MLRMSL01` `.air.bc` dumps into MSL, splits the `IR3 <key> <stage> | ...`
+lines of a `machlator_full.log` into stage files and reports the per-vertex loop body stats (the 59-instruction
+200-iteration `_BendData` loop in the three `vs:33e8`/`450a`/`d796` workhorses), and prints the one-time
+`GPU pass PSOs` breakdown lines (`pso <log> 0x100004b3`).
+
+| Script | What it does |
+| --- | --- |
+| `mac-msl-ir3.py msl <air.bc-or-dir> [outdir]` | Extract the MSL source from Machlator shader dumps |
+| `mac-msl-ir3.py ir3 <machlator_full.log> <outdir>` | Split hot-pipeline IR3 by pipeline/stage and print VS loop stats |
+| `mac-msl-ir3.py pso <machlator_full.log> [rt-id]` | Print `GPU pass PSOs` lines for one render target |
+
 ## Patch authoring (`fix_*`)
 
 One script per patch: each edits the Machlator submodule in place so the change can be exported as a

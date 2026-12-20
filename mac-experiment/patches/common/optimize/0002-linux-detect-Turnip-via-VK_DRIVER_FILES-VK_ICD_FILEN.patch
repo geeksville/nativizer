@@ -1,8 +1,8 @@
-From 4a7400dd3768b71e47362179764df4e4694e63a0 Mon Sep 17 00:00:00 2001
+From aead4ea4f90d5fa30675911ba3104798f62bfe8e Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
-Date: Sun, 20 Dec 2026 11:50:36 -0800
-Subject: [PATCH 2/2] linux: detect Turnip via VK_DRIVER_FILES/VK_ICD_FILENAMES
- for driver_cache
+Date: Sun, 20 Dec 2026 15:41:35 -0800
+Subject: [PATCH] linux: detect Turnip via VK_DRIVER_FILES/VK_ICD_FILENAMES for
+ driver_cache
 
 On Linux with the system Vulkan loader, cfg.vk_driver_lib is empty so the
 Android driver-path check in game_runner.cpp skipped setting up Mesa's
@@ -17,27 +17,27 @@ heavy G-buffer/shadow passes while keeping GMEM where it wins on depth prepass).
  1 file changed, 10 insertions(+), 1 deletion(-)
 
 diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
-index ca7f659..d2e936c 100644
+index 7e246f8..fd15af0 100644
 --- a/runtime/game/game_runner.cpp
 +++ b/runtime/game/game_runner.cpp
-@@ -1954,7 +1954,16 @@ gfx::vk::VkDriverConfig configure_driver(const RunnerConfig& cfg, const MarkerSe
+@@ -2036,7 +2036,16 @@ gfx::vk::VkDriverConfig configure_driver(const RunnerConfig& cfg, const MarkerSe
      // times in eight minutes). Used only after the driver has shown that it works (driver_keeps_pipelines_itself); other
      // drivers read none of these. The entries are found by driver, SPIR-V and state, so one folder serves every Turnip
      // build and outlives a change of the translator. Of its own folder: IR3_SHADER_DEBUG is not part of Mesa's key.
 -    if (turnip) {
-+    // On Linux system Vulkan loader, cfg.vk_driver_lib is empty; check common Turnip ICD paths/env so
-+    // shader_cache/driver_cache is still enabled (without forcing sysmem, since Phase 0 showed Turnip
-+    // autotune already picks sysmem on heavy passes while beating forced sysmem on depth prepass).
-+    bool turnip_cache_ok = turnip;
-+    if (!turnip_cache_ok && cfg.vk_driver_lib.empty()) {
++    // On a Linux system Vulkan loader cfg.vk_driver_lib is empty; check the common Turnip ICD paths / env so Mesa's
++    // own shader cache is still enabled (without forcing sysmem, since Turnip's autotune already picks sysmem for
++    // heavy passes while winning on depth prepass).
++    bool turnip_cache = turnip;
++    if (!turnip_cache && cfg.vk_driver_lib.empty()) {
 +        const char* icd = std::getenv("VK_DRIVER_FILES");
 +        if (!icd || !*icd) icd = std::getenv("VK_ICD_FILENAMES");
-+        if (icd && (std::strstr(icd, "freedreno") || std::strstr(icd, "turnip"))) turnip_cache_ok = true;
++        if (icd && (std::strstr(icd, "freedreno") || std::strstr(icd, "turnip"))) turnip_cache = true;
 +    }
-+    if (turnip_cache_ok) {
++    if (turnip_cache) {
          std::string dir = cfg.data_dir + "/shader_cache/driver_cache";
-         if (!cfg.ir3_shader_debug.empty()) {
-             dir += "_ir3-";
+         if (const std::string tag = compiler_cache_tag(cfg); !tag.empty()) dir += "_ir3-" + tag;
+         std::error_code ec;
 -- 
 2.56.1
 

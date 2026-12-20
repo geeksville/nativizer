@@ -6,6 +6,7 @@
 - `artifacts/perf-capture/20261220-210343-len-s-island/logs/machlator_run.log` (full Machlator `0.5.20` + `optimize/0001–0002` GPU profile, `IR3` assembly dumps, Vulkan call accounting, `MLR_MESA` warnings, `Geometry top`, `LRZ stencil`, `Present`)
 - `artifacts/perf-capture/20261220-210343-len-s-island/logs/mesa_gpu_trace.txt` (63 complete frames / 2,841 Turnip `u_trace` render passes)
 - `artifacts/perf-capture/20261220-210343-len-s-island/shaders/` (16 hot MSL source + SPIR-V pairs pulled from `machlator_2026-12-20_13-03-48_shaders/`)
+- Phase 2 sessions (2026-12-20, same boot screen): `20261220-234348-len-s-island` (snapshot `p2-sysmem`, GPU profile with sorted PSOs + `GPU pass PSOs` + automatic shader dumps), `20261220-234723-len-s-island` (hot-pipeline full IR3 for the 3 RP#20 workhorses + `machlator_texdump` of the third pair; `logs/machlator_full.log`), `20261220-234951-len-s-island` (`machlator_skip_passes` per-shader A/B). Structured summary: `artifacts/perf-capture/phase2-lens-island-shaders.json`
 - `doc/plans/odin3-gpu-bottleneck-plan.md` (prior Stray UE4 findings on the same Odin 3 stack) and `mac-experiment/machlator/` + `armada-turnip` / `gungnir` Turnip sources (`tu_autotune.cc`, `tu_lrz.cc`, `ir3_legalize.c`).
 
 **Goal:** Explain **exactly** why Len's Island runs at **16.7 FPS (60.8–61.6 ms/frame)** on Odin 3's Adreno 830 (`1100 MHz`), separate **stack/driver/translator bugs** (general cross-game fixes) from **game-side Unity shader/asset pathology**, and lay out a concrete, measurement-gated optimization plan.
@@ -394,6 +395,39 @@ Write a short Python extractor over the pulled session directories (`A0` = `2026
 1. **General Machlator profiling improvement (`metal_runtime_diag_gpu.inl` / `metal_runtime_rec_render_encoder.inl`):** Sort `g_pass_trace` PSOs by draw/vertex count at `endEncoding` so `GPU top` and automatic shader dumps name the 959-draw forward shaders (`vs:1759dee0ec43+fs:8406b0fb8c05`, `vs:4484b225e655+fs:7356cfc1d79a`, etc.) instead of only Draw 0/1.
 2. Inspect their MSL + `IR3` assembly for the 200-iteration `_BendData` loop, `(x * C) / C` division, texture stalls, or FP16 candidates.
 
+### Phase 2 Results (Completed 2026-12-20 on `odin3`)
+
+**1) General Machlator profiling improvement (`patches/common/optimize/0003-metal-sort-pass-PSOs-by-use-in-the-GPU-profile.patch`).** On the refreshed dev base `42dcb28` (`machlator-dev 0.5.38-dev+g42dcb28`), `g_pass_trace` tracks per-PSO draws/vertices (from `prof_draws`/`prof_verts` deltas at pipeline changes and endEncoding), sorts the pass description heaviest-first, and logs a one-time `GPU pass PSOs` line with the top 8 PSOs and counts. `GPU top` and `dump_heavy_shaders()` now name/dump the real workhorse PSOs instead of the first two bound. Validated on the Len's Island boot screen (session `20261220-234348-len-s-island`, snapshot `20261220-234456-p2-sysmem`, `armada-turnip`, `TU_DEBUG=perf,sysmem`, 1920×1080, 24.3 FPS `stats.pipe`, GPU `999.2 ms/s`):
+
+- `GPU top 1`: **14.06 ms/frame (32.9%)**, `draws=957 verts=294k/frame`: `[rt id=0x100004b3 fmt=97 1920x1080 ... load=1 n=1 ds=130] vs:33e86e1b0c84+fs:5c005c3d3d00 vs:450ae43c341d+fs:87e1658cd076` (was Draw 0/1 deferred light + sky in Phase 1).
+- Automatic dump wrote the first two pairs (`0001`–`0004`); a hot-pipeline + `machlator_texdump` pass (session `20261220-234723-len-s-island`) dumped the third pair (`0017`/`0018`) and full **VS / Binning VS / FS IR3** for all three pipelines. MSL + IR3 artifacts live in each session's `msl/` and `ir3/`; structured summary in `artifacts/perf-capture/phase2-lens-island-shaders.json`.
+- The upstreamed `patches/common/fixes/0012`–`0016` were removed from the local series, `optimize/0002` was rebased onto the new `compiler_cache_tag()` code, and `patches/common/` is now `fixes/0017` + `optimize/0001`–`0003` (clean 131/131 build, installed as `machlator-dev 0.5.38-dev+g42dcb28`).
+
+**2) The real workhorse shaders inside RP#20 (`0x100004b3`, 961 draws / 294,774 verts):**
+
+| # | PSO (`vs` + `fs`) | Draws | Verts | % draws / verts | Role (MSL) | `machlator_skip_passes` GPU cost (session `20261220-234951-len-s-island`) |
+| ---: | --- | ---: | ---: | ---: | --- | --- |
+| 1 | `vs:33e86e1b0c84 + fs:5c005c3d3d00` | 537 | 153,204 | 55.9% / 52.0% | wind-bent grass; FS = ForwardBase + 2D shadow map + SH ambient + alpha test, 2 samples | `fs:5c00` skip: GPU busy **43.1 → 35.4 ms/frame (−7.7 ms)**; RP#20 **14.07 → 6.72 ms**; FPS **23.22 → 28.27 (+21.7%)** |
+| 2 | `vs:450ae43c341d + fs:87e1658cd076` | 204 | 63,480 | 21.2% / 21.5% | wind-bent grass variant (vertex SH); FS = simple ForwardBase, 1 sample, no shadow | `fs:87e1` skip: GPU busy **−3.1 ms** (40.0); RP#20 **14.07 → 11.17 ms (−2.90 ms)**; FPS **24.98 (+7.6%)** |
+| 3 | `vs:d796e5dd4504 + fs:d2d359b07efc` | 188 | 49,548 | 19.6% / 16.8% | wind-bent grass variant (`unity_WorldToLight`); FS = local light + `_LightTexture0` + 4-tap cube shadow `sample_compare` | `fs:d2d3` skip: **≈ −2.7 ms** (all-three minus single skips; mixed window) |
+| 4 | `vs:fbdcf5cdb42a + fs:0692dfb3338e` | 15 | 8,970 | 1.6% / 3.0% | other forward | — |
+| 5 | `vs:4484b225e655 + fs:7356cfc1d79a` | 5 | 2,796 | 0.5% / 0.9% | other forward | — |
+| 6 | `vs:f58b0c1644ce + fs:cacc62239d5d` | 4 | 8,586 | 0.4% / 2.9% | other forward | — |
+| 7 | `vs:1759dee0ec43 + fs:8406b0fb8c05` | 3 | 3,096 | 0.3% / 1.1% | other forward | — |
+| 8 | `vs:76e7be65a92a + fs:9c7c512fad7c` | 1 | 3,840 | 0.1% / 1.3% | sky | — |
+
+Top 3 = **929/961 draws (96.7%) and 266,232/294,774 verts (90.3%)**; top 8 = 957 draws / 293,520 verts (4 more draws in later PSOs, beyond the log's top-8 cut). The earlier Phase 1 names `vs:1759dee0ec43+fs:8406b0fb8c05` / `vs:4484b225e655+fs:7356cfc1d79a` were bind-order guesses from truncated `slow GPU unit` lines — they are 3-draw and 5-draw PSOs; the three heavy ones are `33e8`/`450a`/`d796`. (RP#3's breakdown: 754 draws / 231,198 verts, `vs:5334b5a99409+fs:a1ac3725e839` = 741 draws / 216,684 verts.)
+
+Skipping all three workhorses together (`fs:5c00 fs:87e1 fs:d2d3`) moved **23.22 → 33.74 FPS (+45.3%)** and **43.1 → 29.6 ms/frame GPU (−13.5 ms)**; RP#20 drops out of the top 4, leaving RP#3 9.94 + 8192² shadow 4.98 + G-buffer 4.93 + NGSS 2.32 + others ~7.4 ms. The per-shader skip deltas scale with vertex counts (57.5% / 23.8% / 18.6% of top-3 verts vs 57% / 23% / 20% of measured deltas): the **vertex loop**, not the FS, owns the cost (`machlator_skip_passes` is diagnostic only; picture wrong on purpose).
+
+**3) MSL + IR3 deep-dive (sessions `20261220-234723` / `20261220-234951`, full log `logs/machlator_full.log`):**
+
+- **All three VS stages contain the same unconditional 200-iteration `_BendData[200]` / `_BendDataSquare[200]` loop per vertex:** `while (true) { if (u_xlati9 >= 0xc8) break; ... u_xlati9 += 1; }` reading `_BendData[i].xyz/.w` and `_BendDataSquare[i].xz/.ww/.y` (MSL `0001`/`0003`/`0017`). The three VS differ only in `VGlobals` layout and epilogue (SH/vertex-light, `unity_WorldToLight`, TEXCOORD outputs); the loop is identical apart from register numbers.
+- **IR3 loop body = 59 instructions, identical in all three VS and all three `Binning VS` variants:** 2× `ldg.u32` (global memory vector loads at `g[r5.y+304]` and `g[r5.y+3504]`, i.e. `_BendData` / `_BendDataSquare`), `(rpt5)nop` (**6-cycle stall**) before the loads, 1 `(sy)` memory stall, 5 `(rptN)` stalls total, one `rcp` + `sqrt` + `rsq` per iteration, and an **8-instruction 64-bit signed BDA chain** (`shlm`, `shl.b`, `add.u`, `cmps.u.lt`, `ashr.b`, `cov.u16s32`, 2× `add.u`). The Track L2 `dyn_signed` + `ldg`→constant-cache issues are present in all three.
+- **Dynamic loop volume (RP#20):** 294,774 verts × 200 iterations = **58.95M iterations/frame** (top 3 = 53.25M) → **3.48B loop instruction-slots/frame** at 59 instr/iter; RP#3 adds 231,198 verts × 200 = 46.24M iterations of the same loop. Removing ~8 instructions/iter of 64-bit BDA math is ≈ 0.5–0.6B instruction-slots/frame in RP#20; constant-cache `ldc` would also remove the `(rpt5)nop` + `(sy)` stalls per iteration.
+- **Driver stats:** VS `ic=440/445/413` (`cs=1248/1280/1120`), Binning VS `ic=360` (`cs=960`), FS `ic=98/43/235`; all `hru=0`, `0 half`, `ep=0` (preamble 232/250/209 VS instr). **No FP16 candidate** in RP#20 (L4 stays deferred); **no `(x*C)/C` fold** in RP#20 (FS1/FS3 have real perspective/attenuation divides; the `u_xlati0 / 6` fold remains RP#3-only `fs:71b6d408b30f`). FS samples (2 / 1 / 6, no loops) are not the bottleneck: A4b showed 2.25× fewer pixels saves only 1.28 ms of RP#20 and skip deltas track vertices.
+- **Phase 2 gate: PASS.** Real RP#20 shaders identified and profiled; RP#20's 13.5 ms forward cost is the 3× `_BendData` 200-iteration VS loop (~90% vertex, ~10% pixel). Proceed to **Track L2** targeting these shaders (plus RP#3's `vs:5334`); keep L4 deferred (`hru=0`, 0 half) and ignore LRZ (A3).
+
 ---
 
 ### Phase 3 — Targeted General Software-Stack Optimizations (Gated on Phase 1)
@@ -417,18 +451,18 @@ Validate every change on **Len's Island + Stray (and/or Valheim)** to guarantee 
 - **Cleanup:** Removed temporary `l1-build` container, `~/l1-turnip-build`, and the temporary user driver `~/.local/share/armada/turnip/armada-turnip-hybrid` (re-installed only for the Enshrouded test, then removed again); `odin3` restored to stock `user:armada-turnip` and clean `/etc/armada/game-tweaks.json`; built `.so` kept in `~/l1-turnip-artifact/`.
 
 #### Track L2 — Machlator AIR→SPIR-V Dynamic-Index & Loop Uniform Codegen
-- **Trigger:** `A4` (720p) confirms `RP#3` (`10 ms`) and/or `RP#20` (`32 ms`) are substantially vertex-bound in the 200-iter `_BendData` loop.
+- **Trigger:** Phase 2 confirms `RP#20`'s 3 workhorses (`vs:33e8`/`450a`/`d796`, 537/204/188 draws, 96.7% of draws / 90.3% of verts, −13.5 ms GPU when skipped) and `RP#3`'s grass (`vs:5334`, 741 draws / 216,684 verts) all run the same 200-iteration `_BendData` loop. All 3 IR3 loop bodies are 59 instructions: 2× `ldg.u32` (global), `(rpt5)nop` + `(sy)` per iteration, and an 8-instruction 64-bit signed BDA chain. (`A4b` 720p also confirmed vertex-bound.)
 - **Three general compiler passes in `mac-experiment/machlator/runtime/graphics/metal/`:**
-  1. **Clear `dyn_signed` for small guard masks (`air_lower_memory.cpp:1789–1817`):** When `(bv.guard_mask & 0xE0000000u) == 0`, `masked << 2` is provably non-negative `< 2 GiB`; emitting 32-bit unsigned offsets eliminates 9 instructions of 64-bit sign-extend + carry-add + `(rpt5)nop` per iteration and enables `ldg.a.u32`.
-  2. **Selective push-descriptor UBO (`ldc.u32`) on Turnip for shaders with dynamically-indexed loops over `constant [[buffer(0..7)]]`:** Avoids the 1,500-push tax on simple draws (`vk_context.cpp:1098`) while moving the `46M–200M`/frame `_BendData` reads from global `ldg.u32` (GPR + `(rpt5)nop` + `(sy)`) to constant-cache `ldc.u32` into shared registers. (First run a quick A/B enabling `ubo_cbuffers_` on Turnip to measure the ceiling.)
-  3. **Algebraic fold `(x * C) / C -> x`:** Eliminates the 20-instruction per-pixel software divide-by-6 in Unity HLSLcc instanced shaders (`fs:71b6d408b30f`, `ic=106 → ~35`).
+  1. **Clear `dyn_signed` for small guard masks (`air_lower_memory.cpp:1789–1817`):** When `(bv.guard_mask & 0xE0000000u) == 0`, `masked << 2` is provably non-negative `< 2 GiB`; emitting 32-bit unsigned offsets eliminates ~8 instructions of 64-bit sign-extend + carry-add per iteration and enables `ldg.a.u32` (~13% of the 59-instruction loop).
+  2. **Selective push-descriptor UBO (`ldc.u32`) on Turnip for shaders with dynamically-indexed loops over `constant [[buffer(0..7)]]`:** Avoids the 1,500-push tax on simple draws (`vk_context.cpp:1098`) while moving the `_BendData` reads (58.95M loop iterations/frame in RP#20 → ~118M 128-bit loads/frame, plus 46.24M in RP#3) from global `ldg.u32` (GPR + `(rpt5)nop` + `(sy)`) to constant-cache `ldc.u32` into shared registers. (First run a quick A/B enabling `ubo_cbuffers_` on Turnip to measure the ceiling.)
+  3. **Algebraic fold `(x * C) / C -> x`:** Eliminates the 20-instruction per-pixel software divide-by-6 in Unity HLSLcc instanced shaders (`fs:71b6d408b30f`, `ic=106 → ~35`). Phase 2 shows this is **not** in the RP#20 workhorses (only RP#3's 5-draw foliage PSO), so it is lower priority than 1/2.
 
 #### Track L3 — Turnip `tu_lrz.cc:1504` Fix: Don't Kill RP-Wide LRZ Writes on Read-Only Stencil Draws
 - **Trigger:** `A3` (`TU_DEBUG=nolrz`) shows meaningful LRZ savings on `RP#20`.
 - **Action:** Gate `tu_lrz.cc:1504` on `if (frag_may_be_killed_by_stencil && z_write_enable)` so Draw 0's read-only Deferred Directional Light quad stops poisoning LRZ writes for Draws 2..960. Validate via Fedora podman Turnip build + ABBA on Len's Island & Stray.
 
 #### Track L4 — Safe FP16 / `RelaxedPrecision` (Only if `A4` Shows Fragment-ALU Bound)
-- All 15 non-NGSS dumped shaders are pure `f32` (`hru=0`). Only pursue guarded color/lighting FP16 if `A4` proves `RP#20` is fragment-ALU bound rather than vertex/overdraw bound.
+- All 15 non-NGSS dumped shaders are pure `f32` (`hru=0`), and the Phase 2 RP#20 workhorses (`vs:33e8`/`450a`/`d796` + FS) are all `hru=0` / `0 half` in driver stats and IR3. Only pursue guarded color/lighting FP16 if `A4` proves `RP#20` is fragment-ALU bound rather than vertex/overdraw bound.
 
 #### Track L5 — Game / Armada Defaults & Cache Hygiene (Separate from Stack Fixes)
 - Audit Len's Island's in-game graphics settings (Shadows `8192²` → `2048²`/`4096²` targets `7.4 ms` in `RP#18` + `RP#19`; 720p + Gamescope FSR targets pixel fill).
@@ -440,10 +474,11 @@ Validate every change on **Len's Island + Stray (and/or Valheim)** to guarantee 
 
 | Track | Scope | Affected ms/frame | Effort | Gate |
 | --- | --- | ---: | --- | --- |
-| **Phase 1 Sweep** (`sysmem` / `gungnir HYBRID` / `nolrz` / `720p`) | Zero-code measurement | All `60.8 ms` | ~20 min | **Run next** |
-| **L1 — Turnip `HYBRID` / multi-tile GMEM policy** | General (all Adreno 830 games) | Up to **`42.8 ms`** (`RP#20` + `RP#2` + `RP#18`) | Low | `A1` / `A2` |
-| **L2 — Machlator `ldg.a` + loop UBO (`ldc`) + `(x*C)/C` fold** | General (all Machlator games) | **`10–42 ms`** (`RP#3` + `RP#20` VS) | Medium | `A4` + Phase 2 |
-| **L3 — Turnip `tu_lrz.cc:1504` read-only stencil LRZ fix** | General upstream Mesa/Turnip | **`32.0 ms`** (`RP#20`) | Low (1-line fix) | `A3` (`nolrz`) |
-| **L4 — Guarded FP16 / `RelaxedPrecision`** | General Machlator | Fragment-bound passes | Medium | `A4` fragment-bound |
+| **Phase 1 Sweep** (`sysmem` / `gungnir HYBRID` / `nolrz` / `720p`) | Zero-code measurement | All `60.8 ms` | ~20 min | ✅ done (`A0`–`A4b`) |
+| **Phase 2 — Identify & profile the real `RP#20` shaders** | General Machlator profiling (`optimize/0003`) + MSL/IR3 analysis | Names 3 workhorses (96.7% draws, 90.3% verts) = 13.5 ms; all share the 200-iter `_BendData` VS loop | Done | **PASS** |
+| **L1 — Turnip `HYBRID` / multi-tile GMEM policy** | General (all Adreno 830 games) | Up to **`42.8 ms`** (`RP#20` + `RP#2` + `RP#18`) | Low | ✅ done (`A1`/`A2`) |
+| **L2 — Machlator `ldg.a` + loop UBO (`ldc`) + `(x*C)/C` fold** | General (all Machlator games) | **`10–42 ms`** (`RP#3` + `RP#20` VS) | Medium | **GO** (`A4` + Phase 2 PASS) |
+| **L3 — Turnip `tu_lrz.cc:1504` read-only stencil LRZ fix** | General upstream Mesa/Turnip | **`32.0 ms`** (`RP#20`) | Low (1-line fix) | ❌ `A3` FAIL (≈0 ms) |
+| **L4 — Guarded FP16 / `RelaxedPrecision`** | General Machlator | Fragment-bound passes | Medium | ❌ `A4` FAIL; no RP#20 candidate |
 | **L5 — In-game shadow/res settings + `driver_cache` check** | User / Armada defaults | **`7.4+ ms`** (`8192²` + NGSS) + fill | Trivial | After stack wins |
 

@@ -89,6 +89,11 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-20 (later 8): **Len's Island Phase 2 (identify & profile the real `RP#20` shaders) complete; Machlator profiling patch `optimize/0003` + base refresh to `42dcb28`.**
+  - `mac-experiment/machlator` refreshed `624cc42` → `42dcb28` (0.5.38); upstream already contains `patches/common/fixes/0012`–`0016` (PR #105/#106) so their `.patch` files were deleted; `optimize/0002` rebased onto `compiler_cache_tag()`; new `patches/common/optimize/0003-metal-sort-pass-PSOs-by-use-in-the-GPU-profile.patch` (per-PSO draw/vert counts in `g_pass_trace`, sorted pass description, one-time `GPU pass PSOs` log; `GPU top` + `dump_heavy_shaders` now name the workhorse PSOs). Clean 131/131 build, installed `machlator-dev 0.5.38-dev+g42dcb28` on `odin3`; docs updated (`doc/plans/lens-optim.md` Phase 2 Results, `mac-experiment/patches/common/README.md`, `mac-experiment/README.md`).
+  - Validation on `odin3` (Len's Island `1335830` boot screen, 1080p, `armada-turnip`, `TU_DEBUG=perf,sysmem`): session `20261220-234348-len-s-island` snapshot `p2-sysmem` 24.3 FPS / GPU `999.2 ms/s`; `GPU top 1` 14.06ms/957d/294k now names `vs:33e86e1b0c84+fs:5c005c3d3d00 vs:450ae43c341d+fs:87e1658cd076`. `GPU pass PSOs` RP#20 961d/294,774v: 3 workhorses `vs:33e8`/`450a`/`d796` (537/204/188 draws; top 3 = 96.7% draws / 90.3% verts); `vs:1759`/`vs:4484` are only 3/5-draw minor PSOs (earlier bind-order guess corrected). Session `20261220-234723-len-s-island`: `machlator_texdump` + `hot_pipelines.txt` dumped the third pair (`0017`/`0018`) + full VS/Binning VS/FS IR3 for all 3 (`logs/machlator_full.log`; MSL+IR3 under session `msl/`/`ir3/`). All 3 VS share the 200-iter `_BendData[200]`/`_BendDataSquare[200]` loop; IR3 loop body 59 instr identical (2× `ldg.u32`, `(rpt5)nop`+`(sy)`, `rcp`/`sqrt`/`rsq`, 8-instr 64-bit signed BDA chain); all `hru=0`/`0 half`/`ep=0`; no `(x*C)/C` in RP#20 (RP#3-only `fs:71b6`); no FP16 candidate.
+  - `machlator_skip_passes` A/B (session `20261220-234951-len-s-island`): base 23.22 FPS / 43.1ms GPU → skip `fs:5c00` 28.27 FPS / 35.4ms (RP#20 14.07→6.72ms, −7.7ms), skip `fs:87e1` 24.98 FPS / 40.0ms (−3.1ms), skip `fs:d2d3` ≈ −2.7ms (all-three − singles), all three 33.74 FPS / 29.6ms (−13.5ms, +45.3%). Phase 2 gate **PASS**; Track L2 **GO** on the 3 workhorse VS + RP#3 `vs:5334`. Structured summary `artifacts/perf-capture/phase2-lens-island-shaders.json`.
+
 - 2026-12-20 (later 7): **Armada working tree moved into the `armada/` submodule; `a8xx-hybrid-autotune` committed and pushed to `geeksville/armada`.**
   - Added the `armada/` submodule (`origin` = `https://github.com/geeksville/armada.git` fork, `upstream` = `https://github.com/armada-os/armada.git`), checked out on branch `a8xx-hybrid-autotune` at `09e6fa15` (rebased onto `armada-os/armada` main `89b95eb`): commit `feat(armada-turnip): add A8xx HYBRID autotune heuristic` adds `packages/armada-turnip/patches/0034-tu-autotune-a8xx-hybrid-heuristic.patch` and the `PATCHES.md` entry; pushed to `geeksville/armada:a8xx-hybrid-autotune`. PR draft: `doc/reports/pr-hybrid.md`.
   - Replaced the `/tmp/pr-work/armada` working tree (removed); updated references in `doc/plans/lens-optim.md`, `doc/reports/pr-hybrid.md` and this file. `/tmp/pr-work/gamescope` and `/tmp/pr-work/MangoHud` are untouched.
@@ -881,7 +886,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 7. Add the Eden high-level facts to the `.clinerules` tables when E1 lands:
    new launcher kind, run-root paths (`~/.local/share/nativizer/run/<appid>/`),
    `steam_lib_names`, and the `~/.edencrafters` save bridge source.
-8. **`pr-zomboid` (11 fixes + jvm) is merged upstream via PR #83 (`a09a507`)**; the fork branch is now redundant. Remaining unmerged Machlator patches: `patches/common/fixes/0012` (Linux XRandR refresh rate), `0013` (`addScheduledHandler:` dispatch on submit), `0014`–`0016` (Stage 4 Linux presentation fixes — local branch `pr-presentation` `39fdad3`/`6c4875f`/`5ae59a9` on top of `pr-speedups`, validated on `odin3`; push/open PR when ready) and `patches/jvm/fixes/0001`–`0002` (ZGC drop, CoreFoundation locale surface) — candidates for the next upstream PR.
+8. **Len's Island Phase 2 is complete** (`doc/plans/lens-optim.md` Phase 2 Results): Machlator profiling patch `optimize/0003`, RP#20 workhorse shaders identified (`vs:33e8`/`450a`/`d796` + FS), all share the 59-instr 200-iter `_BendData` VS loop, skip A/B −13.5 ms GPU. Next: **Track L2** (clear `dyn_signed` for small guards, selective `ldc` loop UBO, then `(x*C)/C` fold for RP#3 `fs:71b6`) with A/B on Len's Island + regression on Stray/Valheim. Unmerged Machlator patches are now the 6 local ones on upstream `42dcb28`: `patches/common/fixes/0017`, `patches/common/optimize/0001`–`0003`, `patches/jvm/fixes/0001`–`0002` (the earlier `0001`–`0016` are upstream via PR #83/#105/#106).
 
 ## Active Decisions & Open Questions
 
@@ -957,7 +962,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   upstream-main && git -C mac-experiment/machlator merge --ff-only upstream/main`), then rebuild/
   reinstall `machlator-dev` (`mac-experiment/tools/build-machlator.sh --install`) and commit the
   updated gitlink in the superproject — the 'base' for our changes must stay reasonably current
-  wrt upstream. Current base (2026-12-20): `624cc42` (`v0.5.20-37-g624cc42`). Recorded in
+  wrt upstream. Current base (2026-12-20): `42dcb28` (`0.5.38`; patches `fixes/0017`,
+  `optimize/0001`–`0003`, `jvm/0001`–`0002`). Recorded in
   `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `mac-experiment/README.md` ground rules.
 - **Armada OS PR work lives in the `armada/` submodule** (`origin` =
   `https://github.com/geeksville/armada.git` fork, `upstream` =
