@@ -228,7 +228,7 @@ def cmd_start(args):
     }
     ssh_run(host, f"mkdir -p {q(session_dir)}", timeout=30)
     rem.deploy_script(remote_script)
-    extra_env = list(getattr(args, "env", None) or [])
+    extra_env = []
     if getattr(args, "gpu_profile", False):
         extra_env.append("MACHLATOR_PERF_DIAG=1")
     if getattr(args, "turnip_trace", False):
@@ -239,6 +239,17 @@ def cmd_start(args):
             "TU_GPU_TRACEPOINT=-all,render_pass",
             f"MESA_GPU_TRACEFILE={trace_file}",
         ])
+    # Apply user --env overrides AFTER built-in flags, and merge comma-separated
+    # TU_DEBUG tokens so `--turnip-trace --env TU_DEBUG=sysmem` yields `perf,sysmem`.
+    for kv in (getattr(args, "env", None) or []):
+        if kv.startswith("TU_DEBUG=") and getattr(args, "turnip_trace", False):
+            val = kv.split("=", 1)[1]
+            if val:
+                tokens = [t for t in val.split(",") if t]
+                if "perf" not in tokens:
+                    tokens.insert(0, "perf")
+                kv = "TU_DEBUG=" + ",".join(tokens)
+        extra_env.append(kv)
     turnip_driver = getattr(args, "turnip_driver", None)
     tweaks_applied = None
     if extra_env or turnip_driver is not None:
