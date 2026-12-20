@@ -5,12 +5,16 @@ Usage:
     tools/perf_capture.py start  --app "Stray"
     tools/perf_capture.py status
     tools/perf_capture.py snapshot --label busy --seconds 30
+    tools/perf_capture.py snapshot --wait-to-capture --label busy --seconds 20
     tools/perf_capture.py stop
 
 `start` resolves the game in the target's Steam libraries, launches it through
 Steam, and starts a detached 1 Hz logger on the target. `snapshot` captures a
 rich window (context + debugfs/DRM dumps + logs + 1 Hz samples) while the game
-is at a scene the player chose. `stop` stops the logger, pulls the session to
+is at a scene the player chose. `--wait-to-capture` makes the snapshot wait
+until the player presses the controller's right-stick button (R3) before the
+capture begins, so an open-world scene can be set up first and triggered later.
+`stop` stops the logger, pulls the session to
 `artifacts/perf-capture/<session>/` and writes `report.md` + `summary.json`.
 
 The device-side helper is `tools/perf_capture_remote.py` (stdlib only); it is
@@ -359,7 +363,9 @@ def print_status(st, active):
     for s in snaps:
         status = s.get("status") or {}
         summ = (status.get("summary") or {})
-        print(f"  snapshot {s.get('snapshot_id')}: state={status.get('state', 'unknown')} "
+        state = status.get("state", "unknown")
+        wait_note = " (press right-stick / R3 to capture)" if state == "waiting" else ""
+        print(f"  snapshot {s.get('snapshot_id')}: state={state}{wait_note} "
               f"samples={s.get('sample_count')} fps={fmt_num(summ.get('fps_mean'), 1)} "
               f"game_gpu={fmt_num(summ.get('game_gpu_ms_s_mean'), 1)}ms/s")
 
@@ -386,21 +392,34 @@ def cmd_snapshot(args):
     label = args.label or "busy"
     snap_id = now.strftime("%Y%m%d-%H%M%S") + "-" + slugify(label, "busy")
     seconds = int(args.seconds)
+    wait_to_capture = bool(getattr(args, "wait_to_capture", False))
+    wait_button = getattr(args, "wait_button", None) or "r3"
+    wait_timeout = float(getattr(args, "wait_timeout", 0) or 0)
+    remote_args = ["snapshot", "--session-dir", session_dir,
+                   "--snapshot-id", snap_id, "--seconds", str(seconds), "--label", label]
+    if wait_to_capture:
+        remote_args += ["--wait-button", wait_button]
+        if wait_timeout > 0:
+            remote_args += ["--wait-timeout", str(wait_timeout)]
+    cmdline = " ".join(q(a) for a in [rem.python, remote_script] + remote_args)
     run_path = os.path.join(session_dir, f"run_snapshot_{snap_id}.sh")
     out_path = os.path.join(session_dir, f"snapshot_{snap_id}.out")
     run_sh = (
         "#!/bin/sh\n"
-        f"exec {q(rem.python)} {q(remote_script)} snapshot --session-dir {q(session_dir)} "
-        f"--snapshot-id {q(snap_id)} --seconds {seconds} --label {q(label)} "
-        f">> {q(out_path)} 2>&1\n"
+        f"exec {cmdline} >> {q(out_path)} 2>&1\n"
     )
     write_remote_file(active["host"], run_path, run_sh, "755")
     unit = "perf-snap-" + hashlib.sha1((session_dir + snap_id).encode()).hexdigest()[:12]
     mode = rem.start_bg(run_path, out_path, unit)
     print(f"snapshot: {snap_id} (label={label}, seconds={seconds}, via {mode or 'background'})")
+    if wait_to_capture:
+        print(f"wait-to-capture: waiting for the right-stick button ({wait_button}) on the controller "
+              f"before capturing")
     if args.wait:
-        deadline = time.time() + seconds + 120
+        poll_timeout = wait_timeout if wait_timeout > 0 else (900 if wait_to_capture else 0)
+        deadline = time.time() + seconds + 120 + poll_timeout
         last = None
+        announced_wait = False
         while time.time() < deadline:
             try:
                 st = rem.status(session_dir)
@@ -410,14 +429,20 @@ def cmd_snapshot(args):
             mine = next((s for s in snaps if s.get("snapshot_id") == snap_id), None)
             if mine:
                 state = (mine.get("status") or {}).get("state")
-                if state in ("done", "error"):
+                if state != last:
+                    if state == "waiting" and not announced_wait:
+                        print("waiting for the right-stick button press on the controller...")
+                        announced_wait = True
+                    elif state == "running" and last == "waiting":
+                        print("button pressed; capturing snapshot...")
+                    last = state
+                if state in ("done", "error", "cancelled"):
                     print(f"snapshot state: {state}")
                     summ = (mine.get("status") or {}).get("summary") or {}
                     print(f"  samples={mine.get('sample_count')} fps={fmt_num(summ.get('fps_mean'), 1)} "
                           f"game_gpu={fmt_num(summ.get('game_gpu_ms_s_mean'), 1)}ms/s "
                           f"gamescope_gpu={fmt_num(summ.get('gamescope_gpu_ms_s_mean'), 2)}ms/s")
                     return 0 if state == "done" else 1
-                last = state
             time.sleep(1.5)
         print(f"snapshot did not finish in time (last state {last})")
         return 1
@@ -451,7 +476,7 @@ def cmd_stop(args):
         except Exception:
             break
         pending = [s for s in (st.get("snapshots") or [])
-                   if ((s.get("status") or {}).get("state") not in ("done", "error"))]
+                   if ((s.get("status") or {}).get("state") not in ("done", "error", "cancelled"))]
         if not pending:
             break
         time.sleep(1.5)
@@ -1321,7 +1346,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("input", help="send scripted gamepad/key button presses on the target (e.g. skip menus to gameplay)")
     p.add_argument("--host", default=None)
-    p.add_argument("--button", default="a", help="button name: a/b/x/y/start/select/up/down/left/right/enter/space/esc")
+    p.add_argument("--button", default="a", help="button name: a/b/x/y/lb/rb/start/select/r3/l3/up/down/left/right/enter/space/esc")
     p.add_argument("--count", type=int, default=1, help="number of presses")
     p.add_argument("--interval", type=float, default=1.0, help="seconds between press starts")
     p.add_argument("--hold", type=float, default=0.08, help="button hold duration in seconds")
@@ -1358,6 +1383,14 @@ def main():
     p.add_argument("--label", default="busy")
     p.add_argument("--seconds", type=int, default=30)
     p.add_argument("--wait", action="store_true")
+    p.add_argument("--wait-to-capture", action="store_true",
+                   help="wait until the controller's right-stick button (R3) is pressed before starting "
+                        "the capture (lets the player set up a high-stress scene, then trigger it)")
+    p.add_argument("--wait-button", default="r3",
+                   help="evdev button name to wait for with --wait-to-capture (default: r3 / right-stick)")
+    p.add_argument("--wait-timeout", type=float, default=0.0,
+                   help="max seconds to wait for the trigger button with --wait-to-capture "
+                        "(0 = until triggered or session stop)")
     p.set_defaults(func=cmd_snapshot)
     p = sub.add_parser("stop", help="stop the logger, pull artifacts and write the report")
     p.add_argument("--session")

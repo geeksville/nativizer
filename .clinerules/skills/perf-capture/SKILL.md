@@ -59,6 +59,20 @@ Not this skill:
    can instead use `snapshot --label busy --seconds 20 --wait`, which blocks
    until done. Take more snapshots if the player moves to other scenes
    (`--label combat`, `--label menu`, …).
+   **Player-triggered capture (open-world games):** if only the player can set
+   up a repeatable scene (e.g. Enshrouded, Valheim, a driving game), add
+   `--wait-to-capture`. The snapshot starts in `state=waiting` and only begins
+   sampling after the player presses the controller's **right-stick button (R3)**
+   — so you can say *"set up the high-stress scene, then press the right stick
+   when ready"* and it captures on their cue:
+   ```bash
+   python3 tools/perf_capture.py snapshot --wait-to-capture --label busy --seconds 20
+   ```
+   Poll `status` (`state=waiting` → `running` → `done`) or use `--wait` from a
+   terminal. `--wait-button r3` (default) selects another evdev button,
+   `--wait-timeout N` bounds the wait (0 = until triggered or `stop`); `stop`
+   cancels a snapshot that is still waiting. See
+   "Player-triggered capture (`--wait-to-capture`)" below.
 5. **Finish and analyze:**
    ```bash
    python3 tools/perf_capture.py stop
@@ -76,8 +90,8 @@ Not this skill:
 | `resolve --app NAME\|ID` | Scan the target's Steam libraries (`libraryfolders.vdf` + `appmanifest_*.acf`) and print appid/name/build/install dir. |
 | `start --app NAME\|ID [--attach] [--wait N] [--gpu-profile] [--turnip-trace] [--env K=V] [--turnip-driver NAME]` | Create `~/nativizer/perf/<utc>-<slug>/`, copy the helper + `meta.json`, optionally apply temporary per-appid overrides to `/etc/armada/game-tweaks.json` (backed up and auto-restored on `stop`), write initial `context.json`, start the detached 1 Hz logger (`systemd-run --user`, falling back to `nohup setsid`), and (unless `--attach`) run `steam -applaunch <appid>` with `DISPLAY`/`XDG_RUNTIME_DIR` from gamescope. |
 | `status [--session ID] [--json]` | Show logger state/sample count, live game pids/stack, focus/fps-limit/HDR atoms, latest sample metrics, and snapshots. |
-| `snapshot [--label L] [--seconds N] [--wait]` | Capture a deep snapshot: `context.json`, `dump_start.json`/`dump_end.json`, `samples.ndjson`, `logs/` (dmesg, journal, Steam/FEX/Proton/Machlator logs, plus `mesa_gpu_trace.txt` when `--turnip-trace` is active), in `snapshots/<utc>-<label>/`. |
-| `input [--button a\|b\|x\|y\|start\|enter\|...] [--count N] [--interval S] [--script "..."]` | Inject synthetic gamepad/keyboard presses on the target via writable evdev (e.g. `Microsoft X-Box 360 pad 0` `/dev/input/event12` or `InputPlumber Keyboard`) to automate skipping title screens / reaching a gameplay scene (e.g. Stray: `input --button a --count 8 --interval 1.0` after ~15 s boot). |
+| `snapshot [--label L] [--seconds N] [--wait] [--wait-to-capture] [--wait-button r3] [--wait-timeout N]` | Capture a deep snapshot: `context.json`, `dump_start.json`/`dump_end.json`, `samples.ndjson`, `logs/` (dmesg, journal, Steam/FEX/Proton/Machlator logs, plus `mesa_gpu_trace.txt` when `--turnip-trace` is active), in `snapshots/<utc>-<label>/`. With `--wait-to-capture`, waits for the controller right-stick button (R3, evdev `BTN_THUMBR` = 318) press before capturing (`state=waiting` → `running` → `done`). |
+| `input [--button a\|b\|x\|y\|lb\|rb\|start\|select\|r3\|l3\|enter\|...] [--count N] [--interval S] [--script "..."]` | Inject synthetic gamepad/keyboard presses on the target via writable evdev (e.g. `Microsoft X-Box 360 pad 0` `/dev/input/event12` or `InputPlumber Keyboard`) to automate skipping title screens / reaching a gameplay scene (e.g. Stray: `input --button a --count 8 --interval 1.0` after ~15 s boot). `r3`/`right-stick` = `BTN_THUMBR` (318), `l3`/`left-stick` = `BTN_THUMBL` (317). |
 | `stop [--wait N] [--cleanup-remote]` | Touch `stop`, wait for logger/snapshots, run final log capture, restore `/etc/armada/game-tweaks.json` if modified, drop any raw `mesa_gpu_trace.log`, `tar` the session back, build `report.md`/`summary.json`. Remote session is kept unless `--cleanup-remote`. |
 
 ### Optional GPU-deep-dive flags on `start`
@@ -87,6 +101,31 @@ When a baseline capture shows a game is GPU-bound (~1000 ms/s), re-run `start` w
 - `--gpu-profile`: temporarily sets `MACHLATOR_PERF_DIAG=1` for that appid in `/etc/armada/game-tweaks.json` (restored on `stop`). Machlator then logs sampled per-pass/per-RT GPU timestamps (`GPU profile`, `GPU top`, `GPU rt`), `VK_KHR_pipeline_executable_properties` `ir3` stats (`mwpc`, `ru`, `hru`, `ic`, `pic`, `sc`/`lc` spills), and saves `shader_cache/hot_pipelines.txt` so a *second* `--gpu-profile` run automatically dumps full `IR3` assembly for the hottest render/compute pipelines.
 - `--turnip-trace`: temporarily sets `TU_DEBUG=perf`, `MESA_GPU_TRACES=print`, `TU_GPU_TRACEPOINT=-all,render_pass`, and `MESA_GPU_TRACEFILE=<session>/mesa_gpu_trace.log` (works for **all** Vulkan games — Proton/DXVK/vkd3d-proton, native, and Machlator). Snapshots capture a bounded tail as `logs/mesa_gpu_trace.txt` and `report.md` summarizes GMEM vs sysmem passes, timed ms, UBWC status, and LRZ disable reasons (`lrzDisableReason`, `lrzWriteDisableReason`). Note: the raw trace grows ~1–2 MB/s; `stop` deletes it before tarring.
 - `--env KEY=VAL` (repeatable; `KEY=` removes) and `--turnip-driver NAME` (e.g. `stable`, `user:armada-turnip`, `user:gungnir`): temporary zero-code A/B overrides (e.g. `--env TU_DEBUG=sysmem`, `--env TU_DEBUG=gmem`, `--env TU_AUTOTUNE_ALGO=profiled`), auto-restored on `stop`.
+
+### Player-triggered capture (`--wait-to-capture`)
+
+For open-world games where the high-stress scene cannot be reached by scripted
+button presses, let the player trigger the snapshot:
+
+```bash
+python3 tools/perf_capture.py snapshot --wait-to-capture --label enshrouded-busy --seconds 20
+# tell the user: "Set up the high-stress scene, then press the right stick (R3) to trigger the capture."
+python3 tools/perf_capture.py status   # snapshot ...: state=waiting (press right-stick / R3 to capture)
+```
+
+- The device-side snapshot process opens every readable gamepad evdev device
+  (the InputPlumber virtual pad — e.g. `Microsoft X-Box 360 pad 0` at
+  `/dev/input/event12` — plus any physical pad that is readable) and blocks in
+  `select()` until an `EV_KEY` press (`value=1`) of **R3 (`BTN_THUMBR` = 318)**
+  arrives. Then it runs the normal capture.
+- `status.json` transitions `waiting → running → done` (or `error` on
+  `--wait-timeout`, or `cancelled` if `stop` is requested while waiting). The
+  host `snapshot --wait-to-capture --wait` prints those transitions and waits
+  up to 15 min (or `--wait-timeout`) for the button.
+- `--wait-button NAME` selects a different evdev button (`a`, `start`, `l3`,
+  ...); `--wait-timeout SEC` bounds the wait (`0` = until triggered or `stop`).
+- `stop` writes the session `stop` file, which cancels a waiting snapshot; the
+  snapshot is recorded as `state=cancelled` and does not block `stop`.
 
 The active session is remembered in `artifacts/perf-capture/.active_session.json`,
 so `status`, `snapshot` and `stop` need no `--session`. Pass `--session ID` to
@@ -338,6 +377,13 @@ Combine the GPU fraction with CPU cores (`game.cpu_cores`, top threads):
 - **Do not use a single snapshot as a benchmark A/B.** For native-vs-FEX A/B
   numbers use the `benchmarking` skill and record in `doc/benchmarks.md`;
   `perf-capture` is for attribution and deep dumps.
+- **`--wait-to-capture` reads evdev, it does not inject.** The helper only waits
+  on readable gamepad nodes (`/dev/input/event12` `Microsoft X-Box 360 pad 0` on
+  `odin3`); the built-in physical `AYN Odin3 Gamepad` (`event5`) is root-only,
+  but InputPlumber mirrors physical presses onto the readable virtual pad, so
+  pressing the real right stick triggers the capture. If no readable pad is
+  found the snapshot fails immediately with `no readable gamepad evdev device
+  found`.
 
 ## Example session
 

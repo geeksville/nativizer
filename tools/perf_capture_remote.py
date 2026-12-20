@@ -12,6 +12,7 @@ Modes:
   logs     --session-dir DIR [--out DIR/logs]
   logger   --session-dir DIR      continuous 1 Hz sampler until DIR/stop
   snapshot --session-dir DIR --snapshot-id ID --seconds N [--label L]
+           [--wait-button BTN] [--wait-timeout SEC]
   status   --session-dir DIR      summary of logger / game / snapshots (JSON)
 
 All time-series files are NDJSON; dumps are JSON with raw debugfs text plus
@@ -1822,43 +1823,117 @@ def summarize_samples(samples):
     }
 
 
+EVIOCGNAME = lambda l: 0x80004506 | (l << 16)
+EV_SYN, SYN_REPORT, EV_KEY = 0x00, 0x00, 0x01
+# Map friendly names to Linux input-event-codes.h values + preferred device kind
+INPUT_BTN_MAP = {
+    "a": (304, "gamepad"), "south": (304, "gamepad"), "btn_south": (304, "gamepad"),
+    "b": (305, "gamepad"), "east": (305, "gamepad"), "btn_east": (305, "gamepad"),
+    "x": (307, "gamepad"), "north": (307, "gamepad"), "btn_north": (307, "gamepad"),
+    "y": (308, "gamepad"), "west": (308, "gamepad"), "btn_west": (308, "gamepad"),
+    "lb": (310, "gamepad"), "rb": (311, "gamepad"),
+    "select": (314, "gamepad"), "start": (315, "gamepad"), "guide": (316, "gamepad"),
+    "l3": (317, "gamepad"), "left-stick": (317, "gamepad"), "left_stick": (317, "gamepad"),
+    "btn_thumbl": (317, "gamepad"),
+    "r3": (318, "gamepad"), "right-stick": (318, "gamepad"), "right_stick": (318, "gamepad"),
+    "btn_thumbr": (318, "gamepad"),
+    "up": (544, "gamepad"), "down": (545, "gamepad"), "left": (546, "gamepad"), "right": (547, "gamepad"),
+    "enter": (28, "keyboard"), "return": (28, "keyboard"), "esc": (1, "keyboard"),
+    "space": (57, "keyboard"), "tab": (15, "keyboard"),
+}
+
+
+def evdev_name(path):
+    import fcntl
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        buf = bytearray(256)
+        fcntl.ioctl(fd, EVIOCGNAME(256), buf)
+        return buf.split(b"\0", 1)[0].decode(errors="replace")
+    finally:
+        os.close(fd)
+
+
+def find_evdev_devices(kind, want_write=False):
+    """Return [(path, name)] for evdev devices matching a kind (gamepad/keyboard)."""
+    cands = []
+    for path in sorted(glob.glob("/dev/input/event*")):
+        if not os.access(path, os.W_OK if want_write else os.R_OK):
+            continue
+        try:
+            name = evdev_name(path)
+        except OSError:
+            continue
+        low = name.lower()
+        if kind == "gamepad" and any(k in low for k in ("x-box", "xbox", "gamepad", "controller", "deck")):
+            cands.append((path, name))
+        elif kind == "keyboard" and "keyboard" in low:
+            cands.append((path, name))
+    return cands
+
+
+def wait_for_button(button, timeout=0.0, stop_file=None, device=None, poll=0.25):
+    """Block until `button` (e.g. r3 / right-stick) is pressed on a readable evdev gamepad.
+
+    Polls all readable gamepad devices so whichever pad the player is holding can
+    trigger the capture (the InputPlumber virtual pad and any physical pad).
+    Returns (triggered, reason, devices) where devices is [(path, name)].
+    """
+    import struct
+    btn = (button or "r3").lower()
+    if btn not in INPUT_BTN_MAP:
+        return False, f"unknown button {btn!r}", []
+    code, kind = INPUT_BTN_MAP[btn]
+    if device:
+        cands = [(device, device)]
+    else:
+        cands = find_evdev_devices(kind)
+    if not cands:
+        return False, f"no readable {kind} evdev device found", []
+    fds = {}
+    for path, name in cands:
+        try:
+            fds[os.open(path, os.O_RDONLY | os.O_NONBLOCK)] = (path, name)
+        except OSError:
+            pass
+    if not fds:
+        return False, f"cannot open {kind} evdev device", cands
+    ev_size = struct.calcsize("llHHi")
+    t0 = time.monotonic()
+    try:
+        while True:
+            if stop_file and os.path.exists(stop_file):
+                return False, "stop requested", list(fds.values())
+            if timeout and timeout > 0 and time.monotonic() - t0 >= timeout:
+                return False, f"timed out after {timeout:g}s waiting for {btn}", list(fds.values())
+            try:
+                r, _, _ = select.select(list(fds.keys()), [], [], poll)
+            except (OSError, ValueError):
+                r = []
+            for fd in r:
+                try:
+                    data = os.read(fd, ev_size * 32)
+                except OSError:
+                    continue
+                for off in range(0, len(data) - ev_size + 1, ev_size):
+                    _sec, _usec, typ, ev_code, val = struct.unpack("llHHi", data[off:off + ev_size])
+                    if typ == EV_KEY and ev_code == code and val == 1:
+                        return True, f"{btn} pressed on {fds[fd][1]}", list(fds.values())
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def cmd_input(args):
     """Inject synthetic gamepad/key button presses via evdev (e.g. XBox 360 pad / InputPlumber keyboard)."""
-    import fcntl
     import struct
-    EVIOCGNAME = lambda l: 0x80004506 | (l << 16)
-    EV_SYN, SYN_REPORT, EV_KEY = 0x00, 0x00, 0x01
-    # Map friendly names to Linux input-event-codes.h values + preferred device kind
-    BTN_MAP = {
-        "a": (304, "gamepad"), "south": (304, "gamepad"), "btn_south": (304, "gamepad"),
-        "b": (305, "gamepad"), "east": (305, "gamepad"), "btn_east": (305, "gamepad"),
-        "x": (307, "gamepad"), "north": (307, "gamepad"), "btn_north": (307, "gamepad"),
-        "y": (308, "gamepad"), "west": (308, "gamepad"), "btn_west": (308, "gamepad"),
-        "lb": (310, "gamepad"), "rb": (311, "gamepad"),
-        "select": (314, "gamepad"), "start": (315, "gamepad"), "guide": (316, "gamepad"),
-        "up": (544, "gamepad"), "down": (545, "gamepad"), "left": (546, "gamepad"), "right": (547, "gamepad"),
-        "enter": (28, "keyboard"), "return": (28, "keyboard"), "esc": (1, "keyboard"),
-        "space": (57, "keyboard"), "tab": (15, "keyboard"),
-    }
+    BTN_MAP = INPUT_BTN_MAP
 
     def find_evdev(kind):
-        cands = []
-        for path in sorted(glob.glob("/dev/input/event*")):
-            if not os.access(path, os.W_OK):
-                continue
-            try:
-                fd = os.open(path, os.O_RDONLY)
-                buf = bytearray(256)
-                fcntl.ioctl(fd, EVIOCGNAME(256), buf)
-                os.close(fd)
-                name = buf.split(b"\0", 1)[0].decode(errors="replace")
-            except OSError:
-                continue
-            low = name.lower()
-            if kind == "gamepad" and any(k in low for k in ("x-box", "xbox", "gamepad", "controller", "deck")):
-                cands.append((path, name))
-            elif kind == "keyboard" and "keyboard" in low:
-                cands.append((path, name))
+        cands = find_evdev_devices(kind, want_write=True)
         return cands[0] if cands else (None, None)
 
     def send_key(fd, code, val):
@@ -2134,7 +2209,29 @@ def cmd_snapshot(args):
             write_json(status_path, d)
         except Exception:
             pass
-    upd(state="running")
+    wait_button = getattr(args, "wait_button", None)
+    wait_timeout = float(getattr(args, "wait_timeout", 0) or 0)
+    triggered_at = None
+    if wait_button:
+        upd(state="waiting", wait_button=wait_button, wait_started=time.time())
+        print(f"snapshot {snap_id}: waiting for {wait_button} (right-stick) button press ...", flush=True)
+        ok, reason, devs = wait_for_button(
+            wait_button, timeout=wait_timeout,
+            stop_file=os.path.join(session_dir, "stop"),
+            device=getattr(args, "device", None))
+        if not ok:
+            cancelled = reason == "stop requested"
+            upd(state="cancelled" if cancelled else "error", error=reason,
+                wait_button=wait_button, wait_devices=[p for p, _ in devs],
+                finished=time.time())
+            print(f"snapshot {snap_id}: aborted while waiting: {reason}", flush=True)
+            return 0 if cancelled else 1
+        triggered_at = time.time()
+        print(f"snapshot {snap_id}: triggered ({reason})", flush=True)
+        upd(state="running", wait_button=wait_button, triggered_at=triggered_at,
+            triggered_by=reason, wait_devices=[p for p, _ in devs])
+    else:
+        upd(state="running")
     sampler = None
     try:
         env = resolve_env()
@@ -2168,8 +2265,10 @@ def cmd_snapshot(args):
         write_json(os.path.join(snap_dir, "summary.json"), {
             "snapshot_id": snap_id, "label": label, "seconds": seconds,
             "started": started, "finished": time.time(), "samples": summary,
+            "wait_button": wait_button, "triggered_at": triggered_at,
         })
-        upd(state="done", finished=time.time(), summary=summary)
+        upd(state="done", finished=time.time(), summary=summary,
+            wait_button=wait_button, triggered_at=triggered_at)
     except Exception as e:
         import traceback
         tb = traceback.format_exc()
@@ -2277,6 +2376,12 @@ def main():
     p.add_argument("--seconds", type=int, default=30)
     p.add_argument("--label", default="busy")
     p.add_argument("--appid")
+    p.add_argument("--wait-button", default=None,
+                   help="wait for a gamepad button press (e.g. r3 / right-stick) before capturing")
+    p.add_argument("--wait-timeout", type=float, default=0.0,
+                   help="max seconds to wait for --wait-button (0 = until triggered or session stop)")
+    p.add_argument("--device", default=None,
+                   help="explicit /dev/input/eventN to read the trigger button from")
     p.set_defaults(func=cmd_snapshot)
     p = sub.add_parser("status")
     p.add_argument("--session-dir", required=True)
