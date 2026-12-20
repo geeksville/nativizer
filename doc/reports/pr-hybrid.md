@@ -10,13 +10,14 @@
 
 ### Summary
 
-Port Gungnir's zero-overhead `HYBRID` autotune heuristic into `armada-turnip`'s
+Port [Gungnir's](https://github.com/portaps/Gungnir) (MIT-licensed) zero-overhead `HYBRID` autotune heuristic into `armada-turnip`'s
 `tu_autotune.cc` and make it the default on Adreno A8xx (A6xx/A7xx keep
 `BANDWIDTH`). On A8xx this avoids multi-tile GMEM passes replaying vertex shaders
 per tile or running a serial hardware binning pass, eliminating a large
 (15-40%) frame-time cliff on vertex-heavy multi-tile render passes while leaving
 single-tile passes in GMEM.
 
+Gungnir's reddit post [here](https://www.reddit.com/r/OdinHandheld/comments/1ylxp5p/ocarina_of_time_60_fps_odin_3_max/)
 ### Problem
 
 On Adreno A8xx, Turnip leaves concurrent binning disabled by default. When a
