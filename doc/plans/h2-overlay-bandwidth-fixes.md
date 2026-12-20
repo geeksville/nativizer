@@ -5,6 +5,7 @@
 **Evidence source:** `doc/reports/odin3-stage3-pipeline-audit.md` (§1 item 3, §2, §3 H2, §4 items 4 & 5)
 **Target repo:** `armada-os/armada` (fork `geeksville/armada`; never push/open PRs without explicit user approval — follow `armada/AGENTS.md` strictly)
 **Primary test device:** AYN Odin 3 (`armada@odin3`, SM8750 / Adreno 830, `1080×1920 @ 120 Hz` right-rotated panel, `Armada 20261218.f5af3ab`+, Linux `7.2.6`)
+**Outcome (2026-12-20):** PR #1150 (`geeksville/armada:h2-overlay-bandwidth`, commits `858324c` + `8a7aeb5`) ships **WS1 + WS3** (WS3 renumbered to patch `0012`). **WS2 (preset 2 HUD-width fit) was discarded** from the branch/PR — it changed generic MangoHud layout code for only ~0.69 GB/s preset-2-only extra gain; almost all savings come from WS1 (not scanning out the blank/black overlay placeholder regions). See `doc/reports/h2-overlay-bandwidth.md`.
 
 ---
 
@@ -283,7 +284,7 @@ Do **not** run a full RPM build on every C++ tweak. Build inside a persistent Fe
    - Cleanest full-session test: prepend `export PATH="/var/home/armada/mh-test/bin:$PATH"` in `~/.config/gamescope-session-plus/sessions.d/steam` and restart Game Mode (`systemctl --user restart gamescope-session-plus@steam.service`). Verify `readlink -f /proc/$(pidof mangoapp)/exe` prints `/var/home/armada/mh-test/bin/mangoapp`.
    - For rapid layout iteration without restarting Game Mode, capture `tr '\0' '\n' < /proc/$(pidof mangoapp)/environ`, stop `mangoapp`, and re-launch `~/mh-test/bin/mangoapp` with the exact same `DISPLAY=:0`, `MANGOHUD_CONFIGFILE`, and `GAMESCOPE_WAYLAND_DISPLAY` — then confirm via `/sys/kernel/debug/dri/1/state` that Gamescope re-attaches `plane-1` cleanly.
 6. **Final RPM build verification (mandatory before finishing!):**
-   - Export your MangoHud patch(es) with `git format-patch` (`From: Kevin Hester <kevinh@geeksville.com>`), register them in `packages/mangohud/mangohud.spec` (`Patch12:`, `Patch13:`) and `packages/mangohud/PATCHES.md` (`source: armada`).
+   - Export your MangoHud patch(es) with `git format-patch` (`From: Kevin Hester <kevinh@geeksville.com>`), register each in `packages/mangohud/mangohud.spec` (`Patch12:` etc.) and `packages/mangohud/PATCHES.md` (`source: armada`).
    - Run `packages/build-local.sh mangohud` inside `~/h2-build/armada` on `odin3` and verify a clean `mangohud-0.8.4-1.fc44.armada.aarch64.rpm` builds with zero patch fuzz or errors.
    - If WS1 only edits `system_files/usr/share/gamescope-session-plus/sessions.d/steam`, run `bash -n` and `shellcheck` on it (plus any tests under `armada/tests/`). If Option B touched `packages/gamescope/`, run `packages/build-local.sh gamescope`.
 
