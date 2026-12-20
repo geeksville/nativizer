@@ -85,10 +85,15 @@ run did is in its log: `Vela FSR 4: device prepared by the provider …` when it
 - Every claim must be reproducible with one command and a log in
   `artifacts/runs/<timestamp>/`.
 - No PII (SteamIDs) and no game files in `recon/` or in upstream reports.
-- The **dev base** is `upstream-main` (= upstream `main` `d5088dd`, 0.4.74 + PR #77 OpenGL-over-host-EGL
-  + PR #83 Project Zomboid/Java 11-commit series), so the build script takes it as the base with no
-  `--base` argument. Patches applied on top: `patches/common/` (`0012`–`0016`, 5) and
-  `patches/jvm/` (2).
+- **ALWAYS refresh the base from upstream before any test/build/patch work**
+  (`git -C mac-experiment/machlator fetch upstream && git -C mac-experiment/machlator checkout upstream-main
+  && git -C mac-experiment/machlator merge --ff-only upstream/main`) and rebuild/reinstall
+  `machlator-dev`; then commit the updated gitlink in the superproject. Our 'base' should always
+  stay reasonably current with upstream.
+- The **dev base** is `upstream-main` (= upstream `main` `624cc42`, `v0.5.20-37-g624cc42`, 0.5.20 +
+  37 commits, refreshed from upstream 2026-12-20), so the build script takes it as the base with no
+  `--base` argument. Patches applied on top: `patches/common/` (`0012`–`0017` + `optimize/0001`–`0002`)
+  and `patches/jvm/` (2).
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.

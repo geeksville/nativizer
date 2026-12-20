@@ -89,6 +89,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-20 (later 4): **Machlator submodule refreshed from upstream to `624cc42` (`v0.5.20-37-g624cc42`); standing rule: always update Machlator from upstream before future tests.**
+  - Superproject gitlink updated from `3588441` → `624cc42` (`mac-experiment/machlator` on branch `upstream-main`, clean, up to date with `upstream/main`). `mac-experiment/README.md` dev-base note updated to `624cc42` + `patches/common/` (`0012`–`0017`, `optimize/0001`–`0002`) + `patches/jvm/` (2).
+  - Standing rule recorded in `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `.clinerules/activeContext.md`: always `git -C mac-experiment/machlator fetch upstream && git -C mac-experiment/machlator checkout upstream-main && git -C mac-experiment/machlator merge --ff-only upstream/main`, rebuild/reinstall `machlator-dev`, and commit the updated gitlink before any Machlator build/test/patch work.
+
 - 2026-12-20 (later 3): **Len's Island Phase 1 driver/autotune sweep executed on `odin3` (`doc/plans/lens-optim.md` → Phase 1 Results; `artifacts/perf-capture/phase1-lens-island-ab.json`).**
   - Runs on untouched boot screen, zero input, `--gpu-profile --turnip-trace`: **A0** baseline `20261220-210343-len-s-island` (armada-turnip default: FP `16.25` fps / `stats.pipe` `16.7`; RP#20 33.34 ms/f = 31.96 main, GMEM 3×1920×384; total 60.85 ms/f); **A1** `20261220-213940-len-s-island` (`TU_DEBUG=perf,sysmem`: **FP 22.86 / 23.9 fps (+41–43%)**, RP#20 15.49 = 14.13 main sysmem, RP#2 4.97, RP#18 5.97, total 43.10 ms/f); **A2** `20261220-214151-len-s-island` (`--turnip-driver user:gungnir`, HYBRID: **FP 23.24 / 24.1 fps**, RP#20 14.11 via `multi-tile split sysmem`, RP#2 4.95 + RP#18 5.21 via `multi-tile vertex-heavy sysmem`, 128²/256² `ccu-fit sysmem`, total 42.38 ms/f); **A3** `20261220-214349-len-s-island` (`TU_DEBUG=perf,sysmem,nolrz`: identical to A1 → LRZ ≈ 0 ms); **A4** `20261220-214546-len-s-island` (720p default autotune still picked GMEM for RP#20 2×768×736 26.63 ms → FP 19.86 / 20.9 fps, worse than 1080p sysmem); extra **A4b** `20261220-214758-len-s-island` (720p + `TU_DEBUG=perf,sysmem`: FP 27.26 / 28.5 fps; RP#20 14.21, RP#3 9.95, RP#2 3.14, RP#19 1.24, total 36.08 ms/f).
   - Vertex-vs-fragment split: `RP#3` (10.2 ms) ~100% vertex-bound and `RP#20` (~15 ms sysmem) ~90% vertex/draw-bound (2.25× fewer pixels saves only −0.30 / −1.28 ms); `RP#2` 37% fragment, `RP#19` NGSS 47% fragment; total fragment ~7 ms of the 43.1 ms sysmem frame. **Gates: L1 PASS** (+41–43% FPS at 1080p; `user:gungnir` HYBRID default matches/beats forced sysmem — port HYBRID/multi-tile policy to `armada-turnip`), **L2 PASS** (vertex-bound confirmed; proceed Phase 2 `RP#20` shader dump + `air_lower_memory` non-negative offset / selective loop UBO / `(x*C)/C` fold), **L3 FAIL** (`nolrz` identical to A1 → don't build `tu_lrz.cc:1504` fix), **L4 FAIL as primary** (defer FP16). `driver_cache` active on `odin3` (`VK_DRIVER_FILES` set; `shader_cache/driver_cache/mesa_shader_cache_sf/*` updated 13:41–13:46) — `optimize/0002` works. Device restored (no game process, game-tweaks `user:armada-turnip`, `machlator-tool` restored).
@@ -935,6 +939,13 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `AIR->SPIR-V` cache bumps, magenta clear + no-blend, IR3 push-constant map +
   `read_indirect_draw_args`, Metal reflection traps), and pitfalls (`getenv("")`,
   ObjC array ownership, `pkill -f`).
+- **Always refresh the Machlator submodule from upstream before any test/build/patch work**
+  (`git -C mac-experiment/machlator fetch upstream && git -C mac-experiment/machlator checkout
+  upstream-main && git -C mac-experiment/machlator merge --ff-only upstream/main`), then rebuild/
+  reinstall `machlator-dev` (`mac-experiment/tools/build-machlator.sh --install`) and commit the
+  updated gitlink in the superproject — the 'base' for our changes must stay reasonably current
+  wrt upstream. Current base (2026-12-20): `624cc42` (`v0.5.20-37-g624cc42`). Recorded in
+  `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `mac-experiment/README.md` ground rules.
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
 - **Every new library root under `swapper/native-overrides/` gets a licensing
   `README.md`** (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub` are the

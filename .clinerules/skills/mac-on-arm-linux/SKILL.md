@@ -14,7 +14,14 @@ Not this skill: `target-container-build` (rebuilding Mesa/Wine/Proton on-device)
 ## 1. Architecture & repo conventions (`mac-experiment/`)
 
 - **Submodule stays pristine:** `mac-experiment/machlator` is never edited directly. All changes live as numbered `git format-patch` files in `mac-experiment/patches/<game>/NNNN-<area>-<what>.patch`.
-- **Remotes:** the submodule's **`origin` is our fork (`github.com/geeksville/Machlator`)** and **`upstream` is `github.com/K1rAQu/Machlator`** (set in the superproject's `.gitmodules`, so a fresh clone gets the same). Push work-in-progress branches to `origin`; patches go *upstream* as PRs against `K1rAQu/Machlator`. Re-pinning is `git -C mach-experiment/machlator fetch upstream && git checkout <commit>` (then commit the new gitlink in the superproject). `tools/build-machlator.sh` reads the submodule with `git archive`, so it never touches either remote.
+- **Remotes:** the submodule's **`origin` is our fork (`github.com/geeksville/Machlator`)** and **`upstream` is `github.com/K1rAQu/Machlator`** (set in the superproject's `.gitmodules`, so a fresh clone gets the same). Push work-in-progress branches to `origin`; patches go *upstream* as PRs against `K1rAQu/Machlator`. `tools/build-machlator.sh` reads the submodule with `git archive`, so it never touches either remote.
+- **ALWAYS refresh the base from upstream before any test / build / patch work:** the superproject's 'base' for changes must stay reasonably current wrt upstream. Before building a dev runtime (`tools/build-machlator.sh --install`), running a Machlator perf capture, or authoring/re-exporting a patch series:
+  ```bash
+  git -C mac-experiment/machlator fetch upstream
+  git -C mac-experiment/machlator checkout upstream-main
+  git -C mac-experiment/machlator merge --ff-only upstream/main   # or checkout --detach <upstream commit>
+  ```
+  Then rebuild/reinstall `machlator-dev` so the device uses the fresh base, and commit the updated submodule gitlink in the superproject. Re-pinning an explicit commit is `git -C mach-experiment/machlator checkout <commit>` (then commit the new gitlink). As of 2026-12-20 the dev base is `624cc42` (`v0.5.20-37-g624cc42`).
 - **Two compat tools side by side on the device:** never overwrite Armada's packaged `~/.local/share/Steam/compatibilitytools.d/machlator/`. Install dev builds as `machlator-dev` ("Machlator DEV (macOS arm64)") so A/B comparison in Steam Properties > Compatibility is one click.
 - **Unstripped dev binary:** `tools/build-machlator.sh` builds `linux/out/machlator` **without** `--package` (keeps `.symtab`, ~35 MB) so `machlator+0x…` crash/stall frames symbolize cleanly.
 - **Patch author identity:** upstream patches carry `Kevin Hester <kevinh@geeksville.com>` (git metadata is exempt from PII rules per `.clinerules/privacy-rules.md`). Each patch header must cite the exact log line it answers.
