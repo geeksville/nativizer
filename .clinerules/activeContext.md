@@ -89,6 +89,11 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-20 (later 5): **Track L1 (`armada-turnip` A8xx `HYBRID` autotune) implemented & validated across 3 games on `odin3` (`doc/plans/lens-optim.md`, `artifacts/turnip-l1-hybrid/`).**
+  - Ported Gungnir's `HYBRID` autotune heuristic onto `armada-turnip` (`3cab3758`, patch `0034-tu-autotune-a8xx-hybrid-heuristic.patch` + `PATCHES.md`), defaulting to `HYBRID` only on `info->chip >= 8` (A6xx/A7xx stay on `BANDWIDTH`), sizing CCU-fit from `info->num_ccu * info->props.sysmem_per_ccu_depth_cache_size`, and preserving `TU_AUTOTUNE_ALGO` / `drirc` overrides. Built in Armada's pinned Fedora 44 podman container on `odin3` (`check_flatpak_portable` PASS, `sha256 81c96004…`).
+  - Cross-game validation (`artifacts/turnip-l1-hybrid/validation.json`): **Len's Island** ABBA `16.25/16.31 → 23.26/22.76 FPS` (**+41.3% mean**, `RP#20` `31.97 → 14.14 ms`), `TU_AUTOTUNE_ALGO=bandwidth` control `16.10 FPS` (`RP#20` `31.97 ms`); **Stray** `34.06 → 34.31 FPS` (`29.4 → 29.1 ms/f`, +0.7%); **Valheim** G-buffer `2.91 → 2.43 ms` (−16.5%), GPU `11.7 → 11.2 ms/f`.
+  - Changes left uncommitted on Armada branch `a8xx-hybrid-autotune` in `/tmp/pr-work/armada` per Armada's `AGENTS.md` (not committed/pushed); `odin3` cleaned up (`l1-build` + `~/l1-turnip-build` + temp user driver removed; built `.so` kept in `~/l1-turnip-artifact/`).
+
 - 2026-12-20 (later 4): **Machlator submodule refreshed from upstream to `624cc42` (`v0.5.20-37-g624cc42`); standing rule: always update Machlator from upstream before future tests.**
   - Superproject gitlink updated from `3588441` → `624cc42` (`mac-experiment/machlator` on branch `upstream-main`, clean, up to date with `upstream/main`). `mac-experiment/README.md` dev-base note updated to `624cc42` + `patches/common/` (`0012`–`0017`, `optimize/0001`–`0002`) + `patches/jvm/` (2).
   - Standing rule recorded in `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `.clinerules/activeContext.md`: always `git -C mac-experiment/machlator fetch upstream && git -C mac-experiment/machlator checkout upstream-main && git -C mac-experiment/machlator merge --ff-only upstream/main`, rebuild/reinstall `machlator-dev`, and commit the updated gitlink before any Machlator build/test/patch work.

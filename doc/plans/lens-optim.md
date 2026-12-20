@@ -400,9 +400,14 @@ Write a short Python extractor over the pulled session directories (`A0` = `2026
 
 Validate every change on **Len's Island + Stray (and/or Valheim)** to guarantee cross-game benefit with zero regressions:
 
-#### Track L1 — Turnip A830 Autotune (`HYBRID` / multi-tile GMEM policy)
+#### Track L1 — Turnip A830 Autotune (`HYBRID` / multi-tile GMEM policy) — ✅ IMPLEMENTED & VALIDATED (2026-12-20)
 - **Trigger:** `A1`/`A2` gains **≥ 10% FPS** (≥ 5–6 ms/frame) on Len's Island without regressing Stray (Stray Phase 0 already showed `sysmem` / `gungnir` at +0.5% to +1.1% vs `armada-turnip`).
-- **Action:** Port `HYBRID` autotune (or fix `armada-turnip`'s multi-tile split `LOAD+STORE` / vertex-heavy heuristic) into `armada-turnip` and validate across Len's Island, Stray, and Valheim.
+- **Implementation:** Ported Gungnir's zero-overhead `HYBRID` autotune heuristic onto `armada-turnip` (`Mesa 27.0.0-devel` `3cab3758`, `packages/armada-turnip/patches/0034-tu-autotune-a8xx-hybrid-heuristic.patch` + `PATCHES.md`), staged on Armada branch `a8xx-hybrid-autotune` (`/tmp/pr-work/armada`, unstaged per Armada `AGENTS.md`, copy in `artifacts/turnip-l1-hybrid/0034-tu-autotune-a8xx-hybrid-heuristic.patch`). Defaults to `HYBRID` on `info->chip >= 8` (leaving A6xx/A7xx on `BANDWIDTH`), computes the CCU-fit threshold dynamically from `info->num_ccu * info->props.sysmem_per_ccu_depth_cache_size` (1.5 MiB on A830), and preserves `TU_AUTOTUNE_ALGO` / `drirc` overrides. Built in Armada's pinned Fedora 44 podman container on `odin3` (`check_flatpak_portable` PASS, `sha256 81c96004…`, artifact kept in `~/l1-turnip-artifact/`).
+- **Cross-game validation on `odin3` (`artifacts/turnip-l1-hybrid/validation.json`, 1100 MHz):**
+  - **Len's Island (`1335830`, 1080p boot screen, ABBA):** Stock `armada-turnip` **16.25 / 16.31 FPS** (`61.6 / 61.3 ms/f`, `RP#20 = 31.96–31.98 ms` GMEM) → `HYBRID` **23.26 / 22.76 FPS** (`43.0 / 43.9 ms/f`, `RP#20 = 14.14 ms` sysmem) — **+41.3% mean FPS (+6.73 FPS, −18.0 ms/f)**. Control with `TU_AUTOTUNE_ALGO=bandwidth` on the patched binary reverted cleanly to **16.10 FPS** (`62.1 ms/f`, `RP#20 = 31.97 ms` GMEM), proving the override works and the gain is 100% from `HYBRID`.
+  - **Stray (`1332010`, in-game scene, 100% GPU):** Stock **34.06 FPS** (`29.4 ms/f`, main G-buffer `8.49 ms`) → `HYBRID` **34.31 FPS** (`29.1 ms/f`, main G-buffer `8.36 ms`, `1-tile heavy split gmem` kept in GMEM) — **+0.7% (zero regression)**.
+  - **Valheim (`892970`, 1366×768, ~75–81% GPU):** G-buffer (`1366×768 att=5`, 8.5k draws) dropped **`2.91 → 2.43 ms` (−16.5%)** and GPU frame time **`11.7 → 11.2 ms/f` (−4.3%)**; zero regressions.
+- **Cleanup:** Removed temporary `l1-build` container, `~/l1-turnip-build`, and temporary user driver `~/.local/share/armada/turnip/armada-turnip-hybrid`; `odin3` restored to stock `user:armada-turnip` and clean `/etc/armada/game-tweaks.json`.
 
 #### Track L2 — Machlator AIR→SPIR-V Dynamic-Index & Loop Uniform Codegen
 - **Trigger:** `A4` (720p) confirms `RP#3` (`10 ms`) and/or `RP#20` (`32 ms`) are substantially vertex-bound in the 200-iter `_BendData` loop.
