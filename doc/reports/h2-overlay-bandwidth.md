@@ -117,8 +117,3 @@ Same Valheim build/scene family, GPU 100% at 1100 MHz, 120 Hz.
 - Device `odin3` restored to stock after testing: `~/.config/gamescope-session-plus/sessions.d/steam` removed, stock `/usr/bin/gamescope` + `/usr/bin/mangoapp` running, `mh-dev` container and `~/h2-build*`/`~/mh-test` removed.
 - Armada branch: `geeksville/armada:h2-overlay-bandwidth` (`858324c`, `90faa0d` off `f5af3ab`).
 
-## Open items
-
-- Physical Steam-button QAM / Steam overlay open-close test on `odin3` (visual stutter/flicker check when the real overlay plane replaces the removed blank placeholder). Synthetic Shift+Tab via XTest did not open the Steam overlay. With 4 VIG pipes there is room for game + `mangoapp` + overlay = 3 planes.
-- Item 3 from the audit (`mangoapp` per-frame redraw: ~+90 ms/s CPU, +6-16 extra standalone DRM commits/s under `GAMESCOPE_DISABLE_ASYNC_FLIPS=1`) is untouched; the coalescing fix for that was shelved.
-
