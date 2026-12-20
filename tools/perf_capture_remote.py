@@ -1564,7 +1564,7 @@ def _io_rates(cur, prev, dt):
 
 def make_sample(raw, prev, dt):
     def per_s(a, b):
-        if a is None or b is None:
+        if a is None or b is None or a < b:
             return None
         return (a - b) / dt
 
@@ -1820,6 +1820,119 @@ def summarize_samples(samples):
         "cpu_temp_c_mean": col(lambda s: s.get("cpu_temp_c")),
         "battery_power_w_mean": col(lambda s: s.get("battery_power_w")),
     }
+
+
+def cmd_input(args):
+    """Inject synthetic gamepad/key button presses via evdev (e.g. XBox 360 pad / InputPlumber keyboard)."""
+    import fcntl
+    import struct
+    EVIOCGNAME = lambda l: 0x80004506 | (l << 16)
+    EV_SYN, SYN_REPORT, EV_KEY = 0x00, 0x00, 0x01
+    # Map friendly names to Linux input-event-codes.h values + preferred device kind
+    BTN_MAP = {
+        "a": (304, "gamepad"), "south": (304, "gamepad"), "btn_south": (304, "gamepad"),
+        "b": (305, "gamepad"), "east": (305, "gamepad"), "btn_east": (305, "gamepad"),
+        "x": (307, "gamepad"), "north": (307, "gamepad"), "btn_north": (307, "gamepad"),
+        "y": (308, "gamepad"), "west": (308, "gamepad"), "btn_west": (308, "gamepad"),
+        "lb": (310, "gamepad"), "rb": (311, "gamepad"),
+        "select": (314, "gamepad"), "start": (315, "gamepad"), "guide": (316, "gamepad"),
+        "up": (544, "gamepad"), "down": (545, "gamepad"), "left": (546, "gamepad"), "right": (547, "gamepad"),
+        "enter": (28, "keyboard"), "return": (28, "keyboard"), "esc": (1, "keyboard"),
+        "space": (57, "keyboard"), "tab": (15, "keyboard"),
+    }
+
+    def find_evdev(kind):
+        cands = []
+        for path in sorted(glob.glob("/dev/input/event*")):
+            if not os.access(path, os.W_OK):
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY)
+                buf = bytearray(256)
+                fcntl.ioctl(fd, EVIOCGNAME(256), buf)
+                os.close(fd)
+                name = buf.split(b"\0", 1)[0].decode(errors="replace")
+            except OSError:
+                continue
+            low = name.lower()
+            if kind == "gamepad" and any(k in low for k in ("x-box", "xbox", "gamepad", "controller", "deck")):
+                cands.append((path, name))
+            elif kind == "keyboard" and "keyboard" in low:
+                cands.append((path, name))
+        return cands[0] if cands else (None, None)
+
+    def send_key(fd, code, val):
+        now = time.time()
+        sec = int(now)
+        usec = int((now - sec) * 1_000_000)
+        # struct input_event on 64-bit Linux: timeval (ll), type (H), code (H), value (i)
+        os.write(fd, struct.pack("llHHi", sec, usec, EV_KEY, code, val))
+        os.write(fd, struct.pack("llHHi", sec, usec, EV_SYN, SYN_REPORT, 0))
+
+    steps = []
+    # Support --script "sleep:8,press:a:12:1.0" or simple --button a --count N --interval 1.0 --delay 0
+    if args.script:
+        for tok in args.script.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            parts = tok.split(":")
+            op = parts[0].lower()
+            if op == "sleep" and len(parts) >= 2:
+                steps.append(("sleep", float(parts[1])))
+            elif op == "press" and len(parts) >= 2:
+                btn = parts[1].lower()
+                cnt = int(parts[2]) if len(parts) >= 3 else 1
+                iv = float(parts[3]) if len(parts) >= 4 else 1.0
+                hold = float(parts[4]) if len(parts) >= 5 else 0.08
+                steps.append(("press", btn, cnt, iv, hold))
+    else:
+        if args.delay and args.delay > 0:
+            steps.append(("sleep", float(args.delay)))
+        steps.append(("press", (args.button or "a").lower(), int(args.count or 1),
+                      float(args.interval or 1.0), float(args.hold or 0.08)))
+
+    fds = {}
+    used = {}
+    sent = 0
+    try:
+        for st in steps:
+            if st[0] == "sleep":
+                time.sleep(st[1])
+                continue
+            _, btn, cnt, iv, hold = st
+            if btn not in BTN_MAP:
+                print(json.dumps({"ok": False, "error": f"unknown button {btn!r}", "known": sorted(BTN_MAP)}))
+                return 2
+            code, kind = BTN_MAP[btn]
+            if args.device:
+                dev_path, dev_name = args.device, args.device
+            else:
+                if kind not in used:
+                    dev_path, dev_name = find_evdev(kind)
+                    if not dev_path:
+                        print(json.dumps({"ok": False, "error": f"no writable {kind} evdev device found"}))
+                        return 1
+                    used[kind] = (dev_path, dev_name)
+                dev_path, dev_name = used[kind]
+            if dev_path not in fds:
+                fds[dev_path] = os.open(dev_path, os.O_WRONLY)
+            fd = fds[dev_path]
+            for i in range(cnt):
+                send_key(fd, code, 1)
+                time.sleep(hold)
+                send_key(fd, code, 0)
+                sent += 1
+                if i + 1 < cnt and iv > hold:
+                    time.sleep(iv - hold)
+    finally:
+        for fd in fds.values():
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    print(json.dumps({"ok": True, "sent": sent, "devices": used}))
+    return 0
 
 
 def cmd_tweak(args):
@@ -2121,6 +2234,15 @@ def cmd_status(args):
 def main():
     ap = argparse.ArgumentParser(description="Device-side perf capture helper")
     sub = ap.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("input")
+    p.add_argument("--button", default="a")
+    p.add_argument("--count", type=int, default=1)
+    p.add_argument("--interval", type=float, default=1.0)
+    p.add_argument("--hold", type=float, default=0.08)
+    p.add_argument("--delay", type=float, default=0.0)
+    p.add_argument("--script", default=None)
+    p.add_argument("--device", default=None)
+    p.set_defaults(func=cmd_input)
     p = sub.add_parser("tweak")
     p.add_argument("--session-dir", required=True)
     p.add_argument("--appid")

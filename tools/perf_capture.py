@@ -172,6 +172,30 @@ def resolve_app(rem, query):
     return rem.run_helper(root_script, ["resolve", "--app", query], timeout=60)
 
 
+def cmd_input(args):
+    host = args.host or DEFAULT_HOST
+    active = load_active()
+    if active and (not args.host):
+        host = active["host"]
+    rem = Remote(host)
+    remote_script = (active or {}).get("remote_script") or os.path.join(rem.root, "perf_capture_remote.py")
+    ssh_run(host, f"mkdir -p {q(os.path.dirname(remote_script))}", timeout=30)
+    rem.deploy_script(remote_script)
+    cli = ["input"]
+    if args.script:
+        cli += ["--script", args.script]
+    else:
+        cli += ["--button", args.button, "--count", str(args.count),
+                "--interval", str(args.interval), "--hold", str(args.hold),
+                "--delay", str(args.delay)]
+    if args.device:
+        cli += ["--device", args.device]
+    timeout = max(60, int(args.delay + args.count * args.interval + 30))
+    res = rem.run_helper(remote_script, cli, timeout=timeout)
+    print(json.dumps(res))
+    return 0 if res.get("ok") else 1
+
+
 def cmd_resolve(args):
     host = args.host or DEFAULT_HOST
     rem = Remote(host)
@@ -1284,6 +1308,16 @@ def print_report_brief(summary, local_dir):
 def main():
     ap = argparse.ArgumentParser(description="Capture generic Steam-game performance data on a remote target")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("input", help="send scripted gamepad/key button presses on the target (e.g. skip menus to gameplay)")
+    p.add_argument("--host", default=None)
+    p.add_argument("--button", default="a", help="button name: a/b/x/y/start/select/up/down/left/right/enter/space/esc")
+    p.add_argument("--count", type=int, default=1, help="number of presses")
+    p.add_argument("--interval", type=float, default=1.0, help="seconds between press starts")
+    p.add_argument("--hold", type=float, default=0.08, help="button hold duration in seconds")
+    p.add_argument("--delay", type=float, default=0.0, help="initial sleep before first press")
+    p.add_argument("--script", default=None, help="comma-separated sequence, e.g. 'sleep:10,press:a:15:1.0'")
+    p.add_argument("--device", default=None, help="explicit /dev/input/eventN path")
+    p.set_defaults(func=cmd_input)
     p = sub.add_parser("resolve", help="resolve a Steam game name/appid on the target")
     p.add_argument("--app", required=True)
     p.add_argument("--host", default=DEFAULT_HOST)
