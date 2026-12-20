@@ -1,8 +1,8 @@
 # PR draft: `feat(armada-turnip): add A8xx HYBRID autotune heuristic`
 
-- **Branch:** `geeksville/armada:a8xx-hybrid-autotune` (local `/tmp/pr-work/armada`, branch `a8xx-hybrid-autotune`, based on `armada-os/armada:main` at `f5af3ab`).
-- **Changes:** new `packages/armada-turnip/patches/0034-tu-autotune-a8xx-hybrid-heuristic.patch` (118 insertions, 1 deletion, `tu_autotune.cc` only) and one `PATCHES.md` entry.
-- **Status:** left uncommitted in the working tree per Armada's `AGENTS.md`; commit and push to the `geeksville/armada` fork before opening the PR.
+- **Branch:** `geeksville/armada:a8xx-hybrid-autotune` at `09e6fa15`, based on `armada-os/armada:main` at `89b95eb`; the working tree is the `armada/` submodule of this repo.
+- **Changes:** new `packages/armada-turnip/patches/0034-tu-autotune-a8xx-hybrid-heuristic.patch` (118 insertions, 1 deletion in `tu_autotune.cc`) and one `PATCHES.md` entry (commit `09e6fa15`).
+- **Status:** pushed to the fork; open the PR at https://github.com/geeksville/armada/pull/new/a8xx-hybrid-autotune against `armada-os/armada:main`.
 
 ---
 
@@ -165,7 +165,7 @@ No regressions were measured in any tested title; GPU-bound runs stayed at
 - [x] Tested on AYN Odin 3 (Adreno 830): Len's Island (ABBA + override control),
       Stray, Valheim, Enshrouded
 - [x] `TU_AUTOTUNE_ALGO=bandwidth` restores stock decisions on A8xx
-- [ ] Commit `0034-tu-autotune-a8xx-hybrid-heuristic.patch` + `PATCHES.md` on
-      `geeksville/armada:a8xx-hybrid-autotune` and open PR against
-      `armada-os/armada:main` (human, per `AGENTS.md`)
+- [x] Committed `0034-tu-autotune-a8xx-hybrid-heuristic.patch` + `PATCHES.md` on
+      `geeksville/armada:a8xx-hybrid-autotune` (`09e6fa15`)
+- [ ] Open PR against `armada-os/armada:main`
 

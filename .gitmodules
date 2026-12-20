@@ -1,3 +1,6 @@
 [submodule "mac-experiment/machlator"]
 	path = mac-experiment/machlator
 	url = https://github.com/geeksville/Machlator.git
+[submodule "armada"]
+	path = armada
+	url = https://github.com/geeksville/armada.git

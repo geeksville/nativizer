@@ -89,6 +89,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-20 (later 7): **Armada working tree moved into the `armada/` submodule; `a8xx-hybrid-autotune` committed and pushed to `geeksville/armada`.**
+  - Added the `armada/` submodule (`origin` = `https://github.com/geeksville/armada.git` fork, `upstream` = `https://github.com/armada-os/armada.git`), checked out on branch `a8xx-hybrid-autotune` at `09e6fa15` (rebased onto `armada-os/armada` main `89b95eb`): commit `feat(armada-turnip): add A8xx HYBRID autotune heuristic` adds `packages/armada-turnip/patches/0034-tu-autotune-a8xx-hybrid-heuristic.patch` and the `PATCHES.md` entry; pushed to `geeksville/armada:a8xx-hybrid-autotune`. PR draft: `doc/reports/pr-hybrid.md`.
+  - Replaced the `/tmp/pr-work/armada` working tree (removed); updated references in `doc/plans/lens-optim.md`, `doc/reports/pr-hybrid.md` and this file. `/tmp/pr-work/gamescope` and `/tmp/pr-work/MangoHud` are untouched.
+
 - 2026-12-20 (later 6): **`perf_capture.py` gains player-triggered `--wait-to-capture` (right-stick R3) and Enshrouded A/B validated.**
   - `tools/perf_capture.py snapshot --wait-to-capture [--wait-button r3] [--wait-timeout N]` makes the device-side snapshot wait in `state=waiting` until the controller's right-stick button (`BTN_THUMBR` = 318; evdev on all readable gamepad nodes) is pressed, then captures. `tools/perf_capture_remote.py` adds `wait_for_button()` + `r3`/`right-stick`/`l3`/`left-stick` input names; `stop` cancels a waiting snapshot (`state=cancelled`). Documented in `.clinerules/skills/perf-capture/SKILL.md`; locally tested with FIFO events and validated live on `odin3` (waiting → injected R3 → running → done).
   - **Enshrouded (`1203620`, 1920×1080, `droiddeck-proton 11.0-100` + FEX/wine, GPU 100% @1100 MHz)** A/B with user-triggered snapshots: stock `armada-turnip` (`20261220-224621-enshrouded`, attached) **22.10 FPS** `stats.pipe` / DRM flips **21.67/s** / `game_gpu` 987.0 ms/s / CPU 3.90c / RSS 2258 MB vs patched `armada-turnip-hybrid` (`20261220-224905-enshrouded`, fresh relaunch) **24.35 FPS** / flips **22.14/s** / `game_gpu` 1002.2 ms/s / CPU 3.99c / RSS 3022 MB → **+10.2% `stats.pipe` FPS, +2.2% DRM flips** (conservative read; RSS/scene difference caveat, no `u_trace`). Results added to the Track L1 cross-game table in `doc/plans/lens-optim.md` and `artifacts/turnip-l1-hybrid/validation.json`.
@@ -96,7 +100,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 - 2026-12-20 (later 5): **Track L1 (`armada-turnip` A8xx `HYBRID` autotune) implemented & validated across 3 games on `odin3` (`doc/plans/lens-optim.md`, `artifacts/turnip-l1-hybrid/`).**
   - Ported Gungnir's `HYBRID` autotune heuristic onto `armada-turnip` (`3cab3758`, patch `0034-tu-autotune-a8xx-hybrid-heuristic.patch` + `PATCHES.md`), defaulting to `HYBRID` only on `info->chip >= 8` (A6xx/A7xx stay on `BANDWIDTH`), sizing CCU-fit from `info->num_ccu * info->props.sysmem_per_ccu_depth_cache_size`, and preserving `TU_AUTOTUNE_ALGO` / `drirc` overrides. Built in Armada's pinned Fedora 44 podman container on `odin3` (`check_flatpak_portable` PASS, `sha256 81c96004…`).
   - Cross-game validation (`artifacts/turnip-l1-hybrid/validation.json`): **Len's Island** ABBA `16.25/16.31 → 23.26/22.76 FPS` (**+41.3% mean**, `RP#20` `31.97 → 14.14 ms`), `TU_AUTOTUNE_ALGO=bandwidth` control `16.10 FPS` (`RP#20` `31.97 ms`); **Stray** `34.06 → 34.31 FPS` (`29.4 → 29.1 ms/f`, +0.7%); **Valheim** G-buffer `2.91 → 2.43 ms` (−16.5%), GPU `11.7 → 11.2 ms/f`.
-  - Changes left uncommitted on Armada branch `a8xx-hybrid-autotune` in `/tmp/pr-work/armada` per Armada's `AGENTS.md` (not committed/pushed); `odin3` cleaned up (`l1-build` + `~/l1-turnip-build` + temp user driver removed; built `.so` kept in `~/l1-turnip-artifact/`).
+  - Armada branch `a8xx-hybrid-autotune` committed (`09e6fa15`) and pushed to `geeksville/armada` (rebased on `armada-os/armada` `89b95eb`); the working tree is now the `armada/` submodule in this repo. `odin3` cleaned up (`l1-build` + `~/l1-turnip-build` + temp user driver removed; built `.so` kept in `~/l1-turnip-artifact/`).
 
 - 2026-12-20 (later 4): **Machlator submodule refreshed from upstream to `624cc42` (`v0.5.20-37-g624cc42`); standing rule: always update Machlator from upstream before future tests.**
   - Superproject gitlink updated from `3588441` → `624cc42` (`mac-experiment/machlator` on branch `upstream-main`, clean, up to date with `upstream/main`). `mac-experiment/README.md` dev-base note updated to `624cc42` + `patches/common/` (`0012`–`0017`, `optimize/0001`–`0002`) + `patches/jvm/` (2).
@@ -955,6 +959,14 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   updated gitlink in the superproject — the 'base' for our changes must stay reasonably current
   wrt upstream. Current base (2026-12-20): `624cc42` (`v0.5.20-37-g624cc42`). Recorded in
   `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `mac-experiment/README.md` ground rules.
+- **Armada OS PR work lives in the `armada/` submodule** (`origin` =
+  `https://github.com/geeksville/armada.git` fork, `upstream` =
+  `https://github.com/armada-os/armada.git`). Push work-in-progress/PR branches to
+  `origin` (`geeksville/armada`) and open PRs against `armada-os/armada:main`; the
+  old `/tmp/pr-work/armada` scratch tree is retired. Armada's `AGENTS.md` still
+  applies (human commits/pushes unless explicitly requested; patch files are
+  `git format-patch` output with `From: Kevin Hester <kevinh@geeksville.com>`;
+  ASCII-only comments/docs; update `PATCHES.md` per patch).
 - **`just` is the task runner** (`Justfile` at the repo root; `just --list`). `just test` is the pre-commit gate; `just run-n-intel`/`run-n-swapped` drive the real depot on Intel; the target recipes are `target-check`, `target-java`, `target-sim`, `target-launcher`, `target-game` (plus `run-n-arm` as the old name), all backed by `tools/target/target.sh` against `TARGET_HOST` (default `frame`), with `TARGET_LOCAL=1` for qemu in this container. Keep the recipes thin and the real logic in `bin/`, `tools/target/` and `swapper/`.
 - **Every new library root under `swapper/native-overrides/` gets a licensing
   `README.md`** (`libgdx`, `lwjgl`, `steamworks4j`, `steam-stub` are the
