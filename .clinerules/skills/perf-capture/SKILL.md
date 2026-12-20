@@ -74,10 +74,18 @@ Not this skill:
 | Command | What it does |
 | --- | --- |
 | `resolve --app NAME\|ID` | Scan the target's Steam libraries (`libraryfolders.vdf` + `appmanifest_*.acf`) and print appid/name/build/install dir. |
-| `start --app NAME\|ID [--attach] [--wait N]` | Create `~/nativizer/perf/<utc>-<slug>/`, copy the helper + `meta.json`, write initial `context.json`, start the detached 1 Hz logger (`systemd-run --user`, falling back to `nohup setsid`), and (unless `--attach`) run `steam -applaunch <appid>` with `DISPLAY`/`XDG_RUNTIME_DIR` from gamescope. |
+| `start --app NAME\|ID [--attach] [--wait N] [--gpu-profile] [--turnip-trace] [--env K=V] [--turnip-driver NAME]` | Create `~/nativizer/perf/<utc>-<slug>/`, copy the helper + `meta.json`, optionally apply temporary per-appid overrides to `/etc/armada/game-tweaks.json` (backed up and auto-restored on `stop`), write initial `context.json`, start the detached 1 Hz logger (`systemd-run --user`, falling back to `nohup setsid`), and (unless `--attach`) run `steam -applaunch <appid>` with `DISPLAY`/`XDG_RUNTIME_DIR` from gamescope. |
 | `status [--session ID] [--json]` | Show logger state/sample count, live game pids/stack, focus/fps-limit/HDR atoms, latest sample metrics, and snapshots. |
-| `snapshot [--label L] [--seconds N] [--wait]` | Capture a deep snapshot: `context.json`, `dump_start.json`/`dump_end.json`, `samples.ndjson`, `logs/` (dmesg, journal, Steam/FEX/Proton/Machlator logs), in `snapshots/<utc>-<label>/`. |
-| `stop [--wait N] [--cleanup-remote]` | Touch `stop`, wait for logger/snapshots, run final log capture, `tar` the session back, build `report.md`/`summary.json`. Remote session is kept unless `--cleanup-remote`. |
+| `snapshot [--label L] [--seconds N] [--wait]` | Capture a deep snapshot: `context.json`, `dump_start.json`/`dump_end.json`, `samples.ndjson`, `logs/` (dmesg, journal, Steam/FEX/Proton/Machlator logs, plus `mesa_gpu_trace.txt` when `--turnip-trace` is active), in `snapshots/<utc>-<label>/`. |
+| `stop [--wait N] [--cleanup-remote]` | Touch `stop`, wait for logger/snapshots, run final log capture, restore `/etc/armada/game-tweaks.json` if modified, drop any raw `mesa_gpu_trace.log`, `tar` the session back, build `report.md`/`summary.json`. Remote session is kept unless `--cleanup-remote`. |
+
+### Optional GPU-deep-dive flags on `start`
+
+When a baseline capture shows a game is GPU-bound (~1000 ms/s), re-run `start` with:
+
+- `--gpu-profile`: temporarily sets `MACHLATOR_PERF_DIAG=1` for that appid in `/etc/armada/game-tweaks.json` (restored on `stop`). Machlator then logs sampled per-pass/per-RT GPU timestamps (`GPU profile`, `GPU top`, `GPU rt`), `VK_KHR_pipeline_executable_properties` `ir3` stats (`mwpc`, `ru`, `hru`, `ic`, `pic`, `sc`/`lc` spills), and saves `shader_cache/hot_pipelines.txt` so a *second* `--gpu-profile` run automatically dumps full `IR3` assembly for the hottest render/compute pipelines.
+- `--turnip-trace`: temporarily sets `TU_DEBUG=perf`, `MESA_GPU_TRACES=print`, `TU_GPU_TRACEPOINT=-all,render_pass`, and `MESA_GPU_TRACEFILE=<session>/mesa_gpu_trace.log` (works for **all** Vulkan games — Proton/DXVK/vkd3d-proton, native, and Machlator). Snapshots capture a bounded tail as `logs/mesa_gpu_trace.txt` and `report.md` summarizes GMEM vs sysmem passes, timed ms, UBWC status, and LRZ disable reasons (`lrzDisableReason`, `lrzWriteDisableReason`). Note: the raw trace grows ~1–2 MB/s; `stop` deletes it before tarring.
+- `--env KEY=VAL` (repeatable; `KEY=` removes) and `--turnip-driver NAME` (e.g. `stable`, `user:armada-turnip`, `user:gungnir`): temporary zero-code A/B overrides (e.g. `--env TU_DEBUG=sysmem`, `--env TU_DEBUG=gmem`, `--env TU_AUTOTUNE_ALGO=profiled`), auto-restored on `stop`.
 
 The active session is remembered in `artifacts/perf-capture/.active_session.json`,
 so `status`, `snapshot` and `stop` need no `--session`. Pass `--session ID` to
@@ -286,6 +294,10 @@ Combine the GPU fraction with CPU cores (`game.cpu_cores`, top threads):
 
 ## Pitfalls / rules learned
 
+- **`gamescope` `stats.pipe` FPS is inflated when MangoHud is visible (without overlay coalescing).**
+  Because `mangoapp` commits standalone DRM overlay flips and stock `gamescope` counts every commit in `stats.pipe`, `stats_fps` and `flips_per_s` can over-report true game FPS by **+9 to +20 FPS** on GPU-bound games (e.g. Stray `tu_gmem`: `stats.pipe` reported 45.0 FPS while Machlator `Frame pacing` / `Present frame #` was actually **25.13 FPS**; default sysmem was **32.9–33.4 FPS** while `stats.pipe` read 42.4–43.5 FPS). `report.md` now flags this automatically whenever Machlator's `Frame pacing` FPS disagrees with `stats.pipe` by >2.5 FPS. For accurate FPS comparisons on any game, prefer the runtime's own present counter (`Frame pacing` / `Present frame #`, DXVK/vkd3d HUD log, or `nativizer`) or set MangoHud to hidden (`no_display`).
+- **System `vulkaninfo` can disagree with the game's actual Vulkan ICD.** Armada's `armada-game-launch` overrides `VK_DRIVER_FILES` per game (e.g. `user:armada-turnip` Mesa 27.0.0-devel while system `vulkaninfo` reports Mesa 26.3.1). Always check `Game-mapped Vulkan/Turnip libs` and Machlator's `Driver [system]:` line in `report.md`, not just the host `vulkaninfo` block.
+- **Machlator `hot_pipelines.txt` IR3 dumps take two `--gpu-profile` runs:** the first run records the hottest render/compute pipelines into `<compatdata>/machlator/shader_cache/hot_pipelines.txt` and dumps their `.air.bc`/`.spv`; the second `--gpu-profile` run recompiles those hot pipelines with `VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR` and logs full `IR3` assembly + `mwpc`/`ru`/`hru`/`pic`/`sc`/`lc` stats.
 - **`stats.pipe` is a FIFO with one data stream shared among readers.** Only
   the logger reads it; it writes `stats.json` for snapshots. Do not run
   `cat stats.pipe` or another reader during a session — you will steal lines

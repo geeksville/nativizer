@@ -204,6 +204,27 @@ def cmd_start(args):
     }
     ssh_run(host, f"mkdir -p {q(session_dir)}", timeout=30)
     rem.deploy_script(remote_script)
+    extra_env = list(getattr(args, "env", None) or [])
+    if getattr(args, "gpu_profile", False):
+        extra_env.append("MACHLATOR_PERF_DIAG=1")
+    if getattr(args, "turnip_trace", False):
+        trace_file = os.path.join(session_dir, "mesa_gpu_trace.log")
+        extra_env.extend([
+            "TU_DEBUG=perf",
+            "MESA_GPU_TRACES=print",
+            "TU_GPU_TRACEPOINT=-all,render_pass",
+            f"MESA_GPU_TRACEFILE={trace_file}",
+        ])
+    turnip_driver = getattr(args, "turnip_driver", None)
+    tweaks_applied = None
+    if extra_env or turnip_driver is not None:
+        tweak_args = ["tweak", "--session-dir", session_dir, "--appid", appid]
+        for kv in extra_env:
+            tweak_args.extend(["--env", kv])
+        if turnip_driver is not None:
+            tweak_args.extend(["--turnip-driver", turnip_driver])
+        tweaks_applied = rem.run_helper(remote_script, tweak_args, timeout=60)
+    meta["tweaks_applied"] = tweaks_applied
     write_remote_file(host, os.path.join(session_dir, "meta.json"), json.dumps(meta, indent=1))
     # initial device / steam context (fast; logs are collected at snapshot/stop)
     try:
@@ -403,6 +424,14 @@ def cmd_stop(args):
         rem.run_helper(remote_script, ["logs", "--session-dir", session_dir], timeout=90)
     except Exception as e:
         print(f"WARN: final logs capture failed: {e}", file=sys.stderr)
+    try:
+        restored = rem.run_helper(remote_script, ["tweak", "--session-dir", session_dir, "--restore"], timeout=60)
+        if restored.get("restored"):
+            print("restored /etc/armada/game-tweaks.json")
+    except Exception as e:
+        print(f"WARN: restore game-tweaks failed: {e}", file=sys.stderr)
+    # Remove any large raw u_trace log in the session root before tarring (the bounded tail is in logs/mesa_gpu_trace.txt).
+    ssh_run(host, f"rm -f {q(os.path.join(session_dir, 'mesa_gpu_trace.log'))}", timeout=30)
     print("pulling session artifacts ...")
     r = ssh_run(host, f"tar -czf - -C {q(rem.root)} {q(sid)}", timeout=240)
     if r.returncode != 0:
@@ -595,6 +624,137 @@ def extract_driver(ctx):
     }
 
 
+def parse_machlator_perf(logs_dir):
+    """Extract the latest Machlator GPU profile / RT / barrier / LRZ / shader stats."""
+    logs_dir = Path(logs_dir)
+    path = logs_dir / "machlator_run.log"
+    if not path.is_file():
+        return None
+    lines = path.read_text(errors="replace").splitlines()
+    out = {"frame_pacing": None, "frame_pacing_fps": None, "frame_pacing_gpu_ms": None,
+           "driver_line": None, "gpu_timing": None, "gpu_profile": None,
+           "gpu_top": [], "gpu_rt": [], "driver_stats": [], "mesa_warnings": [],
+           "waits_passes": None, "barriers": None, "lrz_stencil": None, "visibility": None}
+    for line in lines:
+        if "Driver [system]:" in line or "Driver [" in line and "driverVersion=" in line:
+            out["driver_line"] = line.split("] ", 2)[-1]
+        elif "Frame pacing " in line:
+            fp = line.split("] ", 2)[-1]
+            out["frame_pacing"] = fp
+            m_fps = re.search(r"\((\d+(?:\.\d+)?) fps", fp)
+            if m_fps:
+                out["frame_pacing_fps"] = float(m_fps.group(1))
+            m_gpu = re.search(r"GPU busy \d+% \((\d+(?:\.\d+)?) ms/frame", fp)
+            if m_gpu:
+                out["frame_pacing_gpu_ms"] = float(m_gpu.group(1))
+        elif "Waits/passes " in line:
+            out["waits_passes"] = line.split("] ", 2)[-1]
+        elif "Barriers 10" in line:
+            out["barriers"] = line.split("] ", 2)[-1]
+        elif "LRZ stencil 10" in line:
+            out["lrz_stencil"] = line.split("] ", 2)[-1]
+        elif "Visibility results 10" in line:
+            out["visibility"] = line.split("] ", 2)[-1]
+        elif "GPU timing " in line:
+            out["gpu_timing"] = line.split("] ", 2)[-1]
+            out["gpu_top"] = []
+            out["gpu_rt"] = []
+        elif "GPU profile per frame:" in line:
+            out["gpu_profile"] = line.split("] ", 2)[-1]
+        elif "  GPU top " in line:
+            out["gpu_top"].append(line.split("] ", 2)[-1].strip())
+        elif "  GPU rt " in line:
+            out["gpu_rt"].append(line.split("] ", 2)[-1].strip())
+        elif ("driver stats " in line or "IR dump " in line) and "mwpc=" in line:
+            if len(out["driver_stats"]) < 24:
+                out["driver_stats"].append(line.split("] ", 2)[-1].strip())
+        elif "[I/MLR_MESA]   " in line and " x TU:" in line:
+            if len(out["mesa_warnings"]) < 12:
+                out["mesa_warnings"].append(line.split("] ", 2)[-1].strip())
+    if not any(out.values()):
+        return None
+    return out
+
+
+def parse_turnip_trace(logs_dir):
+    """Summarize Mesa/Turnip u_trace start_render_pass / end_render_pass records."""
+    path = Path(logs_dir) / "mesa_gpu_trace.txt"
+    if not path.is_file():
+        return None
+    lines = path.read_text(errors="replace").splitlines()
+    start_ns = None
+    start_key = ""
+    passes = {}
+    total_passes = 0
+    gmem_passes = 0
+    sysmem_passes = 0
+    total_ns = 0
+    gmem_ns = 0
+    sysmem_ns = 0
+
+    def field(s, name):
+        pat = name + "="
+        b = s.find(pat)
+        if b < 0:
+            return ""
+        b += len(pat)
+        e = s.find(",", b)
+        return s[b:] if e < 0 else s[b:e]
+
+    def line_ns(s):
+        m = re.match(r"^\s*(\d{10,})", s)
+        return int(m.group(1)) if m else None
+
+    for line in lines:
+        if ": start_render_pass " in line:
+            start_ns = line_ns(line)
+            start_key = (f"{field(line, 'width')}x{field(line, 'height')} att={field(line, 'attachment_count')} "
+                         f"depth={field(line, 'hasDepth')} B/px={field(line, 'clearCPP')}/"
+                         f"{field(line, 'loadCPP')}/{field(line, 'storeCPP')} ubwc={field(line, 'ubwc')}")
+        elif ": end_render_pass " in line:
+            end_ns = line_ns(line)
+            tiled = field(line, "tiledRender") == "true"
+            reason = field(line, "forceRenderModeReason")
+            lrz = field(line, "lrz")
+            lrz_off = field(line, "lrzDisableReason")
+            lrz_w_off = field(line, "lrzWriteDisableReason")
+            draws = int(field(line, "drawCount") or "0")
+            key = (f"{start_key or '?'} | {'GMEM' if tiled else 'sysmem'}"
+                   + (f" ({reason})" if reason else "")
+                   + f" | LRZ={lrz}"
+                   + (f" off={lrz_off}" if lrz_off else "")
+                   + (f" w_off={lrz_w_off}" if lrz_w_off else ""))
+            rec = passes.setdefault(key, {"count": 0, "draws": 0, "gpu_ns": 0, "tiled": tiled})
+            rec["count"] += 1
+            rec["draws"] += draws
+            total_passes += 1
+            if tiled:
+                gmem_passes += 1
+            else:
+                sysmem_passes += 1
+            if start_ns is not None and end_ns is not None and 0 < end_ns - start_ns < 1_000_000_000:
+                dt = end_ns - start_ns
+                rec["gpu_ns"] += dt
+                total_ns += dt
+                if tiled:
+                    gmem_ns += dt
+                else:
+                    sysmem_ns += dt
+            start_ns = None
+            start_key = ""
+    if total_passes == 0:
+        return None
+    top = sorted(passes.items(), key=lambda kv: kv[1]["gpu_ns"], reverse=True)[:15]
+    return {
+        "total_passes": total_passes, "gmem_passes": gmem_passes, "sysmem_passes": sysmem_passes,
+        "total_ms": total_ns / 1e6, "gmem_ms": gmem_ns / 1e6, "sysmem_ms": sysmem_ns / 1e6,
+        "top_kinds": [{"key": k, "count": v["count"], "draws": v["draws"],
+                       "total_ms": v["gpu_ns"] / 1e6,
+                       "avg_ms": (v["gpu_ns"] / 1e6 / v["count"]) if v["count"] else 0.0}
+                      for k, v in top],
+    }
+
+
 def read_log_warnings(logs_dir):
     logs_dir = Path(logs_dir)
     out = {"dmesg_count": 0, "dmesg_lines": [], "journal_count": 0, "journal_lines": [], "files": []}
@@ -682,7 +842,7 @@ def metric_mean(metrics, key):
     return b.get("mean") if isinstance(b, dict) else None
 
 
-def compute_hints(meta, ctx, metrics, stack, planes, crtc, residency, warnings):
+def compute_hints(meta, ctx, metrics, stack, planes, crtc, residency, warnings, mach_perf=None):
     hints = []
     fps = metric_mean(metrics, "fps")
     flips = metric_mean(metrics, "flips_per_s")
@@ -703,6 +863,12 @@ def compute_hints(meta, ctx, metrics, stack, planes, crtc, residency, warnings):
     if fps is not None:
         hints.append(f"Frame rate: {fps:.1f} FPS mean (min {metrics['fps']['min']:.1f}, max {metrics['fps']['max']:.1f}); "
                      f"DRM flips/s mean {fmt_num(flips, 1)}.")
+    real_fps = (mach_perf or {}).get("frame_pacing_fps")
+    if isinstance(real_fps, (int, float)) and isinstance(fps, (int, float)) and fps - real_fps > 2.5:
+        hints.append(f"CAVEAT: gamescope stats.pipe ({fps:.1f} FPS) over-reports true game present rate "
+                     f"({real_fps:.2f} FPS in Machlator Frame pacing, +{fps - real_fps:.1f} FPS) because "
+                     f"mangoapp's standalone DRM overlay commits are counted by gamescope; trust the game/runtime FPS "
+                     f"counter or turn MangoHud off when comparing FPS.")
     if isinstance(game_gpu, (int, float)):
         frac = game_gpu / 10.0
         hints.append(f"Game GPU work: {game_gpu:.1f} ms/s = {frac:.1f}% of wall time "
@@ -789,21 +955,25 @@ def analyze_snapshot(snap_dir, meta, session_ctx):
                 break
     game_exec = {}
     if main_proc:
+        maps_libs = main_proc.get("maps_libs") or []
         game_exec = {
             "pid": main_proc.get("pid"), "comm": main_proc.get("comm"),
             "exe": main_proc.get("exe"), "cmdline": main_proc.get("cmdline"),
             "env": main_proc.get("environ_filtered"),
-            "maps_count": len(main_proc.get("maps_libs") or []),
+            "maps_count": len(maps_libs),
+            "vulkan_icds": [m for m in maps_libs if "vulkan" in m.lower() or "freedreno" in m.lower()][:6],
             "drm_clients": main_proc.get("drm_clients"),
         }
     driver = extract_driver(ctx)
     warnings = read_log_warnings(snap_dir / "logs")
+    mach_perf = parse_machlator_perf(snap_dir / "logs")
+    tu_trace = parse_turnip_trace(snap_dir / "logs")
     residency = trans_residency(start.get("trans_stat"), end.get("trans_stat"))
     planes = end.get("planes") or start.get("planes") or []
     crtc = end.get("crtc_state_parsed") or start.get("crtc_state_parsed") or {}
     ic = end.get("interconnect_parsed") or start.get("interconnect_parsed") or {}
     fex = fex_summary(ctx)
-    hints = compute_hints(meta, ctx, metrics, stack, planes, crtc, residency, warnings)
+    hints = compute_hints(meta, ctx, metrics, stack, planes, crtc, residency, warnings, mach_perf=mach_perf)
     return {
         "snapshot_id": snap_id,
         "label": status.get("label") or "",
@@ -824,6 +994,8 @@ def analyze_snapshot(snap_dir, meta, session_ctx):
         "crtc": crtc,
         "interconnect": ic,
         "warnings": warnings,
+        "machlator_perf": mach_perf,
+        "turnip_trace": tu_trace,
         "hints": hints,
         "atoms": (samples[-1].get("atoms") if samples else None),
         "drm_debug_dir": ctx.get("drm_debug_dir"),
@@ -943,6 +1115,39 @@ def render_snapshot_section(snap):
     for h in snap.get("hints") or []:
         lines.append(f"- {h}")
     lines.append("")
+    mp = snap.get("machlator_perf")
+    if mp:
+        lines.append("### Machlator GPU / runtime counters (latest 10 s window)")
+        lines.append("")
+        for k in ("driver_line", "frame_pacing", "gpu_timing", "gpu_profile", "waits_passes", "barriers", "lrz_stencil", "visibility"):
+            if mp.get(k):
+                lines.append(f"- `{mp[k]}`")
+        if mp.get("mesa_warnings"):
+            lines.append("- Turnip/Mesa driver warnings (`MLR_MESA`):")
+            for row in mp["mesa_warnings"][-6:]:
+                lines.append(f"  - `{row}`")
+        if mp.get("gpu_top"):
+            lines.append("- Top GPU units:")
+            for row in mp["gpu_top"][:12]:
+                lines.append(f"  - `{row}`")
+        if mp.get("gpu_rt"):
+            lines.append("- Top render targets:")
+            for row in mp["gpu_rt"][:8]:
+                lines.append(f"  - `{row}`")
+        if mp.get("driver_stats"):
+            lines.append("- Driver shader stats (`ir3`):")
+            for row in mp["driver_stats"][:12]:
+                lines.append(f"  - `{row}`")
+        lines.append("")
+    tt = snap.get("turnip_trace")
+    if tt:
+        lines.append("### Turnip render-pass trace (`u_trace`)")
+        lines.append("")
+        lines.append(f"- Passes: {tt['total_passes']} total ({tt['gmem_passes']} GMEM / {tt['sysmem_passes']} sysmem); "
+                     f"timed {tt['total_ms']:.1f} ms ({tt['gmem_ms']:.1f} ms GMEM / {tt['sysmem_ms']:.1f} ms sysmem)")
+        for k in tt.get("top_kinds") or []:
+            lines.append(f"  - `{k['total_ms']:.1f} ms` ({k['count']}x, avg {k['avg_ms']:.2f} ms, {k['draws']} draws): `{k['key']}`")
+        lines.append("")
     return lines
 
 
@@ -970,6 +1175,8 @@ def render_report(summary):
                      f"exe `{ge.get('exe')}`, mapped libs {ge.get('maps_count')}")
         if ge.get("cmdline"):
             lines.append(f"- Command line: `{' '.join(ge['cmdline'])[:600]}`")
+        if ge.get("vulkan_icds"):
+            lines.append("- Game-mapped Vulkan/Turnip libs: " + ", ".join(f"`{m}`" for m in ge["vulkan_icds"]))
         env = ge.get("env") or {}
         picked = {k: v for k, v in env.items() if k.startswith((
             "FEX_", "MESA_", "TU_", "VK_", "DXVK_", "VKD3D_", "PROTON", "WINE", "STEAM_COMPAT",
@@ -1086,6 +1293,14 @@ def main():
     p.add_argument("--host", default=DEFAULT_HOST)
     p.add_argument("--attach", action="store_true", help="do not launch via Steam; attach to an already running game")
     p.add_argument("--wait", type=int, default=0, help="seconds to wait for the game process to appear")
+    p.add_argument("--gpu-profile", action="store_true",
+                   help="temporarily enable MACHLATOR_PERF_DIAG=1 (per-pass GPU timestamps + ir3 shader stats; restored on stop)")
+    p.add_argument("--turnip-trace", action="store_true",
+                   help="temporarily enable Turnip render-pass u_trace (GMEM vs sysmem + LRZ reasons; restored on stop)")
+    p.add_argument("--env", action="append", default=[],
+                   help="temporary KEY=VAL env override in /etc/armada/game-tweaks.json (KEY= removes; restored on stop)")
+    p.add_argument("--turnip-driver", default=None,
+                   help="temporary turnipDriver override in /etc/armada/game-tweaks.json (e.g. stable, user:armada-turnip, user:gungnir)")
     p.set_defaults(func=cmd_start)
     p = sub.add_parser("status", help="show logger/game/snapshot state")
     p.add_argument("--session")

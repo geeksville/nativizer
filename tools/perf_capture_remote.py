@@ -1375,7 +1375,7 @@ def write_logs(out_dir, appid, env, game_pids=None):
                 data_dir = cmd[idx + 1]
                 logs = os.path.join(data_dir, "logs")
                 if os.path.isdir(logs):
-                    write("machlator_last-run.txt", tail_text(os.path.join(logs, "last-run.txt"), 2000))
+                    write("machlator_last-run.txt", tail_text(os.path.join(logs, "last-run.txt"), 2500))
                     try:
                         names = sorted(os.listdir(logs),
                                        key=lambda fn: os.path.getmtime(os.path.join(logs, fn)),
@@ -1384,13 +1384,34 @@ def write_logs(out_dir, appid, env, game_pids=None):
                         newest = next((fn for fn in names if fn.startswith("machlator_")
                                        and fn.endswith(".log") and not fn.endswith("_unity.log")), None)
                         if newest:
-                            write("machlator_run.log", tail_text(os.path.join(logs, newest), 2000))
+                            full = os.path.join(logs, newest)
+                            # Keep head (driver/cache/init info) + tail (latest 10 s windows & IR3 dumps).
+                            try:
+                                with open(full, "r", errors="replace") as f:
+                                    all_lines = f.readlines()
+                                if len(all_lines) > 4200:
+                                    head = "".join(all_lines[:150])
+                                    tail = "".join(all_lines[-4000:])
+                                    write("machlator_run.log", head + "\n... [trimmed middle] ...\n" + tail)
+                                else:
+                                    write("machlator_run.log", "".join(all_lines))
+                            except Exception:
+                                write("machlator_run.log", tail_text(full, 4000))
                         unity = next((fn for fn in names if fn.endswith("_unity.log")), None)
                         if unity:
                             write("machlator_unity.log", tail_text(os.path.join(logs, unity), 1000))
                     except Exception:
                         pass
                 break
+    # Capture Mesa/Turnip GPU trace file if MESA_GPU_TRACEFILE was set on the game.
+    for p in (game_pids or []):
+        en = read_environ(p) if os.path.isdir(f"/proc/{p}") else {}
+        tf = en.get("MESA_GPU_TRACEFILE")
+        if tf and os.path.isfile(tf):
+            t = tail_text(tf, 6000)
+            if t:
+                write("mesa_gpu_trace.txt", t)
+            break
     # a short process tree snapshot for context
     procs = scan_proc_table()
     lines = []
@@ -1801,6 +1822,69 @@ def summarize_samples(samples):
     }
 
 
+def cmd_tweak(args):
+    """Apply or restore temporary per-appid overrides in /etc/armada/game-tweaks.json."""
+    tweaks_path = "/etc/armada/game-tweaks.json"
+    backup_path = os.path.join(args.session_dir, "game-tweaks.backup.json")
+    if args.restore:
+        if not os.path.exists(backup_path):
+            print(json.dumps({"ok": True, "restored": False, "note": "no backup present"}))
+            return 0
+        raw = read_text(backup_path)
+        if raw is None:
+            print(json.dumps({"ok": False, "error": "could not read backup"}))
+            return 1
+        r = subprocess.run(["sudo", "-n", "tee", tweaks_path], input=raw,
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            print(json.dumps({"ok": False, "error": r.stderr}))
+            return 1
+        try:
+            os.remove(backup_path)
+        except OSError:
+            pass
+        print(json.dumps({"ok": True, "restored": True}))
+        return 0
+    raw = read_text(tweaks_path)
+    if raw is None:
+        print(json.dumps({"ok": False, "error": f"cannot read {tweaks_path}"}))
+        return 1
+    if not os.path.exists(backup_path):
+        os.makedirs(args.session_dir, exist_ok=True)
+        with open(backup_path, "w") as f:
+            f.write(raw)
+    data = json.loads(raw)
+    games = data.setdefault("games", {})
+    appid = str(args.appid)
+    entry = games.setdefault(appid, {"enabled": True})
+    env_map = entry.setdefault("env", {})
+    applied_env = {}
+    for kv in (args.env or []):
+        if "=" not in kv:
+            continue
+        k, v = kv.split("=", 1)
+        if v == "":
+            env_map.pop(k, None)
+            applied_env[k] = None
+        else:
+            env_map[k] = v
+            applied_env[k] = v
+    if args.turnip_driver is not None:
+        if args.turnip_driver == "":
+            entry.pop("turnipDriver", None)
+        else:
+            entry["turnipDriver"] = args.turnip_driver
+    new_raw = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    r = subprocess.run(["sudo", "-n", "tee", tweaks_path], input=new_raw,
+                       capture_output=True, text=True, timeout=10)
+    if r.returncode != 0:
+        print(json.dumps({"ok": False, "error": r.stderr}))
+        return 1
+    print(json.dumps({"ok": True, "appid": appid, "applied_env": applied_env,
+                      "turnipDriver": entry.get("turnipDriver"), "backup": backup_path}))
+    return 0
+
+
 def cmd_resolve(args):
     out = resolve_app(args.app)
     print(json.dumps(out))
@@ -2037,6 +2121,13 @@ def cmd_status(args):
 def main():
     ap = argparse.ArgumentParser(description="Device-side perf capture helper")
     sub = ap.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("tweak")
+    p.add_argument("--session-dir", required=True)
+    p.add_argument("--appid")
+    p.add_argument("--env", action="append", default=[])
+    p.add_argument("--turnip-driver", default=None)
+    p.add_argument("--restore", action="store_true")
+    p.set_defaults(func=cmd_tweak)
     p = sub.add_parser("resolve")
     p.add_argument("--app", required=True)
     p.set_defaults(func=cmd_resolve)
