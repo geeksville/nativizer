@@ -1,0 +1,189 @@
+From 506f39fa4dcdcd2c5d0099bb9b7a1012674fea7c Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Sun, 20 Dec 2026 16:29:40 -0800
+Subject: [PATCH] air: prove non-negative scalar allocas and fold (x * C) / C
+ integer divides
+
+1) Track non-escaping <=32-bit integer allocas in AirLowering::is_nonneg():
+   msl_to_air lowers MSL local variables (such as Unity HLSLcc loop counters
+   `int u_xlati9 = 0; while (u_xlati9 < 200) { ... u_xlati9 += 1; }`) as
+   Function-storage allocas. Previously is_nonneg() always rejected LOADs,
+   setting dyn_signed = true on every loop-indexed constant-buffer GEP and
+   emitting OpSConvert + 64-bit signed carry-add (cmps.u.lt, ashr.b,
+   cov.u16s32, 2x add.u) on every iteration instead of Turnip's 32-bit
+   unsigned ldg.a.u32. Proving a non-escaping scalar integer alloca is
+   non-negative whenever every store to it is non-negative restores the
+   32-bit unsigned path across all four Len's Island grass VS (loop body
+   59 -> 55 IR3 instructions, 0 64-bit carry ops, RP#20 14.12 -> 13.69 ms,
+   RP#3 10.00 -> 9.48 ms) and is also required for selective loop UBOs.
+
+2) Fold `(x * C) / C -> x` in AirLowering::lower_binop() for non-zero
+   integer constants C != -1, tracing through direct single-block scalar
+   alloca store->load pairs. Unity HLSLcc instanced shaders emit
+   `u_xlati0 = u_xlati0 * 6; ... arr[u_xlati0 / 6]`, which otherwise
+   lowers to a ~20-instruction software integer divide per pixel on Adreno
+   (Len's Island RP#3 foliage fs:71b6d408b30f: 106 -> 64 instructions,
+   nops 68 -> 41, registers 6 -> 5).
+
+Bump kShaderCacheVersion 71 -> 72.
+---
+ runtime/graphics/metal/air_lower_memory.cpp | 45 ++++++++++++++++
+ runtime/graphics/metal/air_lower_ops.cpp    | 59 +++++++++++++++++++++
+ runtime/graphics/metal/metal_shaders.hpp    |  7 ++-
+ 3 files changed, 109 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/graphics/metal/air_lower_memory.cpp b/runtime/graphics/metal/air_lower_memory.cpp
+index e9ccd82..bd4478a 100644
+--- a/runtime/graphics/metal/air_lower_memory.cpp
++++ b/runtime/graphics/metal/air_lower_memory.cpp
+@@ -753,6 +753,44 @@ bool AirLowering::is_nonneg(uint32_t vid) {
+             return a < n && mod.values[a].kind == AirValue::Const && mod.values[a].ce_rec_code == 0 &&
+                    mod.values[a].elems.empty() && !mod.values[a].is_undef && mod.values[a].i_val >= lo;
+         };
++        // Scalar local allocas (MSL `int u_xlati9 = 0; while (...) { ... u_xlati9 += 1; }`): a single-word alloca
++        // that never escapes (only direct LOAD / STORE) is non-negative if every stored value is non-negative.
++        std::vector<std::vector<uint32_t>> alloca_stores;
++        std::vector<uint8_t> alloca_scalar_ok;
++        if (!alloca_vars.empty()) {
++            alloca_stores.resize(n);
++            alloca_scalar_ok.assign(n, 0);
++            for (const auto& [av, _] : alloca_vars) {
++                if (av < n) {
++                    const uint32_t et = mod.values[av].local_alloca_elem_air_type;
++                    if (et < mod.types.size() && mod.types[et].kind == AirType::Int && mod.types[et].bits <= 32) {
++                        alloca_scalar_ok[av] = 1;
++                    }
++                }
++            }
++            for (const AirInst& in : mod.insts) {
++                if (in.rec_code == 20 /* LOAD */ && !in.args.empty() && in.args[0] < n && alloca_scalar_ok[in.args[0]]) {
++                    continue;
++                }
++                if ((in.rec_code == 44 || in.rec_code == 24) /* STORE */ && in.args.size() >= 2) {
++                    uint32_t p = in.args[0], val = in.args[1];
++                    if (p < n && !alloca_scalar_ok[p] && val < n && alloca_scalar_ok[val]) std::swap(p, val);
++                    if (p < n && alloca_scalar_ok[p] && val < n) {
++                        alloca_stores[p].push_back(val);
++                        if (alloca_scalar_ok[val]) alloca_scalar_ok[val] = 0;  // stored as a pointer -> escaped
++                        continue;
++                    }
++                }
++                for (uint32_t arg : in.args) {
++                    if (arg < n && alloca_scalar_ok[arg]) alloca_scalar_ok[arg] = 0;
++                }
++                for (const auto& inc : in.phi_incoming) {
++                    if (inc.first >= 0 && static_cast<size_t>(inc.first) < n && alloca_scalar_ok[inc.first]) {
++                        alloca_scalar_ok[inc.first] = 0;
++                    }
++                }
++            }
++        }
+         for (bool changed = true; changed;) {
+             changed = false;
+             for (const AirInst& in : mod.insts) {
+@@ -761,6 +799,13 @@ bool AirLowering::is_nonneg(uint32_t vid) {
+                 const auto& a = in.args;
+                 bool ok = false;
+                 switch (in.rec_code) {
++                    case 20: /* LOAD */
++                        if (!a.empty() && a[0] < n && !alloca_scalar_ok.empty() && alloca_scalar_ok[a[0]] &&
++                            !alloca_stores[a[0]].empty()) {
++                            ok = true;
++                            for (uint32_t sv : alloca_stores[a[0]]) ok = ok && nn(sv);
++                        }
++                        break;
+                     case 3: /* CAST */
+                         // 0 trunc, 1 zext, 2 sext, 3 fptoui
+                         ok = in.op_kind == 1 || in.op_kind == 3 ||
+diff --git a/runtime/graphics/metal/air_lower_ops.cpp b/runtime/graphics/metal/air_lower_ops.cpp
+index a9d0d54..1dbd905 100644
+--- a/runtime/graphics/metal/air_lower_ops.cpp
++++ b/runtime/graphics/metal/air_lower_ops.cpp
+@@ -64,6 +64,65 @@ void AirLowering::lower_binop(const AirInst& inst) {
+                    !mod.types[inst.explicit_type].elems.empty() &&
+                    (mod.types[mod.types[inst.explicit_type].elems[0]].kind == AirType::Float ||
+                     mod.types[mod.types[inst.explicit_type].elems[0]].kind == AirType::Half)));
++    if (is_fp == false && (inst.op_kind == 3 || inst.op_kind == 4) && inst.args.size() >= 2 &&
++        inst.args[1] < mod.values.size() && mod.values[inst.args[1]].kind == AirValue::Const &&
++        mod.values[inst.args[1]].ce_rec_code == 0 && mod.values[inst.args[1]].elems.empty() &&
++        !mod.values[inst.args[1]].is_undef) {
++        // Algebraic fold: `(x * C) / C -> x` for a non-zero integer constant C (Unity HLSLcc instanced shaders emit
++        // `u_xlati0 = u_xlati0 * 6; ... arr[u_xlati0 / 6]`, which otherwise compiles to a ~20-instruction software
++        // integer divide per pixel on Adreno). Trace through direct single-block scalar alloca store->load pairs.
++        const int64_t c_div = mod.values[inst.args[1]].i_val;
++        if (c_div != 0 && c_div != -1) {
++            auto trace_mul_c = [&](uint32_t vid) -> uint32_t {
++                const AirInst* d = def_of(vid);
++                if (d && d->rec_code == 20 /* LOAD */ && !d->args.empty()) {
++                    const uint32_t ptr = d->args[0];
++                    if (alloca_vars.count(ptr)) {
++                        // Find the most recent store to `ptr` in the same basic block before `d`.
++                        uint32_t found = ~0u;
++                        for (const AirInst& prev : mod.insts) {
++                            if (&prev == d) break;
++                            if (prev.bb_idx != d->bb_idx) {
++                                found = ~0u;
++                                continue;
++                            }
++                            if ((prev.rec_code == 44 || prev.rec_code == 24) && prev.args.size() >= 2) {
++                                uint32_t p = prev.args[0], v = prev.args[1];
++                                if (p != ptr && v == ptr) std::swap(p, v);
++                                if (p == ptr) found = v;
++                            }
++                        }
++                        if (found != ~0u) d = def_of(found);
++                    }
++                }
++                if (!d || d->rec_code != 2 /* BINOP */ || d->op_kind != 2 /* MUL */ || d->args.size() < 2) return ~0u;
++                for (int side = 0; side < 2; ++side) {
++                    const uint32_t cv = d->args[side];
++                    const uint32_t xv = d->args[1 - side];
++                    if (cv < mod.values.size() && mod.values[cv].kind == AirValue::Const &&
++                        mod.values[cv].ce_rec_code == 0 && mod.values[cv].elems.empty() &&
++                        !mod.values[cv].is_undef && mod.values[cv].i_val == c_div &&
++                        xv < mod.values.size() && mod.values[xv].type_id == inst.explicit_type) {
++                        return xv;
++                    }
++                }
++                return ~0u;
++            };
++            const uint32_t x_vid = trace_mul_c(inst.args[0]);
++            if (x_vid != ~0u && mod.values[x_vid].spv_id != 0 &&
++                !(struct_spill && x_vid < spill_escapes.size() && spill_escapes[x_vid] &&
++                  spill_def_bb[x_vid] != spill_cur_bb)) {
++                uint32_t x = mod.values[x_vid].spv_id;
++                const uint32_t x_spv = mod.values[x_vid].spv_type ? mod.values[x_vid].spv_type
++                                                                  : map_type(mod.values[x_vid].type_id);
++                if (x_spv == rt) {
++                    mod.values[inst.val_idx].spv_id = x;
++                    mod.values[inst.val_idx].spv_type = rt;
++                    return;
++                }
++            }
++        }
++    }
+     if (!is_fp) {
+         // Same width, other signedness: a bitcast (OpUConvert between two equal widths is invalid SPIR-V). A narrower
+         // operand of a signed operation (SDIV, SREM, ASHR) widens by its sign. Until 2026-12-09 every case was
+diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
+index c678c5f..8472a11 100644
+--- a/runtime/graphics/metal/metal_shaders.hpp
++++ b/runtime/graphics/metal/metal_shaders.hpp
+@@ -525,9 +525,12 @@ bool translate_linked_vertex_to_spirv(
+ //      BlockBegin wrappers on all stages (not only compute shaders with a grid clip), and promote read-only local
+ //      allocas copied from constant-buffer parameters directly to those parameters (promote_const_buffer_allocas),
+ //      their dynamic array indices still clamped to the array.
+-// v70: scalarized StageArgs deref chain (emit_stage_args_word) so NIR/ir3 vectorizes adjacent
++// v71: scalarized StageArgs deref chain (emit_stage_args_word) so NIR/ir3 vectorizes adjacent
+ //      StageArgs texture/sampler/high-buffer preamble loads instead of 64-bit OpIAdd per slot.
+-constexpr uint32_t kShaderCacheVersion = 71;
++// v72: Track L2 (Len's Island / general): track non-negative scalar allocas in is_nonneg() so MSL loop
++//      counters keep 32-bit unsigned dynamic offsets (enabling ldg.a.u32 / selective loop UBO), plus
++//      (x * C) / C -> x algebraic fold for Unity HLSLcc instanced shaders.
++constexpr uint32_t kShaderCacheVersion = 72;
+ 
+ // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
+ // Unity's hull kernels). The descriptor is pipeline state: specialization constants SpecId kStageInSpecBase +
+-- 
+2.56.1
+

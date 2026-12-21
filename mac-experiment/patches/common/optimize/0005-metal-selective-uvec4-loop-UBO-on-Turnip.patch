@@ -1,0 +1,550 @@
+From 50d1c2f1bade0ff631b73dd511bbad567e48bd39 Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Sun, 20 Dec 2026 16:30:20 -0800
+Subject: [PATCH] metal: selective push-descriptor uvec4 UBOs on Turnip for
+ loop-indexed constant arrays
+
+On Turnip, global UBO push descriptors (set kUboSet) regressed simple draws in
+Lies of P due to ~1,500 push-descriptor updates/frame. However, shaders that
+dynamically index a `constant [[buffer(0..7)]]` array inside a loop (such as
+Unity's 200-iteration `_BendData[200]`/`_BendDataSquare[200]` per-vertex grass
+loop in Len's Island) pay heavy global-memory `ldg.u32` + `(rpt5)nop` + `(sy)`
+stalls on every iteration (ecsos_SY=113, ~105M loop iterations/frame across
+RP#20 + RP#3).
+
+Enable push-descriptor UBOs on Turnip in a selective mode
+(`ubo_cbuffers_dyn_only()`, own shader-cache variant bit 16384):
+- Only declare a kUboSet uniform block for `constant [[buffer(0..7)]]` slots
+  that perform a 16-byte-strided dynamically indexed vec4 load inside a loop.
+  Simple shaders emit zero UBO bindings and zero push-descriptor updates.
+- Declare the selective uniform block as `uvec4[kUboWords/4]` (ArrayStride 16)
+  and emit a single 128-bit `OpLoad<uvec4>` (clamped to `kUboWords/4 - 1` via
+  `UMin`) for provably 16-byte-aligned dynamic vec4 loads (`guarded_dyn_align16`),
+  which Turnip lowers directly to one `ldc.u.offset0.4.imm.base2` into shared
+  registers (`r48..r55`). Scalar `uint[]` UBOs were measured first and
+  regressed badly (4 `ldc.u.4` + 12 `sel.b32` per vec4, 132 instr/iter,
+  13.6 FPS), whereas `uvec4[]` produces 2 `ldc.u.4`/iter and drops `ecsos_SY`
+  from 113 -> 34.
+- Keep constant-offset loads on the existing preamble PSB path (already hoisted
+  once per wave).
+- Keep Qualcomm's proprietary driver path completely unchanged (`dyn_only=false`).
+
+Measured on Odin 3 (Adreno 830, Len's Island 1080p boot, `TU_DEBUG=perf,sysmem`):
+- Baseline: 23.27 FPS FP / 24.3 stats.pipe (42.80 ms/f `u_trace`, RP#20 14.12 ms,
+  RP#3 10.00 ms)
+- With selective uvec4 loop UBO + nonneg allocas: 24.86 FPS FP / 25.9 stats.pipe
+  (+6.8% FPS, 40.08 ms/f `u_trace`, RP#20 12.75 ms [-1.37 ms / -9.7%], RP#3
+  9.02 ms [-0.98 ms / -9.8%], 360 UBO pushes/frame with 1,310 skipped, 0 unknown,
+  0 alignment warnings).
+---
+ runtime/graphics/metal/air_lower.hpp          |   5 +-
+ .../graphics/metal/air_lower_interface.cpp    | 139 +++++++++++++++++-
+ runtime/graphics/metal/air_lower_memory.cpp   | 104 +++++++++----
+ runtime/graphics/metal/air_module.hpp         |   1 +
+ .../metal/metal_runtime_core_bindless.inl     |   8 +-
+ .../metal_runtime_rec_render_encoder.inl      |   7 +
+ runtime/graphics/metal/metal_shaders.cpp      |   6 +
+ runtime/graphics/metal/metal_shaders.hpp      |   3 +
+ runtime/graphics/vulkan/vk_context.cpp        |   2 +-
+ 9 files changed, 234 insertions(+), 41 deletions(-)
+
+diff --git a/runtime/graphics/metal/air_lower.hpp b/runtime/graphics/metal/air_lower.hpp
+index a237aee..980f1cd 100644
+--- a/runtime/graphics/metal/air_lower.hpp
++++ b/runtime/graphics/metal/air_lower.hpp
+@@ -86,6 +86,7 @@ inline void copy_guard(AirValue& d, const AirValue& s) {
+     d.guarded_root = s.guarded_root;
+     d.guarded_dyn = s.guarded_dyn;
+     d.guarded_dyn_signed = s.guarded_dyn_signed;
++    d.guarded_dyn_align16 = s.guarded_dyn_align16;
+     d.guarded_dyn_base = s.guarded_dyn_base;
+     d.guard_mask = s.guard_mask;
+ }
+@@ -695,7 +696,9 @@ private:
+     uint32_t ubo_slot_var[kPcInlineBufs]{};  // declared in declare_stage_interface (interface list), 0 = none
+     void declare_ubo_blocks();
+     uint32_t t_ptr_ubo_u32{};  // Uniform uint* (scalar layout, ArrayStride 4)
++    uint32_t t_ptr_ubo_v4u32{};  // Uniform uvec4* (std140/scalar layout, ArrayStride 16)
+     uint32_t ubo_block_ptr_t{};
++    bool ubo_vec4_layout = false;  // true in selective-UBO mode: block is uvec4[kUboWords/4] for 128-bit ldc.u.4
+     uint32_t ubo_loads = 0;  // loads that went through a block (statistics)
+     // The block of `slot` and the word delta of the parameter's address `bda_u64` ({} = the slot has no block).
+     UboRoot make_ubo_root(uint32_t slot, uint32_t bda_u64);
+@@ -871,7 +874,7 @@ private:
+     uint32_t emit_stage_args_load(uint32_t spv_val_type, uint64_t align, uint32_t addr_u64);
+     uint32_t emit_stage_args_word(uint32_t word_idx);
+     uint32_t emit_root_load(uint32_t air_t, uint32_t res_t, uint32_t root, uint32_t off, uint32_t dyn = 0, bool read_only = false,
+-                            uint64_t align = 4);
++                            uint64_t align = 4, bool dyn_align16 = false);
+     std::pair<uint32_t, uint32_t> first_leaf_ptr(const LocalPtrRef& lp, uint32_t want_bits = 0, uint32_t* steps = nullptr);
+     uint32_t multi_elem(const MultiLocalPtr& m);
+     std::vector<uint32_t> multi_chains(const MultiLocalPtr& m);
+diff --git a/runtime/graphics/metal/air_lower_interface.cpp b/runtime/graphics/metal/air_lower_interface.cpp
+index 7cbcbef..f6a5b95 100644
+--- a/runtime/graphics/metal/air_lower_interface.cpp
++++ b/runtime/graphics/metal/air_lower_interface.cpp
+@@ -893,6 +893,113 @@ void AirLowering::declare_ubo_blocks() {
+             return;  // ray queries: the ray tracing pipeline layout
+         }
+     }
++    // Selective UBO mode (Turnip): only declare uniform blocks for `constant` [[buffer(0..7)]] slots that are
++    // dynamically indexed inside a loop, so simple draws pay zero push-descriptor overhead while looped uniform arrays
++    // (e.g. Unity grass _BendData[200]) read from the constant cache (ldc.u32) instead of global ldg.u32.
++    uint32_t ubo_dyn_slot_mask = 0xFFu;
++    if (ubo_cbuffers_dyn_only()) {
++        ubo_dyn_slot_mask = 0;
++        // Detect back-edges (blocks inside any loop: bb in [v..u] for a branch u -> v with v <= u).
++        const uint32_t nb = std::max<uint32_t>(1, mod.num_bbs);
++        std::vector<uint8_t> in_loop(nb, 0);
++        for (const AirInst& in : mod.insts) {
++            if (in.rec_code != 11 /* BR */ && in.rec_code != 12 /* SWITCH */) continue;
++            const uint32_t u = in.bb_idx;
++            auto mark_target = [&](uint32_t v) {
++                if (v <= u && u < nb) {
++                    for (uint32_t b = v; b <= u; ++b) in_loop[b] = 1;
++                }
++            };
++            if (in.rec_code == 11) {
++                if (in.args.size() >= 1) mark_target(in.args[0]);
++                if (in.args.size() >= 2) mark_target(in.args[1]);
++            } else {
++                if (!in.args.empty()) mark_target(in.args[0]);
++                for (const auto& sc : in.switch_cases) mark_target(sc.second);
++            }
++        }
++        bool any_loop = false;
++        for (uint8_t f : in_loop) any_loop |= (f != 0);
++        if (!any_loop) return;
++        // Map each constant [[buffer(0..7)]] param val_idx -> slot bit; propagate through GEPs/casts to find
++        // 16-byte-strided dynamically indexed vec4 loads inside a loop (matching emit_root_load's uvec4 UBO path).
++        const size_t nv = mod.values.size();
++        std::vector<uint8_t> ptr_slot(nv, 0xFF);
++        std::vector<uint8_t> ptr_dyn16_loop(nv, 0);
++        for (size_t vi = 0; vi < nv; ++vi) {
++            const AirValue& av = mod.values[vi];
++            if (av.kind != AirValue::Param) continue;
++            for (const auto& m : mod.param_meta) {
++                if (m.arg_idx != av.param_idx) continue;
++                if (!m.unused && m.semantic == "air.buffer" && m.location_idx < kPcInlineBufs &&
++                    av.type_id < mod.types.size() && mod.types[av.type_id].kind == AirType::Pointer &&
++                    mod.types[av.type_id].addrspace == 2 /* constant */) {
++                    ptr_slot[vi] = static_cast<uint8_t>(m.location_idx);
++                }
++                break;
++            }
++        }
++        for (const AirInst& in : mod.insts) {
++            if (in.args.empty()) continue;
++            if (in.rec_code == 43 /* GEP */ && in.val_idx < nv) {
++                const uint8_t s = in.args[0] < nv ? ptr_slot[in.args[0]] : 0xFF;
++                if (s < kPcInlineBufs) {
++                    ptr_slot[in.val_idx] = s;
++                    uint8_t d16 = ptr_dyn16_loop[in.args[0]];
++                    if (in.bb_idx < nb && in_loop[in.bb_idx]) {
++                        uint32_t cur_t = in.explicit_type;
++                        bool any_dyn = false;
++                        bool all_align16 = true;
++                        for (size_t k = 1; k < in.args.size(); ++k) {
++                            const uint32_t idx = in.args[k];
++                            const bool is_c = idx < nv && mod.values[idx].kind == AirValue::Const &&
++                                              mod.values[idx].ce_rec_code == 0 && !mod.values[idx].is_undef;
++                            if (k == 1) {
++                                const uint64_t st = air_type_byte_size(mod, cur_t);
++                                if (!is_c) {
++                                    any_dyn = true;
++                                    if (st == 0 || (st % 16) != 0) all_align16 = false;
++                                }
++                            } else if (cur_t < mod.types.size()) {
++                                const AirType& ct = mod.types[cur_t];
++                                if (ct.kind == AirType::Struct) {
++                                    const uint32_t fi = is_c ? static_cast<uint32_t>(mod.values[idx].u_val) : 0;
++                                    cur_t = fi < ct.elems.size() ? ct.elems[fi] : 0;
++                                } else if (ct.kind == AirType::Array || ct.kind == AirType::Vector) {
++                                    const uint32_t et = ct.elems.empty() ? 0 : ct.elems[0];
++                                    const uint64_t st = air_type_byte_size(mod, et);
++                                    if (!is_c) {
++                                        any_dyn = true;
++                                        if (st == 0 || (st % 16) != 0) all_align16 = false;
++                                    }
++                                    cur_t = et;
++                                }
++                            }
++                        }
++                        if (any_dyn && all_align16) d16 = 1;
++                    }
++                    ptr_dyn16_loop[in.val_idx] = d16;
++                }
++            } else if (in.rec_code == 3 /* CAST */ && in.val_idx < nv && in.args[0] < nv &&
++                       ptr_slot[in.args[0]] < kPcInlineBufs) {
++                const uint32_t t = mod.values[in.val_idx].type_id;
++                if (t < mod.types.size() && mod.types[t].kind == AirType::Pointer) {
++                    ptr_slot[in.val_idx] = ptr_slot[in.args[0]];
++                    ptr_dyn16_loop[in.val_idx] = ptr_dyn16_loop[in.args[0]];
++                }
++            } else if (in.rec_code == 20 /* LOAD */ && in.args[0] < nv && ptr_slot[in.args[0]] < kPcInlineBufs &&
++                       ptr_dyn16_loop[in.args[0]] && in.explicit_type < mod.types.size()) {
++                const AirType& lt = mod.types[in.explicit_type];
++                if (lt.kind == AirType::Vector && lt.count == 4 && !lt.elems.empty() &&
++                    lt.elems[0] < mod.types.size() &&
++                    (mod.types[lt.elems[0]].kind == AirType::Float ||
++                     (mod.types[lt.elems[0]].kind == AirType::Int && mod.types[lt.elems[0]].bits == 32))) {
++                    ubo_dyn_slot_mask |= (1u << ptr_slot[in.args[0]]);
++                }
++            }
++        }
++        if (ubo_dyn_slot_mask == 0) return;
++    }
+     for (const auto& v : mod.values) {
+         if (v.kind != AirValue::Param) continue;
+         const AirParamMeta* pm = nullptr;
+@@ -908,16 +1015,32 @@ void AirLowering::declare_ubo_blocks() {
+             continue;
+         }
+         const uint32_t slot = static_cast<uint32_t>(pm->location_idx);
++        if ((ubo_dyn_slot_mask & (1u << slot)) == 0) continue;
+         if (ubo_slot_var[slot] != 0) continue;
+         if (ubo_block_ptr_t == 0) {
+-            const uint32_t arr = spv.type_array(t_u32, spv.const_u32(kUboWords));
+-            spv.add_decorate(arr, 6 /* ArrayStride */, {4});
+-            const uint32_t blk = spv.type_struct_unique({arr});
+-            spv.add_decorate(blk, kSpvDecBlock);
+-            spv.add_member_decorate(blk, 0, kSpvDecOffset, {0});
+-            spv.add_member_decorate(blk, 0, 24 /* NonWritable */);
+-            ubo_block_ptr_t = spv.type_pointer(2 /* Uniform */, blk);
+-            t_ptr_ubo_u32 = spv.type_pointer(2 /* Uniform */, t_u32);
++            if (ubo_cbuffers_dyn_only()) {
++                // uvec4[kUboWords / 4] with ArrayStride 16: a single OpLoad<uvec4> lowers to one 128-bit ldc.u.4 on
++                // Adreno/Turnip (whereas scalar uint[] + 4 scalar loads generated 4 ldc.u.4 + 12 sel.b32 per vec4!).
++                const uint32_t arr = spv.type_array(t_v4u32, spv.const_u32(kUboWords / 4));
++                spv.add_decorate(arr, 6 /* ArrayStride */, {16});
++                const uint32_t blk = spv.type_struct_unique({arr});
++                spv.add_decorate(blk, kSpvDecBlock);
++                spv.add_member_decorate(blk, 0, kSpvDecOffset, {0});
++                spv.add_member_decorate(blk, 0, 24 /* NonWritable */);
++                ubo_block_ptr_t = spv.type_pointer(2 /* Uniform */, blk);
++                t_ptr_ubo_v4u32 = spv.type_pointer(2 /* Uniform */, t_v4u32);
++                t_ptr_ubo_u32 = spv.type_pointer(2 /* Uniform */, t_u32);
++                ubo_vec4_layout = true;
++            } else {
++                const uint32_t arr = spv.type_array(t_u32, spv.const_u32(kUboWords));
++                spv.add_decorate(arr, 6 /* ArrayStride */, {4});
++                const uint32_t blk = spv.type_struct_unique({arr});
++                spv.add_decorate(blk, kSpvDecBlock);
++                spv.add_member_decorate(blk, 0, kSpvDecOffset, {0});
++                spv.add_member_decorate(blk, 0, 24 /* NonWritable */);
++                ubo_block_ptr_t = spv.type_pointer(2 /* Uniform */, blk);
++                t_ptr_ubo_u32 = spv.type_pointer(2 /* Uniform */, t_u32);
++            }
+         }
+         const uint32_t var = spv.add_variable(ubo_block_ptr_t, 2 /* Uniform */);
+         spv.add_decorate(var, kSpvDecDescriptorSet, {kUboSet});
+diff --git a/runtime/graphics/metal/air_lower_memory.cpp b/runtime/graphics/metal/air_lower_memory.cpp
+index bd4478a..a00bdce 100644
+--- a/runtime/graphics/metal/air_lower_memory.cpp
++++ b/runtime/graphics/metal/air_lower_memory.cpp
+@@ -303,7 +303,7 @@ uint32_t AirLowering::emit_stage_args_word(uint32_t word_idx) {
+ // `align`: what the AIR load promises for the address of word 0; used only with aligned_word_loads() (Mali), where word
+ // k states the largest power of two dividing both it and 4k (at most 16), so the driver may join the words.
+ uint32_t AirLowering::emit_root_load(uint32_t air_t, uint32_t res_t, uint32_t root, uint32_t off, uint32_t dyn, bool read_only,
+-                                     uint64_t align) {
++                                     uint64_t align, bool dyn_align16) {
+     if (root == 0 || (off & 3u) != 0 || air_t >= mod.types.size()) return 0;
+     const uint64_t a0 = aligned_word_loads() ? std::clamp<uint64_t>(align & (~align + 1), 4, 16) : 4;
+     auto word_align = [a0](uint32_t k) -> uint32_t {
+@@ -323,34 +323,72 @@ uint32_t AirLowering::emit_root_load(uint32_t air_t, uint32_t res_t, uint32_t ro
+         if ((et.kind == AirType::Float || et.kind == AirType::Int) && et.bits == 32) words = at.count;
+     }
+     if (words == 0 || spv.numeric_type_bits(res_t) != words * 32) return 0;
+-    // EXP kExpQcomUboCbuffers: a constant offset off a `constant` [[buffer(0..7)]] root that stays inside the bound
+-    // 64 KiB (less the up to 63 words of delta) is read from its uniform block.
+-    if (read_only && dyn == 0 && !ubo_roots.empty() && off / 4 + words <= kUboWords - kUboAlign / 4) {
++    // EXP kExpQcomUboCbuffers: a `constant` [[buffer(0..7)]] root whose loads stay inside the bound 64 KiB
++    // (less the up to 63 words of delta) is read from its uniform block (ldc.u32 on Adreno/Turnip).
++    // In ubo_vec4_layout (selective loop-UBO mode on Turnip), the block is uvec4[kUboWords/4] (16-byte stride):
++    // 16-byte-aligned vec4 dynamic/constant loads emit a single OpLoad<uvec4> -> one 128-bit `ldc.u.4` in IR3,
++    // while sub-vec4/unaligned loads fall back cleanly to PSB `ldg`.
++    if (read_only && !ubo_roots.empty() && off / 4 + words <= kUboWords - kUboAlign / 4 &&
++        (dyn == 0 || ubo_vec4_layout)) {
+         if (auto it = ubo_roots.find(root); it != ubo_roots.end()) {
+-            std::vector<uint32_t> w;
+-            for (uint32_t k = 0; k < words; ++k) {
+-                const uint32_t idx = spv.alloc_id();
+-                spv.emit_op(128 /* OpIAdd */, {t_u32, idx, it->second.delta, spv.const_u32(off / 4 + k)});
+-                const uint32_t elem_ptr = spv.alloc_id();
+-                spv.emit_op(65 /* OpAccessChain */, {t_ptr_ubo_u32, elem_ptr, it->second.var, spv.const_u32(0), idx});
+-                const uint32_t v = spv.alloc_id();
+-                spv.emit_op(61 /* OpLoad */, {t_u32, v, elem_ptr});
+-                w.push_back(v);
+-            }
+-            ++ubo_loads;
+-            uint32_t raw = w[0];
+-            uint32_t raw_t = t_u32;
+-            if (words > 1) {
+-                raw_t = spv.type_vector(t_u32, words);
+-                raw = spv.alloc_id();
+-                Words ops{raw_t, raw};
+-                ops.insert(ops.end(), w.begin(), w.end());
+-                spv.emit_op(80 /* OpCompositeConstruct */, ops);
++            if (ubo_vec4_layout) {
++                // In selective-UBO mode (uvec4[kUboWords / 4], 16-byte stride):
++                // - Dynamic loads (`dyn != 0`): only when `dyn` is a provable multiple of 4 words (`dyn_align16`),
++                //   `off` is 16-byte aligned, and `words == 4`, emitting one 128-bit `OpLoad<uvec4>` -> `ldc.u.4`.
++                //   Safety: push_ubo_descriptors_locked requires 16-byte buffer-address alignment when binding
++                //   vec4-layout UBOs (Metal setVertexBuffer/setVertexBytes/Unity cbuffers are >= 16-byte aligned).
++                // - Constant-offset loads (`dyn == 0`): stay on the preamble PSB path (already hoisted once per wave).
++                if (dyn != 0 && dyn_align16 && words == 4 && (off & 15u) == 0) {
++                    const uint32_t delta_v4 = spv.alloc_id();
++                    spv.emit_op(194 /* OpShiftRightLogical */, {t_u32, delta_v4, it->second.delta, spv.const_u32(2)});
++                    const uint32_t dyn_v4 = spv.alloc_id();
++                    spv.emit_op(194 /* OpShiftRightLogical */, {t_u32, dyn_v4, dyn, spv.const_u32(2)});
++                    const uint32_t sum0 = spv.alloc_id();
++                    spv.emit_op(128 /* OpIAdd */, {t_u32, sum0, delta_v4, dyn_v4});
++                    const uint32_t sum = off != 0 ? spv.alloc_id() : sum0;
++                    if (off != 0) {
++                        spv.emit_op(128 /* OpIAdd */, {t_u32, sum, sum0, spv.const_u32(off / 16)});
++                    }
++                    const uint32_t clamped = spv.alloc_id();
++                    spv.emit_op(12 /* OpExtInst */,
++                                {t_u32, clamped, glsl_ext, 38 /* UMin */, sum, spv.const_u32(kUboWords / 4 - 1)});
++                    const uint32_t elem_ptr = spv.alloc_id();
++                    spv.emit_op(65 /* OpAccessChain */,
++                                {t_ptr_ubo_v4u32, elem_ptr, it->second.var, spv.const_u32(0), clamped});
++                    const uint32_t raw = spv.alloc_id();
++                    spv.emit_op(61 /* OpLoad */, {t_v4u32, raw, elem_ptr});
++                    ++ubo_loads;
++                    if (t_v4u32 == res_t) return raw;
++                    const uint32_t out = spv.alloc_id();
++                    spv.emit_op(124 /* OpBitcast */, {res_t, out, raw});
++                    return out;
++                }
++            } else {
++                std::vector<uint32_t> w;
++                for (uint32_t k = 0; k < words; ++k) {
++                    const uint32_t idx = spv.alloc_id();
++                    spv.emit_op(128 /* OpIAdd */, {t_u32, idx, it->second.delta, spv.const_u32(off / 4 + k)});
++                    const uint32_t elem_ptr = spv.alloc_id();
++                    spv.emit_op(65 /* OpAccessChain */, {t_ptr_ubo_u32, elem_ptr, it->second.var, spv.const_u32(0), idx});
++                    const uint32_t v = spv.alloc_id();
++                    spv.emit_op(61 /* OpLoad */, {t_u32, v, elem_ptr});
++                    w.push_back(v);
++                }
++                ++ubo_loads;
++                uint32_t raw = w[0];
++                uint32_t raw_t = t_u32;
++                if (words > 1) {
++                    raw_t = spv.type_vector(t_u32, words);
++                    raw = spv.alloc_id();
++                    Words ops{raw_t, raw};
++                    ops.insert(ops.end(), w.begin(), w.end());
++                    spv.emit_op(80 /* OpCompositeConstruct */, ops);
++                }
++                if (raw_t == res_t) return raw;
++                const uint32_t out = spv.alloc_id();
++                spv.emit_op(124 /* OpBitcast */, {res_t, out, raw});
++                return out;
+             }
+-            if (raw_t == res_t) return raw;
+-            const uint32_t out = spv.alloc_id();
+-            spv.emit_op(124 /* OpBitcast */, {res_t, out, raw});
+-            return out;
+         }
+     }
+     if (t_ptr_psb_u32_s4 == 0) {
+@@ -1719,10 +1757,12 @@ void AirLowering::lower_gep(const AirInst& inst) {
+         struct {
+             uint32_t guarded_off, guarded_root, guarded_dyn, guard_mask;
+             bool dyn_signed;
++            bool dyn_align16;
+             uint32_t dyn_base;
+         } const bv{mod.values[base_vi].guarded_off,        mod.values[base_vi].guarded_root,
+                    mod.values[base_vi].guarded_dyn,        mod.values[base_vi].guard_mask,
+-                   mod.values[base_vi].guarded_dyn_signed, mod.values[base_vi].guarded_dyn_base};
++                   mod.values[base_vi].guarded_dyn_signed, mod.values[base_vi].guarded_dyn_align16,
++                   mod.values[base_vi].guarded_dyn_base};
+         // Root-relative dynamic path: guarded base with a known root mask, every runtime index a 32/64-bit
+         // integer times a stride that is a whole number of words, and a non-negative constant part.
+         // Constant addends of an index (i + 1, (i << 2) | 3) move into the constant part, so arr[i] and
+@@ -1811,16 +1851,19 @@ void AirLowering::lower_gep(const AirInst& inst) {
+         // The word offset is unsigned (root-relative loads: Turnip zero-extends their 32-bit offset) when
+         // every index is provably non-negative; otherwise it is sign-extended into a 64-bit base.
+         bool dyn_signed = bv.dyn_signed;
++        bool dyn_align16 = bv.guarded_dyn == 0 ? true : bv.dyn_align16;
+         for (const auto& [idx_vid, stride, known_nonneg, spv_u32, bytes4] : peeled_terms) {
+             if (!dyn_ok) break;
+             if (spv_u32 != 0) {  // u32, non-negative
+                 dyn_ok = stride != 0 && (stride % 4) == 0 && stride / 4 <= 0x7FFFFFFFull;
++                if ((stride % 16) != 0) dyn_align16 = false;
+                 continue;
+             }
+             const uint32_t itid = mod.values[idx_vid].type_id;
+             const bool int_ok = itid < mod.types.size() && mod.types[itid].kind == AirType::Int &&
+                                 (mod.types[itid].bits == 32 || mod.types[itid].bits == 64);
+             dyn_ok = int_ok && (bytes4 || (stride != 0 && (stride % 4) == 0 && stride / 4 <= 0x7FFFFFFFull));
++            if (bytes4 || (stride % 16) != 0) dyn_align16 = false;
+             if (dyn_ok && !known_nonneg && !is_nonneg(idx_vid)) dyn_signed = true;
+         }
+         if (dyn_ok) {
+@@ -1890,6 +1933,7 @@ void AirLowering::lower_gep(const AirInst& inst) {
+             dst_v.guarded_root = root;
+             dst_v.guarded_dyn = masked;
+             dst_v.guarded_dyn_signed = dyn_signed;
++            dst_v.guarded_dyn_align16 = dyn_align16;
+             dst_v.guarded_dyn_base = dyn_base;
+             dst_v.guard_mask = mask;
+             dst_v.spv_type = t_u64;
+@@ -1927,10 +1971,12 @@ void AirLowering::lower_gep(const AirInst& inst) {
+             dst_v.guarded_root = bv.guarded_root;
+             dst_v.guarded_dyn = bv.guarded_dyn;
+             dst_v.guarded_dyn_signed = bv.dyn_signed;
++            dst_v.guarded_dyn_align16 = bv.dyn_align16;
+             dst_v.guarded_dyn_base = bv.dyn_base;
+             dst_v.guard_mask = bv.guard_mask;
+         } else {
+             dst_v.guarded_dyn_signed = false;
++            dst_v.guarded_dyn_align16 = false;
+             dst_v.guarded_dyn_base = 0;
+             uint32_t gaddr = guard_addr(addr, &dst_v.guard_mask);
+             dst_v.spv_id = gaddr;
+@@ -2269,7 +2315,7 @@ void AirLowering::lower_load(const AirInst& inst) {
+                           ? emit_root_load(inst.explicit_type, res_t, pv.guarded_dyn_base, pv.guarded_off, 0,
+                                            ro, align)
+                           : emit_root_load(inst.explicit_type, res_t, pv.guarded_root, pv.guarded_off,
+-                                           pv.guarded_dyn, ro, align);
++                                           pv.guarded_dyn, ro, align, pv.guarded_dyn_align16);
+         }
+         if (root_id != 0) {
+             out_id = root_id;
+diff --git a/runtime/graphics/metal/air_module.hpp b/runtime/graphics/metal/air_module.hpp
+index d0db103..bbf0f61 100644
+--- a/runtime/graphics/metal/air_module.hpp
++++ b/runtime/graphics/metal/air_module.hpp
+@@ -77,6 +77,7 @@ struct AirValue {
+     // Then guarded_dyn_base = guarded_root + sext64(4 * guarded_dyn) (u64 id) and loads use it as their base
+     // (Turnip zero-extends the 32-bit offset of a root-relative access).
+     bool guarded_dyn_signed = false;
++    bool guarded_dyn_align16 = false;  // guarded_dyn is provably a multiple of 4 words (16-byte stride)
+     uint32_t guarded_dyn_base = 0;
+     // u32 mask of the root's dynamic word offsets: ~0 when the root is a real address, kDynNullWordMask when it was
+     // redirected into the null buffer (keeps root + offset inside its zero region). 0 = unknown (no dynamic path).
+diff --git a/runtime/graphics/metal/metal_runtime_core_bindless.inl b/runtime/graphics/metal/metal_runtime_core_bindless.inl
+index 70b456f..ce9bd84 100644
+--- a/runtime/graphics/metal/metal_runtime_core_bindless.inl
++++ b/runtime/graphics/metal/metal_runtime_core_bindless.inl
+@@ -425,6 +425,7 @@ bool ensure_bindless_infra() {
+     // compute: bindings 0-7, fragment: 8-15); set 1 stays empty (ray tracing layouts use it for structures, and their
+     // kernels get no UBOs). Must be known before the first shader is translated (its own cache variant).
+     set_ubo_cbuffers(g_vk->ubo_cbuffers());
++    set_ubo_cbuffers_dyn_only(g_vk->ubo_cbuffers() && g_vk->is_mesa_turnip());
+     set_clip_distance_emulated(g_vk->clip_distance_emulated());  // Mali: no shaderClipDistance
+     set_aligned_word_loads(device::gpu_vendor_id() == 0x13B5);  // Mali: vector loads need the alignment stated
+     VkDescriptorSetLayout set_layouts[3] = {g_bindless_set_layout, VK_NULL_HANDLE, VK_NULL_HANDLE};
+@@ -447,11 +448,14 @@ bool ensure_bindless_infra() {
+             vkCreateDescriptorSetLayout(dev, &pdl, nullptr, &set_layouts[2]) == VK_SUCCESS) {
+             n_set_layouts = 3;
+             MLR_LOGI(kTag, "Constant buffers as UBOs (EXP): pipeline layout set %u = %u push-descriptor uniform "
+-                     "buffers; constant [[buffer(0..7)]] loads at constant offsets read them", kUboSet,
+-                     2 * kPcInlineBufs);
++                     "buffers; %s", kUboSet, 2 * kPcInlineBufs,
++                     ubo_cbuffers_dyn_only()
++                         ? "Turnip selective mode (loop-indexed vec4 loads from constant [[buffer(0..7)]])"
++                         : "constant [[buffer(0..7)]] loads at constant offsets read them");
+         } else {
+             MLR_LOGE(kTag, "Constant buffers as UBOs: descriptor set layouts failed; experiment off");
+             set_ubo_cbuffers(false);
++            set_ubo_cbuffers_dyn_only(false);
+         }
+     }
+     VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
+index 9bad1cb..ceb08ba 100644
+--- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
++++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
+@@ -1769,6 +1769,9 @@ void push_ubo_descriptors_locked(VkCommandBuffer cmd, VkPipelineBindPoint bp, ui
+     VkDescriptorBufferInfo infos[2 * kPcInlineBufs];
+     VkWriteDescriptorSet writes[2 * kPcInlineBufs];
+     uint32_t n = 0;
++    // Note: in ubo_vec4_layout (selective loop-UBO mode on Turnip), emit_root_load divides delta by 4 words
++    // (16-byte stride), so the bound buffer address must be 16-byte aligned; warn once if ever not.
++    static std::atomic<uint32_t> s_ubo_align_warn{0};
+     for (uint32_t m = mask; m != 0; m &= m - 1) {
+         const uint32_t b = static_cast<uint32_t>(__builtin_ctz(m));
+         if (b >= 2 * kPcInlineBufs) break;
+@@ -1777,6 +1780,10 @@ void push_ubo_descriptors_locked(VkCommandBuffer cmd, VkPipelineBindPoint bp, ui
+         const UboSlot& u = frag ? hi[s] : lo[s];
+         const uint64_t bda = frag ? hi_bda[s] : lo_bda[s];
+         const uint64_t aligned = bda & ~static_cast<uint64_t>(kUboAlign - 1);
++        if (bda != 0 && (bda & 15u) != 0 && ubo_cbuffers_dyn_only() && s_ubo_align_warn.fetch_add(1) < 8) {
++            MLR_LOGW(kTag, "Constant buffers as UBOs: %s slot %u address 0x%llx is not 16-byte aligned",
++                     frag ? "fragment" : "vertex/compute", s, static_cast<unsigned long long>(bda));
++        }
+         VkDescriptorBufferInfo& di = infos[n];
+         if (bda != 0 && u.buf != VK_NULL_HANDLE && aligned >= u.start && bda < u.start + u.size) {
+             di.buffer = u.buf;
+diff --git a/runtime/graphics/metal/metal_shaders.cpp b/runtime/graphics/metal/metal_shaders.cpp
+index 3f8232e..5be9361 100644
+--- a/runtime/graphics/metal/metal_shaders.cpp
++++ b/runtime/graphics/metal/metal_shaders.cpp
+@@ -1215,6 +1215,7 @@ std::atomic<bool> g_subgroup_clustered{true};
+ std::atomic<bool> g_u64_bitcast_split{true};
+ std::atomic<bool> g_sg_inactive_unsafe{false};
+ std::atomic<bool> g_ubo_cbuffers{false};
++std::atomic<bool> g_ubo_cbuffers_dyn_only{false};
+ std::atomic<bool> g_clip_emulated{false};
+ std::atomic<bool> g_aligned_word_loads{false};
+ std::atomic<bool> g_texel_views{true};
+@@ -1242,6 +1243,7 @@ std::string disk_cache_variant_suffix() {
+                        (g_u64_bitcast_split.load(std::memory_order_relaxed) ? 0 : 2) |
+                        (g_sg_inactive_unsafe.load(std::memory_order_relaxed) ? 8 : 0) |
+                        (g_ubo_cbuffers.load(std::memory_order_relaxed) ? 16 : 0) |
++                       (g_ubo_cbuffers_dyn_only.load(std::memory_order_relaxed) ? 16384 : 0) |
+                        (g_clip_emulated.load(std::memory_order_relaxed) ? 32 : 0) |
+                        (g_texel_views.load(std::memory_order_relaxed) ? 0 : 64) |
+                        (g_rbuf_views.load(std::memory_order_relaxed) ? 128 : 0) |
+@@ -1637,6 +1639,10 @@ void set_ubo_cbuffers(bool on) { g_ubo_cbuffers.store(on, std::memory_order_rela
+ 
+ bool ubo_cbuffers() { return g_ubo_cbuffers.load(std::memory_order_relaxed); }
+ 
++void set_ubo_cbuffers_dyn_only(bool on) { g_ubo_cbuffers_dyn_only.store(on, std::memory_order_relaxed); }
++
++bool ubo_cbuffers_dyn_only() { return g_ubo_cbuffers_dyn_only.load(std::memory_order_relaxed); }
++
+ void set_clip_distance_emulated(bool on) { g_clip_emulated.store(on, std::memory_order_relaxed); }
+ 
+ bool clip_distance_emulated() { return g_clip_emulated.load(std::memory_order_relaxed); }
+diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
+index 8472a11..2d3f6a1 100644
+--- a/runtime/graphics/metal/metal_shaders.hpp
++++ b/runtime/graphics/metal/metal_shaders.hpp
+@@ -170,6 +170,8 @@ constexpr uint32_t kFetchSet = 3;
+ uint32_t spirv_fetch_attachment_mask(const std::vector<uint32_t>& words);
+ void set_ubo_cbuffers(bool on);
+ bool ubo_cbuffers();
++void set_ubo_cbuffers_dyn_only(bool on);
++bool ubo_cbuffers_dyn_only();
+ // Driver without shaderClipDistance (Mali): [[clip_distance]] is emulated with a varying at kClipEmulLocation and a
+ // fragment demote (air_lower.hpp). Every vertex and fragment shader changes, so a cache variant of its own (_q32).
+ // Must be set before the first shader is translated.
+@@ -530,6 +532,7 @@ bool translate_linked_vertex_to_spirv(
+ // v72: Track L2 (Len's Island / general): track non-negative scalar allocas in is_nonneg() so MSL loop
+ //      counters keep 32-bit unsigned dynamic offsets (enabling ldg.a.u32 / selective loop UBO), plus
+ //      (x * C) / C -> x algebraic fold for Unity HLSLcc instanced shaders.
++//      Selective loop-UBO mode on Turnip uses its own cache variant bit (16384 in _q<mask>).
+ constexpr uint32_t kShaderCacheVersion = 72;
+ 
+ // Compute [[stage_in]] (a kernel fetching through the MTLStageInputOutputDescriptor of its pipeline: UE4's and
+diff --git a/runtime/graphics/vulkan/vk_context.cpp b/runtime/graphics/vulkan/vk_context.cpp
+index c311468..a8f364c 100644
+--- a/runtime/graphics/vulkan/vk_context.cpp
++++ b/runtime/graphics/vulkan/vk_context.cpp
+@@ -1111,7 +1111,7 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
+         const bool layout_ok = vk12.uniformBufferStandardLayout == VK_TRUE || vk12.scalarBlockLayout == VK_TRUE;
+         const bool range_ok = props.limits.maxUniformBufferRange >= 65536u &&
+                               props.limits.minUniformBufferOffsetAlignment <= 256u;
+-        if (driver_is_qualcomm_ && pd_ext && layout_ok && range_ok) {
++        if ((driver_is_qualcomm_ || driver_is_turnip_) && pd_ext && layout_ok && range_ok) {
+             dev_exts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+             en12.uniformBufferStandardLayout = vk12.uniformBufferStandardLayout;
+             ubo_cbuffers_ = true;
+-- 
+2.56.1
+

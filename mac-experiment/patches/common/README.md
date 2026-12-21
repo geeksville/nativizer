@@ -45,8 +45,10 @@ the merged eleven-commit series; upstream `main` contains it, PR #77
 | `optimize/0001-air-lower-StageArgs-slot-loads-through-one-shared-re.patch` | Lower `StageArgs` slot loads through one shared read-only array deref (NIR vectorizes adjacent texture/sampler/buffer slots into `ldg.u32 ..., 4`; preamble shrinks ~15–30%) |
 | `optimize/0002-linux-detect-Turnip-via-VK_DRIVER_FILES-VK_ICD_FILEN.patch` | On a Linux system Vulkan loader (`cfg.vk_driver_lib` empty), detect Turnip via `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` so Mesa's `shader_cache/driver_cache` is enabled without forcing `TU_DEBUG=sysmem` (rebased onto the `compiler_cache_tag()` code) |
 | `optimize/0003-metal-sort-pass-PSOs-by-use-in-the-GPU-profile.patch` | GPU profile pass trace tracks per-PSO draws/vertices, sorts the pass description heaviest-first (so `GPU top` and `dump_heavy_shaders` name the workhorse PSOs instead of Draw 0/1) and logs a one-time `GPU pass PSOs` breakdown; validated on Len's Island Phase 2 (`doc/plans/lens-optim.md`) |
+| `optimize/0004-air-prove-nonneg-scalar-allocas-and-fold-mul-div.patch` | Track non-escaping `<=32`-bit integer allocas in `AirLowering::is_nonneg()` so MSL loop counters keep 32-bit unsigned dynamic offsets (`ldg.a.u32`, 0 64-bit carry ops, `kShaderCacheVersion` `71 → 72`), and fold `(x * C) / C -> x` for Unity HLSLcc instanced shaders (`fs:71b6` `ic=106 → 64`, `ru=6 → 5`) |
+| `optimize/0005-metal-selective-uvec4-loop-UBO-on-Turnip.patch` | Enable push-descriptor `uvec4[kUboWords/4]` UBOs (`kUboSet`, cache variant bit `16384`) on Turnip selectively for `constant [[buffer(0..7)]]` slots with 16-byte-strided dynamically indexed vec4 loads inside a loop (`2× ldc.u.4`/iter into shared regs, `ecsos_SY 113 → 34`; Len's Island `23.27 → 24.86 FPS` **+6.8%**, `RP#20 −1.38 ms`, `RP#3 −0.98 ms`; Stray `35.03 FPS`, only 7.8 UBO pushes/frame, zero regression) |
 
 The earlier fork branches `pr-8fps` (`43674df`, now upstream + `0017`),
 `pr-speedups` and local `pr-presentation` remain in the history. A build of
-`42dcb28` + these 4 common patches + 2 `patches/jvm/` patches is 131/131
+`42dcb28` + these 6 common patches + 2 `patches/jvm/` patches is 131/131
 (`machlator-dev 0.5.38-dev+g42dcb28`, validated on `odin3` 2026-12-20).
