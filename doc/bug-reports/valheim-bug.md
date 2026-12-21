@@ -1,13 +1,50 @@
 # Valheim (macOS depot) — ground renders too dark under Machlator
 
-**Status:** investigation done, cause narrowed (not yet fixed) · **Date:** 2026-12-21
-**Target:** odin3 (Armada OS, Adreno 830) · **Runtime:** `machlator-dev 0.5.47-dev+g898ebef`
-(upstream `898ebef` v0.5.47 + local `patches/common/optimize/0001`–`0005`,
-`patches/jvm/fixes/0001`–`0002`) · **Game:** Valheim, appid `892970`, build `27032906`,
+**Status:** root cause found & fixed in `patches/common/fixes/0001-metal-honor-sRGB-CAMetalLayer-pixelFormat-on-direct-.patch`, installed on `odin3` as `machlator-dev 0.5.48-dev+g325bd98` (awaiting human visual verification) · **Date:** 2026-12-21
+**Target:** odin3 (Armada OS, Adreno 830) · **Repro runtime:** `machlator-dev 0.5.47-dev+g898ebef` · **Fixed runtime:** `machlator-dev 0.5.48-dev+g325bd98` (upstream `325bd98` + `patches/common/fixes/0001` + `optimize/0001`–`0003` + `patches/jvm/fixes/0001`–`0002`) · **Game:** Valheim, appid `892970`, build `27032906`,
 macOS depot `valheim.app`, Unity **6000.0.85f2**, 1366×768 render → 1920×1080 window,
 told 120 Hz, Steam `GAMESCOPE_FPS_LIMIT=60`, `GAMESCOPE_DISPLAY_HDR_ENABLED=1`.
 
-## Summary
+## Root Cause (Updated 2026-12-21)
+
+**Machlator dropped sRGB encoding on direct-swapchain presents when `CAMetalLayer.pixelFormat` is `MTLPixelFormatBGRA8Unorm_sRGB` (81).**
+
+*Note on the earlier triage below:* the first-pass analysis inspected `rtdump_view.py`'s PNGs of the offscreen render targets (`050_rp143`, `051_rp144`), which were already bright and properly sRGB-encoded (mean luma **57/255**), and compared unflipped offscreen RTs against the upright final backbuffer. That misattributed the symptom to the shadow mask (`pass#87`) and screen-space AO (`pass#108`, `_AO_TemporalAccumm`).
+
+What actually happened on screen:
+
+1. Machlator created the SDR Vulkan swapchain unconditionally as **`VK_FORMAT_B8G8R8A8_UNORM` (`44`)** (`vk_context.cpp:1522`), even though the Odin 3 surface advertises `VK_FORMAT_B8G8R8A8_SRGB` (`50/0`) first:
+   ```
+   Surface formats: 50/0 44/0 ...
+   Swapchain created: 1920x1080, fmt=44
+   ```
+2. Unity sets `CAMetalLayer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB (81)` (`VkFormat 50`) and compiles its final blit PSO (`fshader`) targeting `c0 = 50`.
+3. Because the game's `drawableSize` (`1920×1080`) matches the swapchain extent with no pre-rotation, HDR, or framegen, `next_drawable()` (`metal_runtime_present_drawable.inl:328–360`) bypassed `composite_backing_texture()` and handed the game the `VkFormat 44` (`UNORM`) swapchain image directly. (On non-16:9 Android phones like 2362×1080, `lw != sc_ext.width` always forced the composited path, where commit `170f5b7` / `blit_darkens()` + `present_copy.frag` `pc.srgb = 1` had already fixed sRGB encoding.)
+4. When Unity ran its final blit pass (`fshader`: `tex.sample(...)` from the 1920×1080 `BGRA8Unorm_sRGB` backbuffer `0x10000018` into the drawable):
+   - Machlator silently compiled a mismatched PSO variant (`machlator_2026-12-21_11-19-44.log:4089`):
+     ```
+     PSO variant for pass formats: pso c0=50 c1=0 c2=0 c3=0 ds=0 -> pass c0=44 c1=0 c2=0 c3=0 ds=0 (fs=fshader)
+     ```
+   - Sampling `0x10000018` (`VK_FORMAT_B8G8R8A8_SRGB`) hardware-decoded sRGB → linear ($x^{2.2}$).
+   - Writing the linear fragment output to the `UNORM` swapchain (`VkFormat 44`) did **not** re-encode linear → sRGB.
+   - Gamescope/display applied sRGB gamma a second time, crushing midtones and shadows (especially dark meadow grass: $0.25^{2.2} \approx 0.05$).
+5. **Quantitative confirmation from the log's own `Flash probe` (which reads the presented `VkFormat 44` swapchain image):**
+   - `f3433_ground` backbuffer `051_rp144` (intended sRGB bytes): 8×8 grid mean luma **55.8/255** (full-image **57.2**).
+   - Same image after sRGB→linear decode with no re-encode: 8×8 grid mean luma **14.5/255** (full-image **16.0**).
+   - Actual `Flash probe` logged on the presented swapchain image: **`brightness min 15 avg 16 max 18`**.
+   - Menu frame `f1017`: intended **47.3**, linearised **14.9**, `Flash probe` logged **avg 12, max 16**.
+   - The exact same `PSO variant for pass formats: pso c0=50 -> pass c0=44 (fs=fshader)` also occurred in **Len's Island** and **Thronefall**.
+
+## Fix (`mac-experiment/patches/common/fixes/0001-metal-honor-sRGB-CAMetalLayer-pixelFormat-on-direct-.patch`)
+
+- **`VkContext` (`vk_context.{hpp,cpp}`):** track `srgb_surface_` / `want_srgb_` / `srgb_active_` and prefer `VK_FORMAT_B8G8R8A8_SRGB` / `VK_FORMAT_R8G8B8A8_SRGB` (`SRGB_NONLINEAR`) in `create_swapchain()` when `want_srgb_` is set and `!hdr_out`.
+- **`CAMetalLayer` (`metal_runtime_present_layer.inl`):** log the first 8 `setPixelFormat:` calls; call `update_layer_srgb()` to toggle `g_vk->set_srgb_swapchain()` and flag `g_srgb_dirty` when the surface offers sRGB; rebuild the SDR swapchain in `apply_surface_changes()` so direct draws into swapchain images get hardware sRGB encoding with zero extra copy pass and native `c0=50` PSO matching.
+- **Fallback (`metal_runtime_present_drawable.inl`):** if a surface lacks an sRGB swapchain format (or a layer's sRGB flag disagrees with `from.format`), `srgb_mismatch` routes `next_drawable()` through `composite_backing_texture()` so `present_copy.frag` (`pc.srgb = 1`) encodes sRGB.
+- **Composite copy safety (`metal_runtime_present.inl`):** in `record_composite_into()`, allow `vkCmdCopyImage` for UNORM → sRGB twin copies (`!src->srgb_image`, same size) so UNORM intermediate targets (e.g. LSFG) are not double-encoded by `vkCmdBlitImage`.
+
+## Initial Triage Record (Historical — Superseded by Root Cause Above)
+
+The original capture notes are kept below for completeness.
 
 The player reports the meadow **ground looks much darker than it should**. Captured with the
 generic `perf-capture` harness (`MACHLATOR_PERF_DIAG=1` + `MACHLATOR_SHADER_AUDIT=1`) on a

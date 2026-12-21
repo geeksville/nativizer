@@ -1,0 +1,247 @@
+From 3acc2fa212be14407ed5dadcb5aa976e0d6fd05b Mon Sep 17 00:00:00 2001
+From: Kevin Hester <kevinh@geeksville.com>
+Date: Mon, 21 Dec 2026 12:05:39 -0800
+Subject: [PATCH 1/6] metal: honor sRGB CAMetalLayer pixelFormat on
+ direct-swapchain presents
+
+When a game sets CAMetalLayer.pixelFormat to an sRGB format (such as
+MTLPixelFormatBGRA8Unorm_sRGB = 81 in Unity titles like Valheim, Len's
+Island and Thronefall) and the layer size matches the swapchain with no
+pre-rotation, HDR or frame generation, next_drawable() handed out the
+UNORM swapchain image (VK_FORMAT_B8G8R8A8_UNORM = 44) directly.
+
+The game's final present shader sampled its sRGB backbuffer (hardware
+sRGB->linear decode) and wrote the linear result straight into the UNORM
+swapchain image without linear->sRGB encoding (logged as "PSO variant
+for pass formats: pso c0=50 ... -> pass c0=44 (fs=fshader)"). The
+compositor/display then applied sRGB gamma a second time, severely
+darkening the picture (Valheim Flash probe mean luma 16/255 vs 56/255
+in the sRGB backbuffer). Android phones with non-16:9 panels hid this
+because lw != sc_ext.width forced the composited copy-shader path.
+
+Fix both paths:
+1. Track sRGB SDR swapchain preference in VkContext (set_srgb_swapchain /
+   srgb_surface / srgb_swapchain_active) and rebuild the SDR swapchain
+   as BGRA8_SRGB / RGBA8_SRGB when CAMetalLayer setPixelFormat: selects
+   an sRGB format and the surface offers one (zero extra copy pass or
+   VRAM overhead, and the game's c0=50 PSO matches natively).
+2. As a fallback when the surface only offers UNORM (or a layer's sRGB
+   flag disagrees with the active swapchain), route next_drawable()
+   through composite_backing_texture() so present_copy.frag performs the
+   sRGB encode (pc.srgb = 1).
+3. In record_composite_into(), allow vkCmdCopyImage for UNORM -> sRGB
+   twin copies (e.g. LSFG UNORM targets into an sRGB swapchain) so
+   already-encoded display values are not re-encoded by vkCmdBlitImage.
+---
+ .../graphics/metal/metal_runtime_present.inl  |  5 ++-
+ .../metal/metal_runtime_present_drawable.inl  | 10 ++++-
+ .../metal/metal_runtime_present_layer.inl     | 41 +++++++++++++++++++
+ runtime/graphics/vulkan/vk_context.cpp        | 26 ++++++++++--
+ runtime/graphics/vulkan/vk_context.hpp        | 11 +++++
+ 5 files changed, 87 insertions(+), 6 deletions(-)
+
+diff --git a/runtime/graphics/metal/metal_runtime_present.inl b/runtime/graphics/metal/metal_runtime_present.inl
+index fbca525..fda1360 100644
+--- a/runtime/graphics/metal/metal_runtime_present.inl
++++ b/runtime/graphics/metal/metal_runtime_present.inl
+@@ -646,7 +646,10 @@ void record_composite_into(MlrMTLCommandBuffer* cb, MlrMTLTexture* src, uint32_t
+     }
+     const VkFormat sc_fmt = g_vk->swapchain_format();
+     const PictureBlit at = picture_blit(place, sw, sh, ext.width, ext.height);
+-    if (src->vk_img.format == sc_fmt && dw == sw && dh == sh) {
++    if ((src->vk_img.format == sc_fmt ||
++         (!src->srgb_image && srgb_to_unorm(src->vk_img.format) == srgb_to_unorm(sc_fmt) &&
++          srgb_to_unorm(src->vk_img.format) == src->vk_img.format)) &&
++        dw == sw && dh == sh) {
+         VkImageCopy ic{};
+         ic.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+         ic.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+diff --git a/runtime/graphics/metal/metal_runtime_present_drawable.inl b/runtime/graphics/metal/metal_runtime_present_drawable.inl
+index 0223fe8..4ccb884 100644
+--- a/runtime/graphics/metal/metal_runtime_present_drawable.inl
++++ b/runtime/graphics/metal/metal_runtime_present_drawable.inl
+@@ -324,11 +324,17 @@ MlrCAMetalDrawable* next_drawable(MlrCAMetalLayer* l, MlrMTLTexture* own, const
+     // needs the offscreen drawable even when the sizes match (one copy into the swapchain per presented image). So
+     // does a pre-rotated swapchain (portrait images holding the picture turned: the present pass turns it), and an
+     // HDR10 swapchain (the game draws scRGB, the present pass PQ-encodes it), and a PQ frame on an SDR swapchain (the
+-    // present pass tone-maps it).
++    // present pass tone-maps it), and an sRGB/UNORM mismatch between the layer's pixelFormat and the swapchain (e.g.
++    // a surface that only offers UNORM while the game's layer is BGRA8Unorm_sRGB: direct draws would write linear
++    // values without hardware sRGB encoding, producing a severely darkened picture).
++    const VkFormat layer_vk = l ? mtl_pixel_format_to_vk(l->pixel_format) : VK_FORMAT_UNDEFINED;
++    const bool srgb_mismatch =
++        layer_vk != VK_FORMAT_UNDEFINED &&
++        (srgb_to_unorm(layer_vk) != layer_vk) != (srgb_to_unorm(from.format) != from.format);
+     if (own || lw != sc_ext.width || lh != sc_ext.height || framegen::wanted() || fsr_present_on() ||
+         g_vk->swapchain_rotation() != 0 ||
+         g_vk->hdr_output_active() || g_layer_pq.load(std::memory_order_acquire) ||
+-        g_drawable_own_format.load(std::memory_order_relaxed)) {
++        g_drawable_own_format.load(std::memory_order_relaxed) || srgb_mismatch) {
+         if (MlrMTLTexture* backing = own ? own : composite_backing_texture(l, lw, lh, sc_ext, img_idx)) {
+             backing->fg_drawable = true;
+             __atomic_store_n(&backing->fg_base_seq, uint64_t{0}, __ATOMIC_RELAXED);
+diff --git a/runtime/graphics/metal/metal_runtime_present_layer.inl b/runtime/graphics/metal/metal_runtime_present_layer.inl
+index c3259f0..18e2393 100644
+--- a/runtime/graphics/metal/metal_runtime_present_layer.inl
++++ b/runtime/graphics/metal/metal_runtime_present_layer.inl
+@@ -24,6 +24,7 @@ std::atomic<bool> g_hdr_allowed{false};
+ std::atomic<float> g_hdr_sdr_white_nits{203.0f};
+ std::atomic<float> g_hdr_max_nits{1000.0f};
+ std::atomic<bool> g_hdr_dirty{false};  // the wanted swapchain kind changed: apply_surface_changes rebuilds it
++std::atomic<bool> g_srgb_dirty{false};  // layer sRGB pixelFormat changed: apply_surface_changes rebuilds swapchain
+ // set_hdr_output changed g_hdr_allowed while the game runs (overlay "HDR output"): the next nextDrawable runs
+ // update_layer_hdr on its layer, so the swapchain follows without waiting for the game to touch the layer.
+ std::atomic<bool> g_hdr_reeval{false};
+@@ -69,11 +70,31 @@ void update_layer_hdr(MlrCAMetalLayer* l) {
+ }
+ 
+ // --- CAMetalLayer & Drawable ---
++void update_layer_srgb(MlrCAMetalLayer* l) {
++    if (!l || !g_vk) return;
++    const VkFormat vk_fmt = mtl_pixel_format_to_vk(l->pixel_format);
++    const bool want_srgb = vk_fmt != VK_FORMAT_UNDEFINED && srgb_to_unorm(vk_fmt) != vk_fmt;
++    if (want_srgb == g_vk->srgb_swapchain_wanted()) return;
++    g_vk->set_srgb_swapchain(want_srgb);
++    if (g_vk->srgb_surface()) {
++        g_srgb_dirty.store(true, std::memory_order_release);
++    }
++    MLR_LOGI(kTag, "CAMetalLayer pixelFormat %s (%llu, VkFormat %d): SDR swapchain sRGB %s (surface %s sRGB)",
++             mtl_pixel_format_name(l->pixel_format), static_cast<unsigned long long>(l->pixel_format),
++             static_cast<int>(vk_fmt), want_srgb ? "requested" : "off",
++             g_vk->srgb_surface() ? "offers" : "lacks; will composite");
++}
+ void layer_set_device(MlrCAMetalLayer* l, objc::SEL, MlrMTLDevice* d) { if (l) l->device = d; }
+ void layer_set_fmt(MlrCAMetalLayer* l, objc::SEL, uint64_t fmt) {
+     if (!l) return;
++    static std::atomic<uint32_t> s_logs{0};
++    if (s_logs.fetch_add(1, std::memory_order_relaxed) < 8) {
++        MLR_LOGI(kTag, "CAMetalLayer setPixelFormat: %s (%llu, was %llu)", mtl_pixel_format_name(fmt),
++                 static_cast<unsigned long long>(fmt), static_cast<unsigned long long>(l->pixel_format));
++    }
+     l->pixel_format = fmt;
+     update_layer_hdr(l);
++    update_layer_srgb(l);
+ }
+ void layer_set_wants_edr(MlrCAMetalLayer* l, objc::SEL, bool v) {
+     if (!l) return;
+@@ -303,6 +324,26 @@ void apply_surface_changes() {
+                  static_cast<int>(g_vk->swapchain_format()), g_vk->hdr_output_active() ? "ON" : "off");
+         return;
+     }
++    if (g_srgb_dirty.exchange(false, std::memory_order_acq_rel) && !g_surface_lost.load(std::memory_order_acquire) &&
++        g_vk->swapchain() != VK_NULL_HANDLE && !g_vk->hdr_output_active() &&
++        g_vk->srgb_surface() && g_vk->srgb_swapchain_wanted() != g_vk->srgb_swapchain_active()) {
++        // The layer's pixelFormat switched between sRGB and UNORM (update_layer_srgb): rebuild the SDR swapchain in
++        // the matching format so direct draws into the swapchain encode sRGB in hardware with no extra composite pass.
++        bool ok = false;
++        {
++            ExclusiveRec lock(g_vk_cmd_mtx, kExSwapchain);
++            std::lock_guard slock(g_swapchain_op_mtx);
++            std::lock_guard qlock(g_vk->queue_mutex());
++            if (g_surface_lost.load(std::memory_order_acquire) || g_vk->swapchain() == VK_NULL_HANDLE) return;
++            vkDeviceWaitIdle(g_vk->device());
++            purge_swapchain_fb_cache_locked();
++            ok = g_vk->recreate_swapchain(g_vk->swapchain_extent().width, g_vk->swapchain_extent().height);
++            g_swapchain_gen.fetch_add(1, std::memory_order_relaxed);
++        }
++        MLR_LOGI(kTag, "sRGB swapchain: %s, VkFormat %d, sRGB %s", ok ? "recreated" : "FAILED",
++                 static_cast<int>(g_vk->swapchain_format()), g_vk->srgb_swapchain_active() ? "ON" : "off");
++        return;
++    }
+     if (g_present_mode_dirty.exchange(false, std::memory_order_acq_rel) && !g_surface_lost.load(std::memory_order_acquire) &&
+         g_vk->swapchain() != VK_NULL_HANDLE) {
+         // The in-game "unlock the refresh-rate cap" switch: same swapchain size, another present mode.
+diff --git a/runtime/graphics/vulkan/vk_context.cpp b/runtime/graphics/vulkan/vk_context.cpp
+index ffaa90d..1bcc16b 100644
+--- a/runtime/graphics/vulkan/vk_context.cpp
++++ b/runtime/graphics/vulkan/vk_context.cpp
+@@ -1572,13 +1572,30 @@ bool VkContext::create_swapchain(ANativeWindow* /*window*/, uint32_t width, uint
+                  has_swapchain_colorspace_ ? "on" : "off", list.c_str());
+     }
+     VkSurfaceFormatKHR chosen = fmts[0];
++    bool has_srgb = false;
++    VkSurfaceFormatKHR srgb_fmt{};
+     for (const auto& sf : fmts) {
+         // SRGB_NONLINEAR only: with VK_EXT_swapchain_colorspace the same 8-bit formats are also listed with other
+         // color spaces (Display P3, ...), which would change the picture.
+-        if ((sf.format == VK_FORMAT_B8G8R8A8_UNORM || sf.format == VK_FORMAT_R8G8B8A8_UNORM) &&
++        if ((sf.format == VK_FORMAT_B8G8R8A8_SRGB || sf.format == VK_FORMAT_R8G8B8A8_SRGB) &&
+             sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+-            chosen = sf;
+-            break;
++            if (!has_srgb) {
++                has_srgb = true;
++                srgb_fmt = sf;
++            }
++        }
++    }
++    srgb_surface_.store(has_srgb, std::memory_order_release);
++    const bool srgb_wanted = has_srgb && want_srgb_.load(std::memory_order_acquire);
++    if (srgb_wanted) {
++        chosen = srgb_fmt;
++    } else {
++        for (const auto& sf : fmts) {
++            if ((sf.format == VK_FORMAT_B8G8R8A8_UNORM || sf.format == VK_FORMAT_R8G8B8A8_UNORM) &&
++                sf.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
++                chosen = sf;
++                break;
++            }
+         }
+     }
+     // HDR output: HDR10 (A2B10G10R10 + SMPTE ST 2084 PQ, BT.2020). Android composes it as an HDR layer (dataspace
+@@ -1591,6 +1608,7 @@ bool VkContext::create_swapchain(ANativeWindow* /*window*/, uint32_t width, uint
+     hdr10_surface_.store(hdr10, std::memory_order_release);
+     const bool hdr_out = hdr10 && want_hdr_.load(std::memory_order_acquire);
+     if (hdr_out) chosen = {VK_FORMAT_A2B10G10R10_UNORM_PACK32, VK_COLOR_SPACE_HDR10_ST2084_EXT};
++    const bool srgb_out = !hdr_out && (chosen.format == VK_FORMAT_B8G8R8A8_SRGB || chosen.format == VK_FORMAT_R8G8B8A8_SRGB);
+     swapchain_format_ = chosen.format;
+ 
+     VkExtent2D extent = caps.currentExtent;
+@@ -1721,6 +1739,7 @@ bool VkContext::create_swapchain(ANativeWindow* /*window*/, uint32_t width, uint
+                  replacing ? ", the previous swapchain is gone too" : "",
+                  hdr_out ? " (HDR10 swapchain: HDR output off, retrying SDR)" : "");
+         hdr_active_.store(false, std::memory_order_release);
++        srgb_active_.store(false, std::memory_order_release);
+         if (hdr_out && sc_res != VK_ERROR_SURFACE_LOST_KHR) {
+             want_hdr_.store(false, std::memory_order_release);
+             forced_extent_ = forced_req;  // cleared above: the retry would fall back to the surface's lagging size
+@@ -1756,6 +1775,7 @@ bool VkContext::create_swapchain(ANativeWindow* /*window*/, uint32_t width, uint
+     }
+ #endif
+     hdr_active_.store(hdr_out, std::memory_order_release);
++    srgb_active_.store(srgb_out, std::memory_order_release);
+     MLR_LOGI(kTag, "Swapchain: %ux%u VkFormat %d, color space %d (%s), %u images requested (surface allows %u..%u), "
+              "compositeAlpha %s (supported 0x%x), readable %d%s", extent.width, extent.height,
+              static_cast<int>(chosen.format), static_cast<int>(chosen.colorSpace),
+diff --git a/runtime/graphics/vulkan/vk_context.hpp b/runtime/graphics/vulkan/vk_context.hpp
+index d0610a9..17eebcd 100644
+--- a/runtime/graphics/vulkan/vk_context.hpp
++++ b/runtime/graphics/vulkan/vk_context.hpp
+@@ -443,6 +443,13 @@ public:
+     bool hdr_refused() const { return hdr_refused_.load(std::memory_order_acquire); }
+     bool hdr_output_wanted() const { return want_hdr_.load(std::memory_order_acquire); }
+     bool hdr_output_active() const { return hdr_active_.load(std::memory_order_acquire); }
++    // sRGB SDR swapchain (BGRA8_SRGB / RGBA8_SRGB): set when the game's CAMetalLayer uses an sRGB pixelFormat
++    // (MTLPixelFormatBGRA8Unorm_sRGB / RGBA8Unorm_sRGB) so direct draws into swapchain images perform hardware
++    // linear->sRGB encoding instead of writing raw linear values into a UNORM swapchain.
++    bool srgb_surface() const { return srgb_surface_.load(std::memory_order_acquire); }
++    void set_srgb_swapchain(bool on) { want_srgb_.store(on, std::memory_order_release); }
++    bool srgb_swapchain_wanted() const { return want_srgb_.load(std::memory_order_acquire); }
++    bool srgb_swapchain_active() const { return srgb_active_.load(std::memory_order_acquire); }
+     void set_hdr_luminance(float max_nits, float max_avg_nits, float min_nits) {
+         hdr_max_nits_ = max_nits;
+         hdr_max_avg_nits_ = max_avg_nits;
+@@ -698,6 +705,10 @@ private:
+     std::atomic<bool> want_hdr_{false};
+     std::atomic<bool> hdr_refused_{false};
+     std::atomic<bool> hdr_active_{false};
++    // sRGB SDR swapchain (set_srgb_swapchain): surface offers BGRA8/RGBA8_SRGB + SRGB_NONLINEAR.
++    std::atomic<bool> srgb_surface_{false};
++    std::atomic<bool> want_srgb_{false};
++    std::atomic<bool> srgb_active_{false};
+     ANativeWindow* window_ = nullptr;  // the surface's window (init / replace_surface): HDR10 dataspace check
+     bool has_hdr_metadata_ = false;
+     PFN_vkSetHdrMetadataEXT set_hdr_metadata_ = nullptr;
+-- 
+2.56.1
+

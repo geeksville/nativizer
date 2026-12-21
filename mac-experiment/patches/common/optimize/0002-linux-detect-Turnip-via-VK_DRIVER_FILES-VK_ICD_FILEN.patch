@@ -1,7 +1,7 @@
-From 77a77aee09516768bddeb824c55b898a6a7fe714 Mon Sep 17 00:00:00 2001
+From 897f670359094799ea5a1e942c0248a2d613492e Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Sun, 20 Dec 2026 15:41:35 -0800
-Subject: [PATCH 2/7] linux: detect Turnip via VK_DRIVER_FILES/VK_ICD_FILENAMES
+Subject: [PATCH 3/6] linux: detect Turnip via VK_DRIVER_FILES/VK_ICD_FILENAMES
  for driver_cache
 
 On Linux with the system Vulkan loader, cfg.vk_driver_lib is empty so the
@@ -17,7 +17,7 @@ heavy G-buffer/shadow passes while keeping GMEM where it wins on depth prepass).
  1 file changed, 10 insertions(+), 1 deletion(-)
 
 diff --git a/runtime/game/game_runner.cpp b/runtime/game/game_runner.cpp
-index 43956ab..e787190 100644
+index e7fff94..91262c4 100644
 --- a/runtime/game/game_runner.cpp
 +++ b/runtime/game/game_runner.cpp
 @@ -2024,7 +2024,16 @@ gfx::vk::VkDriverConfig configure_driver(const RunnerConfig& cfg, const MarkerSe

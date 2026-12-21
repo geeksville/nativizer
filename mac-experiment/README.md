@@ -90,11 +90,11 @@ run did is in its log: `Vela FSR 4: device prepared by the provider …` when it
   && git -C mac-experiment/machlator merge --ff-only upstream/main`) and rebuild/reinstall
   `machlator-dev`; then commit the updated gitlink in the superproject. Our 'base' should always
   stay reasonably current with upstream.
-- The **dev base** is `upstream-main` (= upstream `main` `898ebef`, `0.5.47`, refreshed from upstream
-  2026-12-21), so the build script takes it as the base with no `--base` argument. Patches applied on
-  top (7, rebased onto `898ebef` on 2026-12-21): `patches/common/optimize/0001`–`0005` (`optimize/0004`–`0005`
-  also on `geeksville/Machlator:pr-lens-l2` since `19431dd`/`6de3ff1`) and `patches/jvm/fixes/0001`–`0002`.
-  `common/fixes/0017` was merged upstream via PR #106 (merge `bb396e7`, commit `43674df`) and deleted.
+- The **dev base** is `upstream-main` (= upstream `main` `325bd98`, `0.5.48-dev`, refreshed from upstream
+  2026-12-21; PR #118 `optimize/0004`–`0005` is now upstream), so the build script takes it as the base
+  with no `--base` argument. Patches applied on top (6): `patches/common/fixes/0001` (sRGB
+  `CAMetalLayer` direct-swapchain fix), `patches/common/optimize/0001`–`0003`, and
+  `patches/jvm/fixes/0001`–`0002`.
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.

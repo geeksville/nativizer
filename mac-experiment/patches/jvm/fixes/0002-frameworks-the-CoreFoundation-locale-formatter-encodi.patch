@@ -1,7 +1,7 @@
-From 40fc674ff4c49f641df7634d0c9d363c887c9a7b Mon Sep 17 00:00:00 2001
+From f7fa6e0fc642f7a155dbaf654737e4519ecbf073 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Fri, 18 Dec 2026 10:50:19 -0800
-Subject: [PATCH 7/7] frameworks: the CoreFoundation locale / formatter /
+Subject: [PATCH 6/6] frameworks: the CoreFoundation locale / formatter /
  encoding surface a bundled JDK needs
 
 `java_props_macosx.c` -- which sets the macOS system properties (locale, encodings,
@@ -29,10 +29,10 @@ no proxies (which is exactly what setProxyProperties() returns early on).
  1 file changed, 28 insertions(+)
 
 diff --git a/runtime/frameworks/frameworks_core.cpp b/runtime/frameworks/frameworks_core.cpp
-index a8bb2ee..6a84b93 100644
+index 82cc6c9..5ab3e2d 100644
 --- a/runtime/frameworks/frameworks_core.cpp
 +++ b/runtime/frameworks/frameworks_core.cpp
-@@ -7404,6 +7404,34 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+@@ -7410,6 +7410,34 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
      reg_cf("_CFStringCreateMutable", &cf_string_create_mutable);
      reg_cf("_CFStringAppendCString", &cf_string_append_cstring);
      reg_cf("_CFStringNormalize", &cf_string_normalize);
