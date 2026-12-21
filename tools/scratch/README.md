@@ -121,3 +121,10 @@ scripts below remain the Valheim-specific overlay case matrix.
 | `overlay_bench.py` | Host-side orchestrator that streams a stdlib-only 1 Hz collector over ssh (`drm-fdinfo` GPU ns/cycles per process, DRM planes with format/UBWC/inline rotation/SSPP/color pipeline, DPU `bw_ctl`/core clock, interconnect votes, GPU freq residency, CPU, temps, `mangoapp` window geometry, Machlator/`stats.pipe` FPS). Drives the Case matrix by toggling `$MANGOHUD_CONFIGFILE` and Gamescope root atoms (`GAMESCOPE_COMPOSITE_FORCE`, `GAMESCOPE_FPS_LIMIT`, `SIGSTOP` mangoapp), restoring baseline after every case. Artifacts under git-ignored `artifacts/mangohud-overhead/<run>/<seq>-<case>/{raw.json,samples.csv,summary.json}` plus `report.md`. |
 | `overlay_stage3_collect.py` | Stage 3 raw-data collector: captures full-pipeline context + 16 Valheim cases (uncapped/capped ABBA, presets 1–4, SIGSTOP mangoapp, `GAMESCOPE_COMPOSITE_FORCE`, HDR off) as 1 Hz samples plus per-case debugfs dumps (`dri/1/{state,framebuffer,clients,crtc-0/state,status}`, `debug/{core_irq,lutdma,core_perf,sspp}`, interconnect, xprop root, X11 windows, threads/scheduler, `/proc/io`, ctx switches, DRM fdinfo). Writes `artifacts/mangohud-overhead/stage3-valheim/` with `README.md` + `results.json`. `--context-only` is a quick device survey; requires Valheim in a static complex scene. |
 
+## Valheim dark-ground investigation (`doc/bug-reports/valheim-bug.md`)
+
+| Script | What it does |
+| --- | --- |
+| `valheim-ground-probe.py` | Reads a Machlator `machlator_rtdump` directory (raw `.mrt` + `RdFileHeader`) and prints the main-light visibility mask (`0x10000c9a`) histogram/floor share and a per-point table of the HDR scene colour (`0x10000c92`) before the sun pass (`pass#85`), after it (`pass#88`), after `pass#108`, and the final backbuffer. Reproduces the numbers quoted in `doc/bug-reports/valheim-bug.md` (frame `f3433`, odin3, 2026-12-21). |
+
+
