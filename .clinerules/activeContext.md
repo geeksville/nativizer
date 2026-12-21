@@ -89,6 +89,10 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-20 (later 10): **Len's Island Track L2 upstream PR branch pushed + writeup (`doc/reports/pr-lens-l2.md`); dev base refreshed to `b3499a1` (0.5.44).**
+  - Rebased `optimize/0004` + `0005` onto upstream `main` `b3499a1`: commits `19431dd` (`air: prove non-negative scalar allocas and fold (x * C) / C integer divides`, `kShaderCacheVersion 70 → 71`) and `6de3ff1` (`metal: selective push-descriptor uvec4 UBOs on Turnip for loop-indexed constant arrays`, variant bit `16384`) on `geeksville/Machlator:pr-lens-l2`; standalone `--no-patch` build 131/131 (`machlator-6de3ff1`, 40 M). PR to open at https://github.com/geeksville/Machlator/pull/new/pr-lens-l2 against `K1rAQu/Machlator:main`. PR body (summary, problem, solution, validation table, games that benefit, measurement records, checklist) is in `doc/reports/pr-lens-l2.md`.
+  - Local dev series rebased cleanly onto `b3499a1` (`git am -3`, 8 patches, `kShaderCacheVersion 72`), built 131/131 (`machlator-b3499a1-patched`) and installed on `odin3` as `machlator-dev 0.5.44-dev+gb3499a1`; superproject gitlink updated `42dcb28` → `b3499a1`. Track L2 validation numbers (`23.27 → 24.86 FPS` Len's Island, `35.03 FPS` Stray) are unchanged (same changes).
+
 - 2026-12-20 (later 9): **Len's Island Track L2 (`optimize/0004`–`0005`: nonneg scalar allocas + `(x*C)/C` fold + selective `uvec4` loop UBOs on Turnip) implemented and validated on `odin3`.**
   - `patches/common/optimize/0004-air-prove-nonneg-scalar-allocas-and-fold-mul-div.patch` (`kShaderCacheVersion 71 → 72`): tracks non-escaping `<=32`-bit integer allocas in `AirLowering::is_nonneg()` (proving MSL loop counters like `u_xlati9` non-negative so dynamic constant-buffer GEPs take the 32-bit unsigned `ldg.a.u32` path with 0 64-bit carry ops; loop body `59 → 55` IR3 instr, `RP#20 −0.43 ms`, `RP#3 −0.52 ms`), and folds `(x * C) / C -> x` for non-zero integer constants `C != -1` (`fs:71b6d408b30f` `ic 106 → 64`, `nc 68 → 41`, `ru 6 → 5`).
   - `patches/common/optimize/0005-metal-selective-uvec4-loop-UBO-on-Turnip.patch` (cache variant bit `16384`): enables `kUboSet` push-descriptor UBOs on Turnip **selectively** (`ubo_cbuffers_dyn_only()`) only for `constant [[buffer(0..7)]]` slots with 16-byte-strided dynamically indexed vec4 loads inside a loop, using `uvec4[kUboWords/4]` (`ArrayStride 16`) so each dynamic float4 load lowers to one 128-bit `ldc.u.offset0.4.imm.base2` into shared regs (`r48..r55`, `ecsos_SY 113 → 34`). Initial scalar `uint[]` UBO prototype regressed to 13.58 FPS (4× `ldc.u.4` + 12× `sel.b32` per vec4, 132 instr/iter) and was discarded.
@@ -891,7 +895,7 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 7. Add the Eden high-level facts to the `.clinerules` tables when E1 lands:
    new launcher kind, run-root paths (`~/.local/share/nativizer/run/<appid>/`),
    `steam_lib_names`, and the `~/.edencrafters` save bridge source.
-8. **Len's Island Track L1 + Phase 2 + Track L2 are complete** (`doc/plans/lens-optim.md`): combined 1080p boot screen **16.25 → 24.86 FPS (+53.0%)** (`60.85 → 40.09 ms/f`), zero regression on Stray (`35.03 FPS`) / Valheim / Enshrouded. Local Machlator patches on upstream `42dcb28` are now 8: `patches/common/fixes/0017`, `patches/common/optimize/0001`–`0005`, `patches/jvm/fixes/0001`–`0002` (clean 131/131 build installed on `odin3`). Next for Len's Island: Track L5 (game shadow/res settings) or upstreaming `optimize/0003`–`0005` + Armada `a8xx-hybrid-autotune` PR.
+8. **Len's Island Track L1 + Phase 2 + Track L2 are complete** (`doc/plans/lens-optim.md`): combined 1080p boot screen **16.25 → 24.86 FPS (+53.0%)** (`60.85 → 40.09 ms/f`), zero regression on Stray (`35.03 FPS`) / Valheim / Enshrouded. Local Machlator patches on upstream `b3499a1` are now 8: `patches/common/fixes/0017`, `patches/common/optimize/0001`–`0005`, `patches/jvm/fixes/0001`–`0002` (clean 131/131 build installed on `odin3` as `machlator-dev 0.5.44-dev+gb3499a1`). **`optimize/0004`–`0005` are pushed for upstream as `geeksville/Machlator:pr-lens-l2` (`19431dd`/`6de3ff1`; open PR at https://github.com/geeksville/Machlator/pull/new/pr-lens-l2; writeup `doc/reports/pr-lens-l2.md`).** Next for Len's Island: Track L5 (game shadow/res settings), `optimize/0003` upstreaming, or Armada `a8xx-hybrid-autotune` PR.
 
 ## Active Decisions & Open Questions
 
@@ -967,8 +971,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   upstream-main && git -C mac-experiment/machlator merge --ff-only upstream/main`), then rebuild/
   reinstall `machlator-dev` (`mac-experiment/tools/build-machlator.sh --install`) and commit the
   updated gitlink in the superproject — the 'base' for our changes must stay reasonably current
-  wrt upstream. Current base (2026-12-20): `42dcb28` (`0.5.38`; patches `fixes/0017`,
-  `optimize/0001`–`0005`, `jvm/0001`–`0002`). Recorded in
+  wrt upstream. Current base (2026-12-20, refreshed to 0.5.44): `b3499a1` (`0.5.44`; patches
+  `fixes/0017`, `optimize/0001`–`0005`, `jvm/0001`–`0002`; `machlator-dev 0.5.44-dev+gb3499a1`). Recorded in
   `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `mac-experiment/README.md` ground rules.
 - **Armada OS PR work lives in the `armada/` submodule** (`origin` =
   `https://github.com/geeksville/armada.git` fork, `upstream` =

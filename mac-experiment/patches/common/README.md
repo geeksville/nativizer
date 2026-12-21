@@ -35,9 +35,12 @@ For the record:
 The `pr-zomboid` fork branch (`geeksville/Machlator`, `82be4ee`) was the source of
 the merged eleven-commit series; upstream `main` contains it, PR #77
 (OpenGL-over-host-EGL, `1f35646`), PR #105 and PR #106. The dev base refreshed on
-2026-12-20 is upstream `main` `42dcb28` (`0.5.38`, `0.5.38-dev+g42dcb28`).
+2026-12-20 is upstream `main` `b3499a1` (`0.5.44`, `0.5.44-dev+gb3499a1`).
+`optimize/0004`–`0005` are also pushed as the upstream PR branch
+`geeksville/Machlator:pr-lens-l2` (`19431dd` + `6de3ff1`, based on `b3499a1`; PR body in
+`doc/reports/pr-lens-l2.md`).
 
-**Still applied on top of upstream `42dcb28`:**
+**Still applied on top of upstream `b3499a1`:**
 
 | Patch | What it fixes |
 | --- | --- |
@@ -50,5 +53,7 @@ the merged eleven-commit series; upstream `main` contains it, PR #77
 
 The earlier fork branches `pr-8fps` (`43674df`, now upstream + `0017`),
 `pr-speedups` and local `pr-presentation` remain in the history. A build of
-`42dcb28` + these 6 common patches + 2 `patches/jvm/` patches is 131/131
-(`machlator-dev 0.5.38-dev+g42dcb28`, validated on `odin3` 2026-12-20).
+`b3499a1` + these 6 common patches + 2 `patches/jvm/` patches is 131/131
+(`machlator-dev 0.5.44-dev+gb3499a1`, installed on `odin3` 2026-12-20; the
+`patches/common/optimize/0004`–`0005` hunks resolve cleanly with `git am -3` and
+keep `kShaderCacheVersion` at 72 in the combined local series).
