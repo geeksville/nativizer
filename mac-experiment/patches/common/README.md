@@ -33,30 +33,30 @@ For the record:
 | `0016` ask for a 4th swapchain image when the surface allows it | `9555967` |
 | `0017` gate `GAMESCOPE_FPS_LIMIT` on `GAMESCOPE_LIMITER_FEEDBACK` | `43674df` (PR #106, merge `bb396e7`, 2026-12-21) |
 
-**Merged upstream (PR #118; patch files deleted 2026-12-21):**
+**Merged upstream (PR #118 / PR #128; patch files deleted 2026-12-21):**
 
 | Merged patch | Upstream commit |
 | --- | --- |
 | `optimize/0004` prove non-negative scalar allocas + fold `(x * C) / C` | `19431dd` (PR #118, merge `32f8645`, follow-up `43ba868`) |
 | `optimize/0005` selective push-descriptor `uvec4` loop UBOs on Turnip | `6de3ff1` (PR #118, merge `32f8645`) |
+| `fixes/0001` match `CAMetalLayer.pixelFormat` sRGB on direct-swapchain presents | `e1ae448` (PR #128, merge `857a75d`, follow-up `2439b49` "no sRGB swapchain on Android or with generated frames") |
 
 The `pr-zomboid` fork branch (`geeksville/Machlator`, `82be4ee`) was the source of
 the merged eleven-commit series; upstream `main` contains it, PR #77
-(OpenGL-over-host-EGL, `1f35646`), PR #105, PR #106 and PR #118. The dev base refreshed on
-2026-12-21 is upstream `main` `325bd98` (`0.5.48-dev+g325bd98`).
+(OpenGL-over-host-EGL, `1f35646`), PR #105, PR #106, PR #118, PR #128 and PR #129. The dev
+base refreshed on 2026-12-21 is upstream `main` `2439b49` (`0.5.49-dev+g2439b49`).
 
-**Still applied on top of upstream `325bd98`** (rebased on 2026-12-21; `kShaderCacheVersion`
-is bumped from upstream `72 → 73` by `optimize/0001`; the exported files apply cleanly in
+**Still applied on top of upstream `2439b49`** (rebased on 2026-12-21; `kShaderCacheVersion`
+is bumped from upstream `73 → 74` by `optimize/0001`; the exported files apply cleanly in
 this order):
 
 | Patch | What it fixes |
 | --- | --- |
-| `fixes/0001-metal-honor-sRGB-CAMetalLayer-pixelFormat-on-direct-.patch` | Match `CAMetalLayer.pixelFormat` sRGB (`BGRA8Unorm_sRGB` / `RGBA8Unorm_sRGB`) by recreating the SDR swapchain in `VK_FORMAT_B8G8R8A8_SRGB` / `R8G8B8A8_SRGB` when supported (falling back to the composited copy shader with `pc.srgb = 1` if the surface only offers UNORM). Fixes severely darkened Unity games (Valheim, Len's Island, Thronefall) on 1920×1080 direct-swapchain displays (`doc/bug-reports/valheim-bug.md`). **Pushed for upstream as `geeksville/Machlator:pr-valheim` (`e1ae448`) — PR [K1rAQu/Machlator#128](https://github.com/K1rAQu/Machlator/pull/128); body in `doc/reports/pr-valheim.md`** |
-| `optimize/0001-air-lower-StageArgs-slot-loads-through-one-shared-re.patch` | Lower `StageArgs` slot loads through one shared read-only array deref (NIR vectorizes adjacent texture/sampler/buffer slots into `ldg.u32 ..., 4`; preamble shrinks ~15–30%; `kShaderCacheVersion` `72 → 73`) |
+| `optimize/0001-air-lower-StageArgs-slot-loads-through-one-shared-re.patch` | Lower `StageArgs` slot loads through one shared read-only array deref (NIR vectorizes adjacent texture/sampler/buffer slots into `ldg.u32 ..., 4`; preamble shrinks ~15–30%; `kShaderCacheVersion` `73 → 74`) |
 | `optimize/0002-linux-detect-Turnip-via-VK_DRIVER_FILES-VK_ICD_FILEN.patch` | On a Linux system Vulkan loader (`cfg.vk_driver_lib` empty), detect Turnip via `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` so Mesa's `shader_cache/driver_cache` is enabled without forcing `TU_DEBUG=sysmem` (rebased onto the `compiler_cache_tag()` code) |
 | `optimize/0003-metal-sort-pass-PSOs-by-use-in-the-GPU-profile.patch` | GPU profile pass trace tracks per-PSO draws/vertices, sorts the pass description heaviest-first (so `GPU top` and `dump_heavy_shaders` name the workhorse PSOs instead of Draw 0/1) and logs a one-time `GPU pass PSOs` breakdown; validated on Len's Island Phase 2 (`doc/plans/lens-optim.md`) |
 
-The earlier fork branches `pr-8fps`, `pr-lens-l2`, `pr-speedups` and local
-`pr-presentation` remain in history. A build of `325bd98` + these 4 common patches
-(`fixes/0001`, `optimize/0001`–`0003`) + 2 `patches/jvm/` patches is the current
-`machlator-dev 0.5.48-dev+g325bd98` (132/132, installed on `odin3` 2026-12-21).
+The earlier fork branches `pr-8fps`, `pr-lens-l2`, `pr-speedups`, `pr-valheim` and local
+`pr-presentation` remain in history. A build of `2439b49` + these 3 common patches
+(`optimize/0001`–`0003`) + 2 `patches/jvm/` patches is the current
+`machlator-dev 0.5.49-dev+g2439b49` (133/133, installed on `odin3` 2026-12-21).

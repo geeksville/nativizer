@@ -1,7 +1,7 @@
-From c6161d27d0aeb51da541833e12dc1f00265f24e4 Mon Sep 17 00:00:00 2001
+From 85450c9e1fa2dfd4e37fb266a2a159c634559c7c Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Sun, 20 Dec 2026 15:42:12 -0800
-Subject: [PATCH 4/6] metal: sort a render pass's PSOs by use in the GPU
+Subject: [PATCH 3/5] metal: sort a render pass's PSOs by use in the GPU
  profile
 
 The GPU profile's pass key keeps the first two PSO tags bound in a pass
@@ -125,7 +125,7 @@ index b19f974..dbf62f9 100644
  // Per-draw breadcrumbs (forensic mode, drivers with VK_AMD_buffer_marker; 2026-12-03). vkCmdFillBuffer is not allowed
  // inside a render pass, so the unit breadcrumbs above end at the pass: they name a pass, not the draw. The friend's
 diff --git a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
-index daf6a2f..a7a697a 100644
+index 67bef44..8104e65 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
 @@ -1113,14 +1113,33 @@ void enc_end_encoding(MlrMTLRenderCommandEncoder* enc, objc::SEL) {
@@ -185,10 +185,10 @@ index 46b0b60..5e4f078 100644
      uint64_t prof_inst = 0;
      uint32_t prof_indirect = 0;
 diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
-index d2c8362..493299c 100644
+index 059635f..99e3a4c 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
-@@ -1221,7 +1221,9 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
+@@ -1289,7 +1289,9 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
                        t0 ? t0->vk_img.array_layers : 0, static_cast<unsigned long long>(a0 ? a0->load_action : 0),
                        n_color, static_cast<int>(sig.ds));
          std::lock_guard tlock(g_trace_mtx);
@@ -199,7 +199,7 @@ index d2c8362..493299c 100644
          enc->pass_traced.store(true, std::memory_order_release);
      }
  
-@@ -1282,6 +1284,16 @@ void enc_bind_pso_pipeline(MlrMTLRenderCommandEncoder* enc, MlrMTLRenderPipeline
+@@ -1350,6 +1352,16 @@ void enc_bind_pso_pipeline(MlrMTLRenderCommandEncoder* enc, MlrMTLRenderPipeline
      }
  }
  
@@ -216,7 +216,7 @@ index d2c8362..493299c 100644
  void enc_set_pso(MlrMTLRenderCommandEncoder* enc, objc::SEL, MlrMTLRenderPipelineState* pso) {
      if (!enc || !enc->cmd_buf || !pso) return;
      enc->active_pso = pso;
-@@ -1304,10 +1316,14 @@ void enc_set_pso(MlrMTLRenderCommandEncoder* enc, objc::SEL, MlrMTLRenderPipelin
+@@ -1372,10 +1384,14 @@ void enc_set_pso(MlrMTLRenderCommandEncoder* enc, objc::SEL, MlrMTLRenderPipelin
          if (want_pass_desc) {
              std::lock_guard lock(g_trace_mtx);
              MlrMTLRenderCommandEncoder* trace_key = (enc->parallel_child && enc->parallel_root) ? enc->parallel_root : enc;

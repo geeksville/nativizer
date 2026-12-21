@@ -2,8 +2,8 @@
 
 - **Branch:** `geeksville/Machlator:pr-valheim` at `e1ae448`, based on upstream `main` `325bd98` (0.5.48-dev).
 - **Commits:** `e1ae448` `metal: honor sRGB CAMetalLayer pixelFormat on direct-swapchain presents`
-- **Status:** pushed to the fork; **PR open: https://github.com/K1rAQu/Machlator/pull/128** against `K1rAQu/Machlator:main`.
-- **Local build:** applied as `patches/common/fixes/0001` on top of `325bd98` (+ local `optimize/0001`–`0003`, `jvm/0001`–`0002`), 132/132, `machlator-dev 0.5.48-dev+g325bd98` installed on `odin3`.
+- **Status:** **MERGED upstream — [K1rAQu/Machlator#128](https://github.com/K1rAQu/Machlator/pull/128)**, merged 2026-12-21 as `857a75d` ("Merge pull request 128: sRGB CAMetalLayer pixel formats honoured when the game draws straight into the screen's image") with follow-up `2439b49` ("no sRGB swapchain on Android or with generated frames"); the local `patches/common/fixes/0001` file was deleted and the dev base moved to `2439b49` (0.5.49).
+- **Local build (at PR time):** applied as `patches/common/fixes/0001` on top of `325bd98` (+ local `optimize/0001`–`0003`, `jvm/0001`–`0002`), 132/132, `machlator-dev 0.5.48-dev+g325bd98` installed on `odin3`.
 - **Evidence:** `doc/bug-reports/valheim-bug.md` (root cause, `Flash probe` numbers, rtdumps); `artifacts/valheim-bug/` (git-ignored).
 
 ---

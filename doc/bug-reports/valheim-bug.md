@@ -1,7 +1,7 @@
 # Valheim (macOS depot) — ground renders too dark under Machlator
 
-**Status:** root cause found & fixed, **human-verified on `odin3`**, upstream PR open: **[K1rAQu/Machlator#128](https://github.com/K1rAQu/Machlator/pull/128)** (branch `geeksville/Machlator:pr-valheim` `e1ae448`, patch `mac-experiment/patches/common/fixes/0001-metal-honor-sRGB-CAMetalLayer-pixelFormat-on-direct-.patch`, installed on `odin3` as `machlator-dev 0.5.48-dev+g325bd98`) · **Date:** 2026-12-21
-**Target:** odin3 (Armada OS, Adreno 830) · **Repro runtime:** `machlator-dev 0.5.47-dev+g898ebef` · **Fixed runtime:** `machlator-dev 0.5.48-dev+g325bd98` (upstream `325bd98` + `patches/common/fixes/0001` + `optimize/0001`–`0003` + `patches/jvm/fixes/0001`–`0002`) · **Game:** Valheim, appid `892970`, build `27032906`,
+**Status:** root cause found, fixed, **human-verified on `odin3`**, and **merged upstream — [K1rAQu/Machlator#128](https://github.com/K1rAQu/Machlator/pull/128)** (`e1ae448`, merge `857a75d`; follow-up `2439b49` "no sRGB swapchain on Android or with generated frames"). The patch file `patches/common/fixes/0001` was deleted once upstream contained it; current dev build is `machlator-dev 0.5.49-dev+g2439b49` (`2439b49` + `optimize/0001`–`0003` + `jvm/0001`–`0002`) · **Date:** 2026-12-21
+**Target:** odin3 (Armada OS, Adreno 830) · **Repro runtime:** `machlator-dev 0.5.47-dev+g898ebef` · **Fixed runtime:** `machlator-dev 0.5.48-dev+g325bd98` (upstream `325bd98` + `patches/common/fixes/0001` + `optimize/0001`–`0003` + `patches/jvm/fixes/0001`–`0002`), now upstream in `0.5.49-dev+g2439b49` · **Game:** Valheim, appid `892970`, build `27032906`,
 macOS depot `valheim.app`, Unity **6000.0.85f2**, 1366×768 render → 1920×1080 window,
 told 120 Hz, Steam `GAMESCOPE_FPS_LIMIT=60`, `GAMESCOPE_DISPLAY_HDR_ENABLED=1`.
 

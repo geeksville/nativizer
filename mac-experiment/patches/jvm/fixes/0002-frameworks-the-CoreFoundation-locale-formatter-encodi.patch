@@ -1,7 +1,7 @@
-From f7fa6e0fc642f7a155dbaf654737e4519ecbf073 Mon Sep 17 00:00:00 2001
+From 6e7bd468a0ead4054ee38cfde06149fb16d02af6 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Fri, 18 Dec 2026 10:50:19 -0800
-Subject: [PATCH 6/6] frameworks: the CoreFoundation locale / formatter /
+Subject: [PATCH 5/5] frameworks: the CoreFoundation locale / formatter /
  encoding surface a bundled JDK needs
 
 `java_props_macosx.c` -- which sets the macOS system properties (locale, encodings,
