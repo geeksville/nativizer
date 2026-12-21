@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 2a6c35f3364787c8067d6d606ce662ef4d90f9b7 Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Fri, 18 Dec 2026 10:50:11 -0800
-Subject: [PATCH] foundation: drop the unsupported -XX:+UseZGC from a game's
- JVMOptions
+Subject: [PATCH 6/7] foundation: drop the unsupported -XX:+UseZGC from a
+ game's JVMOptions
 
 A game's Info.plist can ask the bundled JDK for ZGC, and ZGC multi-maps its heap:
 `mach_vm_remap(..., copy=FALSE)` maps the same physical pages at a second virtual
@@ -16,13 +16,15 @@ and the faulting address 60 MB into it).
 Drop the option (logged) when the plist asks for it, so the JVM uses its default
 collector and the game boots. Project Zomboid's plist is the instance this was
 written for.
-
 ---
+ runtime/frameworks/darwin_compat_shims.cpp | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
 diff --git a/runtime/frameworks/darwin_compat_shims.cpp b/runtime/frameworks/darwin_compat_shims.cpp
-index c15eeb2..fc62024 100644
+index 1d95bc2..82271a4 100644
 --- a/runtime/frameworks/darwin_compat_shims.cpp
 +++ b/runtime/frameworks/darwin_compat_shims.cpp
-@@ -1978,6 +1978,27 @@ const std::unordered_map<std::string, std::vector<std::string>>& info_plist_arra
+@@ -2137,6 +2137,27 @@ const std::unordered_map<std::string, std::vector<std::string>>& info_plist_arra
              }
              if (!v.empty()) m.emplace((*a)[1].str(), std::move(v));
          }
@@ -50,3 +52,6 @@ index c15eeb2..fc62024 100644
          return m;
      }()).first->second;
  }
+-- 
+2.56.1
+

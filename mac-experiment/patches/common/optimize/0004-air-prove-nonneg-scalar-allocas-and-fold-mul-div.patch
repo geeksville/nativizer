@@ -1,8 +1,8 @@
-From 506f39fa4dcdcd2c5d0099bb9b7a1012674fea7c Mon Sep 17 00:00:00 2001
+From 72767ab77fcb55fa69fe869c8e9ec8629b7e848b Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Sun, 20 Dec 2026 16:29:40 -0800
-Subject: [PATCH] air: prove non-negative scalar allocas and fold (x * C) / C
- integer divides
+Subject: [PATCH 4/7] air: prove non-negative scalar allocas and fold (x * C) /
+ C integer divides
 
 1) Track non-escaping <=32-bit integer allocas in AirLowering::is_nonneg():
    msl_to_air lowers MSL local variables (such as Unity HLSLcc loop counters
@@ -166,10 +166,10 @@ index a9d0d54..1dbd905 100644
          // Same width, other signedness: a bitcast (OpUConvert between two equal widths is invalid SPIR-V). A narrower
          // operand of a signed operation (SDIV, SREM, ASHR) widens by its sign. Until 2026-12-09 every case was
 diff --git a/runtime/graphics/metal/metal_shaders.hpp b/runtime/graphics/metal/metal_shaders.hpp
-index c678c5f..8472a11 100644
+index 79a452f..d37445b 100644
 --- a/runtime/graphics/metal/metal_shaders.hpp
 +++ b/runtime/graphics/metal/metal_shaders.hpp
-@@ -525,9 +525,12 @@ bool translate_linked_vertex_to_spirv(
+@@ -537,9 +537,12 @@ bool translate_linked_vertex_to_spirv(
  //      BlockBegin wrappers on all stages (not only compute shaders with a grid clip), and promote read-only local
  //      allocas copied from constant-buffer parameters directly to those parameters (promote_const_buffer_allocas),
  //      their dynamic array indices still clamped to the array.

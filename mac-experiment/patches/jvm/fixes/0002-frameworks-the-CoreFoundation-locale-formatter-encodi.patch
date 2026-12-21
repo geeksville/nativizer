@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 40fc674ff4c49f641df7634d0c9d363c887c9a7b Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Fri, 18 Dec 2026 10:50:19 -0800
-Subject: [PATCH] frameworks: the CoreFoundation locale / formatter / encoding
- surface a bundled JDK needs
+Subject: [PATCH 7/7] frameworks: the CoreFoundation locale / formatter /
+ encoding surface a bundled JDK needs
 
 `java_props_macosx.c` -- which sets the macOS system properties (locale, encodings,
 user home, proxies) -- drives CoreFoundation, and every call it makes was unbound (a
@@ -24,13 +24,15 @@ Fix: minimal but coherent answers -- each locale / formatter / calendar / time z
 is an opaque handle (a CFString), a format or property query answers a benign string,
 the calendar's first weekday and minimum days in the first week are 1, and there are
 no proxies (which is exactly what setProxyProperties() returns early on).
-
 ---
+ runtime/frameworks/frameworks_core.cpp | 28 ++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
 diff --git a/runtime/frameworks/frameworks_core.cpp b/runtime/frameworks/frameworks_core.cpp
-index f91cc80..6ddb036 100644
+index a8bb2ee..6a84b93 100644
 --- a/runtime/frameworks/frameworks_core.cpp
 +++ b/runtime/frameworks/frameworks_core.cpp
-@@ -7058,6 +7058,34 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+@@ -7404,6 +7404,34 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
      reg_cf("_CFStringCreateMutable", &cf_string_create_mutable);
      reg_cf("_CFStringAppendCString", &cf_string_append_cstring);
      reg_cf("_CFStringNormalize", &cf_string_normalize);
@@ -65,3 +67,6 @@ index f91cc80..6ddb036 100644
      reg_cf("_CFArrayCreate", &cf_array_create);
      reg_cf("_CFArrayGetCount", &cf_array_get_count);
      reg_cf("_CFArrayGetValueAtIndex", &cf_array_get_value);
+-- 
+2.56.1
+
