@@ -1,9 +1,9 @@
 # PR draft: Vela — fix native-Vulkan API detection and add Enshrouded DLSS profile
 
 - **Fork:** https://github.com/geeksville/vela
-- **Branch:** `pr-enshrouded` at `093b017`, based on upstream `zrprod9-cmyk/vela:main` `e724952` (`Vela 0.32.1`)
+- **Branch:** `pr-enshrouded` at `0ac8b48`, based on upstream `zrprod9-cmyk/vela:main` `e724952` (`Vela 0.32.1`)
 - **Open PR:** https://github.com/zrprod9-cmyk/vela/compare/main...geeksville:pr-enshrouded?expand=1
-- **Files changed:** `plugin/py_modules/profiles.py`, `plugin/py_modules/sgsr3.py`, `plugin/tests/test_vulkan.py` (+63 / −4)
+- **Files changed:** `plugin/py_modules/profiles.py`, `plugin/py_modules/sgsr3.py`, `plugin/tests/test_vulkan.py` (+59 / −2)
 
 ---
 
@@ -48,10 +48,10 @@ With the `dbghelp.dll` proxy but without `PROTON_FORCE_NVAPI=1` / `NvngxDlssPath
 
 ### Solution
 
-**Commit `093b017` — `plugin: fix Vulkan API detection and add Enshrouded DLSS profile`**
+**Commit `0ac8b48` — `plugin: fix Vulkan API detection and add Enshrouded DLSS profile`**
 
 1. **`plugin/py_modules/sgsr3.py`**
-   - **`observed_api()`**: split OptiScaler's log at the `Detected GPUs:` summary and search `_RX_DX12_LOG` only in the part **after** it. The `hkD3D12CreateDevice` line emitted by OptiScaler's own `IdentifyGpu::updateD3d12Capabilities()` probe (before `Detected GPUs:`) no longer counts as the game using DX12. DX11 evidence is checked before the Vulkan fallback (`Upscalers.VulkanUpscaler` config line), preserving DX11 detection while native Vulkan games with both DX12 and Vulkan markers resolve to `"vulkan"`.
+   - **`observed_api()`**: split OptiScaler's log at the `Detected GPUs:` summary and search `_RX_DX12_LOG` only in the part **after** it. The `hkD3D12CreateDevice` line emitted by OptiScaler's own `IdentifyGpu::updateD3d12Capabilities()` probe (before `Detected GPUs:`) no longer counts as the game using DX12. The DX11/Vulkan fallback order stays unchanged; a probe-only log with the `Upscalers.VulkanUpscaler` line now resolves to `"vulkan"` because it has no post-`Detected GPUs:` DX12 marker.
    - **`proxy_dll()`**: fall back to a profile's `proxy_dll` (`self.get_override(...) or profiles.proxy_dll(appid) or DEFAULT_PROXY_DLL`). Precedence is: existing kit state → user per-game override (`sgsr3-overrides.json` / Vela's Proxy DLL selector) → game profile → `dxgi.dll`.
 
 2. **`plugin/py_modules/profiles.py`**
@@ -67,7 +67,7 @@ With the `dbghelp.dll` proxy but without `PROTON_FORCE_NVAPI=1` / `NvngxDlssPath
    - `PROTON_FORCE_NVAPI=1` lives only in the Enshrouded profile's `env`; `EXTRA_ENV_TOKENS` is only for legacy pre-0.8.17 launch-option cleanup, and Enshrouded is a new profile.
 
 3. **`plugin/tests/test_vulkan.py`**
-   - Regression tests for `observed_api`: a probe-only Enshrouded-shaped log returns `"vulkan"`; appending a post-probe `hkD3D12CreateDevice` returns `"dx12"`; `gamecheck.verdict(..., observed=...)` returns `vulkan: True` for mixed DX12+Vulkan markers; DX11 evidence still wins over the Vulkan config line.
+   - Regression tests for `observed_api`: a probe-only Enshrouded-shaped log returns `"vulkan"`; appending a post-probe `hkD3D12CreateDevice` returns `"dx12"`; `gamecheck.verdict(..., observed=...)` returns `vulkan: True` for mixed DX12+Vulkan markers.
    - Tests for the Enshrouded profile: `EXES["enshrouded.exe"]`, `proxy_dll("1203620")`, `env_tokens`, `ini_overrides`, `sgsr3.ini_values(...)[("Libraries", "NvngxDlssPath")]`, and `dll_override_token("dbghelp.dll") == 'WINEDLLOVERRIDES="dbghelp=n,b"'`.
 
 #### Why each piece is needed
@@ -153,7 +153,7 @@ Enshrouded log:
 
 Outcome:
 - **DLSS now appears in Enshrouded's Graphics settings** and is selectable; the game's log shows `NGX DLSS flag NVSDK_NGX_Parameter_SuperSampling_Available is available` and `FeatureInitResult is succeeded`.
-- At the time of writing the game had returned to the main menu after selecting `Dlss`; Vela's `Vela live: handle ... model fsr4fast` / `Vela NPU: on` and per-frame NPU job counters are expected once a scene creates/evaluates the DLSS feature (layer handshake is already present).
+- A follow-up in-world session confirmed the path end-to-end: Enshrouded logged `Successfully created DLSS context`, `Successfully created DLSS features`; the Vela NPU layer reported `600/1200/1800 jobs, HTP ~4.6 ms, timeouts 0, errors 0` (PID 71500, 2271 frames, 105.2 s in `daemon.log`).
 
 #### Test suite
 
