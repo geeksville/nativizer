@@ -1,6 +1,6 @@
 # Valheim (macOS depot) — ground renders too dark under Machlator
 
-**Status:** root cause found & fixed in `patches/common/fixes/0001-metal-honor-sRGB-CAMetalLayer-pixelFormat-on-direct-.patch`, installed on `odin3` as `machlator-dev 0.5.48-dev+g325bd98` (awaiting human visual verification) · **Date:** 2026-12-21
+**Status:** root cause found & fixed, **human-verified on `odin3`**, upstream PR open: **[K1rAQu/Machlator#128](https://github.com/K1rAQu/Machlator/pull/128)** (branch `geeksville/Machlator:pr-valheim` `e1ae448`, patch `mac-experiment/patches/common/fixes/0001-metal-honor-sRGB-CAMetalLayer-pixelFormat-on-direct-.patch`, installed on `odin3` as `machlator-dev 0.5.48-dev+g325bd98`) · **Date:** 2026-12-21
 **Target:** odin3 (Armada OS, Adreno 830) · **Repro runtime:** `machlator-dev 0.5.47-dev+g898ebef` · **Fixed runtime:** `machlator-dev 0.5.48-dev+g325bd98` (upstream `325bd98` + `patches/common/fixes/0001` + `optimize/0001`–`0003` + `patches/jvm/fixes/0001`–`0002`) · **Game:** Valheim, appid `892970`, build `27032906`,
 macOS depot `valheim.app`, Unity **6000.0.85f2**, 1366×768 render → 1920×1080 window,
 told 120 Hz, Steam `GAMESCOPE_FPS_LIMIT=60`, `GAMESCOPE_DISPLAY_HDR_ENABLED=1`.

@@ -1,7 +1,7 @@
-From 3acc2fa212be14407ed5dadcb5aa976e0d6fd05b Mon Sep 17 00:00:00 2001
+From e1ae4482b730b0f285c98b339e3d33d2cec6dc6a Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Mon, 21 Dec 2026 12:05:39 -0800
-Subject: [PATCH 1/6] metal: honor sRGB CAMetalLayer pixelFormat on
+Subject: [PATCH] metal: honor sRGB CAMetalLayer pixelFormat on
  direct-swapchain presents
 
 When a game sets CAMetalLayer.pixelFormat to an sRGB format (such as
