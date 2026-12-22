@@ -13,6 +13,7 @@ each group is a GNU tar archive (keeps owners, modes, symlinks). See README.md.
 from __future__ import annotations
 
 import argparse
+import filecmp
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 TOOL = "odin3_backup"
@@ -65,13 +67,20 @@ def group_defs() -> list[Group]:
                "/etc/systemd/system/multi-user.target.wants/vela-npu.service",
                "/etc/systemd/system/multi-user.target.wants/vela-npu-boot.service",
                "/etc/sudoers.d/vela-npu-update"]),
+        Group("accounts", "/etc/sudoers + /etc/sudoers.d, passwd/group/gshadow/shadow "
+                          "(restore re-applies sudoers and armada's password hash; the others are "
+                          "compared, not overwritten)",
+              ["/etc/sudoers", "/etc/sudoers.d", "/etc/passwd", "/etc/group",
+               "/etc/gshadow", "/etc/shadow"]),
         Group("ssh", "SSH host keys + sshd config + ~/.ssh (logins today are Tailscale SSH; no authorized_keys)",
               ["{home}/.ssh", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d",
                "/etc/ssh/ssh_host_ed25519_key", "/etc/ssh/ssh_host_ed25519_key.pub",
                "/etc/ssh/ssh_host_ecdsa_key", "/etc/ssh/ssh_host_ecdsa_key.pub",
                "/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_rsa_key.pub"]),
-        Group("tailscale", "Tailscale node state (keeps this node's identity + name in the tailnet) + tailscaled config",
-              ["/var/lib/tailscale", "/etc/default/tailscale", "/etc/tailscale"],
+        Group("tailscale", "Tailscale auth/node state (resumes this node in the tailnet) + the enable link "
+                           "(tailscale is in the Armada image, but tailscaled is disabled on a fresh install)",
+              ["/var/lib/tailscale", "/etc/default/tailscale", "/etc/tailscale",
+               "/etc/systemd/system/multi-user.target.wants/tailscaled.service"],
               ["/var/lib/tailscale/tailscaled.log*.txt", "/var/lib/tailscale/tailscaled.log.conf"]),
         Group("wifi", "NetworkManager connection profiles (contains the wifi PSK - secrets)",
               ["/etc/NetworkManager/system-connections"]),
@@ -287,15 +296,15 @@ device (Desktop Mode -> Konsole) or over ssh:
     sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py restore
 
 That restores /etc customisations (hostname odin3, /etc/armada tweaks, vela-npu
-units), sshd, wifi, the Vela NPU system extension, decky homebrew (plugins +
-settings + Vela kits), the machlator-dev compat tool and the small home configs.
-Tailscale is a layered rpm that is not in the image: the tool tells you to run
+units), /etc/sudoers + armada's password hash, sshd, wifi, the Vela NPU system
+extension, decky homebrew (plugins + settings + Vela kits), the machlator-dev
+compat tool and the small home configs.
 
-    sudo rpm-ostree install tailscale && sudo systemctl reboot
-
-and then, after the reboot,
-
-    sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py restore --groups tailscale
+Tailscale is in the Armada image, but a fresh install leaves tailscaled disabled
+and has no node state. The restore enables tailscaled, puts back the auth/node
+state in /var/lib/tailscale and runs `tailscale set --ssh=true --operator=armada`
+- so after this one pass `ssh armada@odin3` (Tailscale SSH, same node name)
+works again from the tailnet.
 
 Steam and games are NOT in this backup (the SD card's own steamapps/ tree and
 libraryfolder.vdf are untouched); reinstall Steam yourself and add the SD card
@@ -327,6 +336,7 @@ def cmd_backup(args) -> None:
     if not groups:
         sys.exit("no groups selected")
     os.makedirs(os.path.join(dest, "groups"), exist_ok=True)
+    os.chmod(dest, 0o700)
 
     manifest = {
         "tool": TOOL, "version": VERSION,
@@ -358,6 +368,7 @@ def cmd_backup(args) -> None:
         p = run(cmd, check=False, quiet=True)
         if p.returncode not in (0, 1):
             sys.exit(f"tar failed for group {g.name} ({p.returncode})")
+        os.chmod(tar, 0o600)  # the tar files hold secrets (shadow, tailscale state, wifi PSK)
         listing = subprocess.run(["tar", "-tf", tar], text=True, capture_output=True)
         entries = len([ln for ln in listing.stdout.splitlines() if ln.strip()])
         size = os.path.getsize(tar)
@@ -416,25 +427,29 @@ def pre_restore(name: str, dry: bool) -> None:
 
 
 def hook_tailscale(man: dict, args) -> None:
+    """Tailscale ships in the Armada image; what a fresh install lacks is the enable
+    link and the node/auth state in /var/lib/tailscale (restored by the tar)."""
     dry = args.dry_run
     script = os.path.join(args.root, "odin3_backup.py")
     if not shutil.which("tailscaled"):
-        print("  tailscale is not installed yet: it is a layered rpm, not part of the Armada image.")
-        print("  next:  sudo rpm-ostree install tailscale && sudo systemctl reboot")
-        print(f"  then:  sudo python3 {script} restore --groups tailscale")
-        if args.install_packages and not dry:
-            run(["rpm-ostree", "install", "-y", "tailscale"])
-            print("  staged the tailscale layer - reboot, then re-run: restore --groups tailscale")
+        print("  tailscaled is not on this image (it is in the base Armada image since 2026-12-22).")
+        print("  install tailscale the way this image expects, then re-run:")
+        print(f"    sudo python3 {script} restore --groups tailscale")
         return
     if dry:
-        print("  [dry-run] start tailscaled + tailscale set --ssh --operator=" + USER)
+        print("  [dry-run] systemctl enable --now tailscaled + tailscale set --ssh --operator=" + USER)
         return
     run(["chown", "-R", "root:root", "/var/lib/tailscale"], check=False)
     if os.path.isdir("/var/lib/tailscale"):
         os.chmod("/var/lib/tailscale", 0o700)
     run(["systemctl", "enable", "tailscaled"], check=False)
     run(["systemctl", "start", "tailscaled"], check=False)
-    time.sleep(2)
+    # wait for the daemon to bring the restored node state up (usually < 2 s)
+    for _ in range(10):
+        time.sleep(1)
+        st = subprocess.run(["tailscale", "status"], capture_output=True, text=True, check=False)
+        if st.returncode == 0 and st.stdout.strip():
+            break
     cmd = ["tailscale", "set", "--ssh=true"]
     try:
         pwd.getpwnam(USER)
@@ -445,6 +460,8 @@ def hook_tailscale(man: dict, args) -> None:
     st = subprocess.run(["tailscale", "status"], capture_output=True, text=True, check=False)
     for line in st.stdout.splitlines()[:3]:
         print("  " + line)
+    print("  tailscaled.service: " + subprocess.run(
+        ["systemctl", "is-active", "tailscaled"], capture_output=True, text=True).stdout.strip())
 
 
 def post_restore(name: str, man: dict, args) -> None:
@@ -528,6 +545,87 @@ def post_restore(name: str, man: dict, args) -> None:
         print("  note: restart Steam; machlator-dev appears in the compat-tool list")
 
 
+def _shadow_hash(path: str, user: str):
+    try:
+        with open(path, "r", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split(":")
+                if len(parts) >= 2 and parts[0] == user:
+                    return parts[1]
+    except OSError:
+        pass
+    return None
+
+
+def _visudo_ok(path: str) -> bool:
+    if not shutil.which("visudo"):
+        return True
+    return subprocess.run(["visudo", "-c", "-f", path], capture_output=True,
+                          text=True, check=False).returncode == 0
+
+
+def restore_accounts(root: str, ent: dict, args) -> None:
+    """sudoers + armada's password hash; passwd/group/gshadow are compared, not overwritten."""
+    dry = args.dry_run
+    tar = os.path.join(root, ent["tar"])
+    tmp = tempfile.mkdtemp(prefix="odin3-backup-accounts-")
+    try:
+        run(["tar", "--numeric-owner", "-xpf", tar, "-C", tmp], quiet=True)
+        # 1. /etc/sudoers + /etc/sudoers.d: install each file after a visudo check
+        candidates = []
+        if os.path.isfile(os.path.join(tmp, "etc/sudoers")):
+            candidates.append((os.path.join(tmp, "etc/sudoers"), "/etc/sudoers"))
+        d = os.path.join(tmp, "etc/sudoers.d")
+        if os.path.isdir(d):
+            for fn in sorted(os.listdir(d)):
+                f = os.path.join(d, fn)
+                if os.path.isfile(f):
+                    candidates.append((f, os.path.join("/etc/sudoers.d", fn)))
+        for src, dst in candidates:
+            mode = os.stat(src).st_mode & 0o777
+            if dry:
+                print(f"  [dry-run] install {dst} (mode {mode:o})")
+                continue
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            new = dst + ".odin3tmp"
+            shutil.copyfile(src, new)
+            os.chmod(new, mode)
+            os.chown(new, 0, 0)
+            if not _visudo_ok(new):
+                os.unlink(new)
+                print(f"  WARNING: {dst} from the backup fails visudo -c, left alone")
+                continue
+            os.replace(new, dst)
+            print(f"  installed {dst}")
+        # 2. account databases: report only (passwd/group are the image defaults)
+        for fn in ("passwd", "group", "gshadow"):
+            old = os.path.join(tmp, "etc", fn)
+            cur = "/etc/" + fn
+            if os.path.isfile(old):
+                same = os.path.isfile(cur) and filecmp.cmp(old, cur, shallow=False)
+                print(f"  /etc/{fn}: "
+                      f"{'identical to the backup' if same else 'differs from the backup (not overwritten)'}")
+        # 3. armada's password hash: the one /etc/shadow line that differs from the image default
+        old_hash = _shadow_hash(os.path.join(tmp, "etc/shadow"), USER)
+        cur_hash = _shadow_hash("/etc/shadow", USER)
+        if not old_hash:
+            print(f"  no '{USER}' entry in the backup's /etc/shadow - password not touched")
+        elif old_hash == cur_hash:
+            print(f"  {USER}'s password hash already matches the backup")
+        elif args.keep_password:
+            print(f"  {USER}'s password hash differs; --keep-password given, leaving the current one")
+        elif dry:
+            print(f"  [dry-run] set {USER}'s password hash from the backup (usermod -p)")
+        elif shutil.which("usermod"):
+            p = subprocess.run(["usermod", "-p", old_hash, USER], text=True, check=False)
+            if p.returncode == 0:
+                print(f"  {USER}'s password hash restored from the backup (same password as before)")
+            else:
+                print(f"  WARNING: usermod -p failed ({p.returncode}); password left as is")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def cmd_restore(args) -> None:
     need_root()
     root = resolve_backup_root(args.dest)
@@ -543,6 +641,7 @@ def cmd_restore(args) -> None:
     groups = select_groups(args, manifest_names=list(man["groups"].keys()))
     if not groups:
         sys.exit("no groups selected")
+    restored = []
     for g in groups:
         ent = man["groups"].get(g.name)
         if not ent:
@@ -560,23 +659,40 @@ def cmd_restore(args) -> None:
                 if not args.force:
                     sys.exit(msg + " (pass --force to extract anyway)")
                 print(msg + " - continuing (--force)")
+        if g.name == "accounts":
+            if args.dry_run:
+                print(f"[accounts] [dry-run] sudoers + password hash ({ent['entries']} entries "
+                      f"from {ent['tar']})")
+            else:
+                print(f"[accounts] restoring sudoers + password hash ({ent['entries']} entries "
+                      f"from {ent['tar']})")
+            restore_accounts(root, ent, args)
+            restored.append(g.name)
+            continue
         if args.dry_run:
             print(f"[{g.name}] [dry-run] {ent['entries']} entries ({human(ent['bytes'])}) "
                   f"from {ent['tar']}")
             pre_restore(g.name, True)
             post_restore(g.name, man, args)
+            restored.append(g.name)
             continue
         print(f"[{g.name}] restoring {ent['entries']} entries ({human(ent['bytes'])})")
         pre_restore(g.name, False)
         run(["tar", "--numeric-owner", "-xpf", tar, "-C", "/"])
         post_restore(g.name, man, args)
+        restored.append(g.name)
 
     script = os.path.join(root, "odin3_backup.py")
     print("\nrestore pass complete.")
-    if not shutil.which("tailscaled"):
-        print("manual: tailscale is a layered rpm - install it, reboot, then restore its state:")
-        print("    sudo rpm-ostree install tailscale && sudo systemctl reboot")
+    if "tailscale" in restored:
+        print("tailscale: state restored, tailscaled enabled - `ssh armada@odin3` (Tailscale SSH,")
+        print("           same node name) should work again from the tailnet.")
+    elif not shutil.which("tailscaled"):
+        print("manual: tailscaled is not on this image; install tailscale, then run:")
         print(f"    sudo python3 {script} restore --groups tailscale")
+    else:
+        print(f"tailscale: its state was not restored in this pass - run: "
+              f"sudo python3 {script} restore --groups tailscale")
     print("manual: Steam and games are not in this backup - reinstall Steam and add the SD card")
     print("        library (its steamapps/ + libraryfolder.vdf were not touched).")
     print("        machlator-dev is restored under compatibilitytools.d; restart Steam for it to show.")
@@ -652,8 +768,8 @@ def main(argv=None) -> None:
     p.add_argument("--force", action="store_true",
                    help="continue past a hash mismatch / missing archive")
     p.add_argument("--no-verify", action="store_true", help="skip sha256 verification")
-    p.add_argument("--install-packages", action="store_true",
-                   help="stage `rpm-ostree install tailscale` if tailscale is missing")
+    p.add_argument("--keep-password", action="store_true",
+                   help="do not restore armada's password hash from the backup")
     p.set_defaults(func=cmd_restore)
 
     p = sub.add_parser("status", help="show the backup on the SD card")

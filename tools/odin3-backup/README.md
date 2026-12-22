@@ -24,8 +24,9 @@ owners, modes, symlinks) + a `manifest.json` (sizes, sha256, entry counts).
 | Group | Contents | ~Size |
 | --- | --- | --- |
 | `etc` | `/etc/armada` (game-tweaks, panel, rgb, power, sleep, input-calibration…), `/etc/hostname` (odin3), `localtime`/`locale.conf`/`vconsole.conf`, `/etc/systemd/system/{plugin_loader.service,vela-npu-boot.service}` + the `multi-user.target.wants` links for `vela-npu*.service`, `/etc/sudoers.d/vela-npu-update`; the `%wheel NOPASSWD` fact is recorded in the manifest and re-applied as `/etc/sudoers.d/10-wheel-nopasswd` | tiny |
+| `accounts` | `/etc/sudoers`, `/etc/sudoers.d/*`, `/etc/passwd`, `/etc/group`, `/etc/gshadow`, `/etc/shadow`. Restore installs the sudoers files (each validated with `visudo -c`), **restores `armada`'s password hash** (`usermod -p`; the only `/etc/shadow` line that differs from the image default — `--keep-password` skips it), and only *reports* on passwd/group/gshadow (they are byte-identical to the image defaults; nothing is overwritten) | tiny |
 | `ssh` | `~/.ssh`, sshd config, the host keys (`/etc/ssh/ssh_host_*_key*`). Note: logins to odin3 today are **Tailscale SSH** (no `authorized_keys`); this group is the belt-and-braces part | tiny |
-| `tailscale` | `/var/lib/tailscale` — node state, so the node keeps its identity and name in the tailnet (plus `/etc/default/tailscale` if present) | 80 KB |
+| `tailscale` | `/var/lib/tailscale` (auth/node state → resumes the node under its old name in the tailnet) + the `multi-user.target.wants/tailscaled.service` enable link. Tailscale is in the base Armada image, but a fresh install leaves `tailscaled` **disabled** and has no state: restore enables it and applies `tailscale set --ssh=true --operator=armada` | 60 KB |
 | `wifi` | `/etc/NetworkManager/system-connections` — the wifi profile incl. its PSK (**secret**) | few KB |
 | `vela-npu` | `/var/lib/extensions/armada-vela-npu.raw` + `armada-vela-npu-qnn`, `/var/lib/vela-npu` (the sudo helper) — the Vela NPU sysext, so no download needed | ~100 MB |
 | `homebrew` | `~/homebrew`: our Decky plugins (`upscale` with its kit-repair `OptiScaler.dll`, `Aparejo`, `Decky LSFG-VK`, `tailscale-control`), `settings/` (incl. the Vela `kits/`), `data/`, `loader.json`. Excluded: `logs`, `services` (loader binary) and the image's own `plugins/{armada-control,armada-emulation,armada-store}` — the fresh image re-installs those (`armada-decky-loader` / `armada-decky-sync`) | ~570 MB |
@@ -38,8 +39,8 @@ Opt-in (`--groups all` or by name): `apps` (AmethystModManager AppImage),
 (`/etc/eden-core-hook`, coredump tuning — Dec 16 debugging leftovers).
 
 Deliberately **not** backed up: Steam, games, `~/.cache`, `~/.local/share/Steam`
-(beyond `machlator-dev`), `~/homebrew/{logs,services}`, `/etc/shadow`,
-`/etc/fstab`, `/etc/machine-id`, the `~/` scratch logs.
+(beyond `machlator-dev`), `~/homebrew/{logs,services}`, `/etc/fstab`,
+`/etc/machine-id`, the `~/` scratch logs.
 
 ## Usage
 
@@ -82,56 +83,42 @@ card in the device** (the backup and the `steamapps/` library live on it).
    Desktop Mode → Konsole and run:
 
    ```bash
-   ls /run/media/armada/sd512/odin3-backup/manifest.json        # sanity check
+   sudo ls /run/media/armada/sd512/odin3-backup/manifest.json   # sanity check
    sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py restore
    ```
 
    (If the fresh install asks for a sudo password, type armada's password.)
    This restores, in order: `/etc` customisations + hostname `odin3` +
-   passwordless sudo, sshd, the wifi profiles (NetworkManager reload), the Vela
+   passwordless sudo, `/etc/sudoers` + armada's password hash, sshd, the wifi
+   profiles (NetworkManager reload), the Vela
    NPU sysext (`systemd-sysext refresh`, `vela-npu-boot.service` enabled),
    Decky homebrew (`plugin_loader.service` enabled/restarted), `machlator-dev`,
    `~/.config`, the turnip drivers and `~/.local/share/nativizer`.
-   Tailscale is **not** in the image (it was a layered rpm): the tool says so
-   and stops there for that group.
+   **Tailscale**: it is in the base image but `tailscaled` is disabled on a
+   fresh install with no node state — the `tailscale` group enables the unit,
+   puts back `/var/lib/tailscale` and runs
+   `tailscale set --ssh=true --operator=armada`, so no reboot or package
+   install is needed.
    `--dry-run` first if you want to see the plan without touching anything.
-3. **Install tailscale, then reboot** (rpm-ostree layering needs the reboot):
-
-   ```bash
-   sudo rpm-ostree install tailscale && sudo systemctl reboot
-   ```
-
-   (`rpm-ostree status` crashes with an assertion on this image — ignore it;
-   `rpm -q tailscale` works. `restore --install-packages` can stage the layer
-   for you.)
-4. **After the reboot, restore the tailscale state** — from the device terminal:
-
-   ```bash
-   sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py restore --groups tailscale
-   ```
-
-   It stops `tailscaled`, unpacks `/var/lib/tailscale` (same node key, so the
-   node resumes under its old name in the tailnet), starts it, applies
-   `tailscale set --ssh=true --operator=armada` and prints `tailscale status`.
-5. **ssh from the workstation again.** Logins are Tailscale SSH, so there is no
-   key to copy: once the node is back on the tailnet, `ssh armada@odin3`
-   (Tailscale MagicDNS name, same as before) works from the devcontainer/amdtop.
-   Verify with `tailscale status` and `ssh odin3 hostname` (→ `odin3`).
-   If MagicDNS is not resolving yet, use the node's tailnet IP from
-   `tailscale status` on either side. Everything else can now be
-   finished over ssh:
+3. **ssh from the workstation again.** Logins are Tailscale SSH, so there is no
+   key to copy: the node is back in the tailnet with its old name, and
+   `ssh armada@odin3` (Tailscale MagicDNS name, same as before) works from the
+   devcontainer/amdtop. Verify with `tailscale status` and
+   `ssh odin3 hostname` (→ `odin3`). If MagicDNS is not resolving yet, use the
+   node's tailnet IP from `tailscale status` on either side. Everything else
+   can now be finished over ssh:
 
    ```bash
    ssh odin3 'systemctl is-active plugin_loader vela-npu tailscaled sshd'
    ```
-6. **Steam is yours to reinstall.** When it is back, add the SD card library
+4. **Steam is yours to reinstall.** When it is back, add the SD card library
    (Steam → Settings → Storage → Add Drive → `/run/media/armada/sd512`; its
    top-level `libraryfolder.vdf` + `steamapps/` are untouched). Restart Steam
    once and `machlator-dev` shows up in the compatibility-tool list again.
    The Vela upscale plugin's kits (`homebrew/settings/upscale/kits/`) and the
    `upscale` plugin itself are already restored, so per-game FSR4 kits and the
    tuned `/etc/armada/game-tweaks.json` come back with them.
-7. **Check and clean up.** `systemctl status vela-npu` (daemon up after a boot),
+5. **Check and clean up.** `systemctl status vela-npu` (daemon up after a boot),
    Decky plugins in the QAM, wifi, tailscale. When satisfied, delete the backup
    from the SD card:
 
@@ -144,7 +131,11 @@ card in the device** (the backup and the `steamapps/` library live on it).
 - Assumes the SD card goes back into **this same odin3** and the image's user is
   still `armada` (uid 1000); archives use numeric owners.
 - The backup contains **secrets** (tailscale node state, wifi PSK, ssh host
-  keys): keep the SD card safe and do not commit its contents.
+  keys, password hashes): the backup dir is created `0700` root-owned and the
+  tar files `0600`; keep the SD card safe and do not commit its contents.
+- `accounts` restore: `--keep-password` leaves the fresh install's armada
+  password alone; `--dry-run` shows the plan. `passwd`/`group`/`gshadow` are
+  never overwritten (the copies are in the tar if you ever need them).
 - Locked-down images may not auto-mount the SD card; mount it by hand and pass
   `--dest /path/to/mount/odin3-backup`.
 - `restore` never deletes files you already have; it unpacks over the existing
