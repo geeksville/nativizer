@@ -127,4 +127,14 @@ scripts below remain the Valheim-specific overlay case matrix.
 | --- | --- |
 | `valheim-ground-probe.py` | Reads a Machlator `machlator_rtdump` directory (raw `.mrt` + `RdFileHeader`) and prints the main-light visibility mask (`0x10000c9a`) histogram/floor share and a per-point table of the HDR scene colour (`0x10000c92`) before the sun pass (`pass#85`), after it (`pass#88`), after `pass#108`, and the final backbuffer. Reproduces the numbers quoted in `doc/bug-reports/valheim-bug.md` (frame `f3433`, odin3, 2026-12-21). |
 
+## odin3 `$HOME` cleanup archive (2026-12-22)
+
+`odin3-home-20261222/` is a snapshot of the device-side scripts that were **not**
+already in this repo before freeing space in `~/` on odin3: `eden-diag/` (the 57
+Eden Crafters build/sniffer scripts that were only on the device), `steam-repro.sh`,
+`nms-probe/{run-nms.sh,symbolize.py}` and the FEX-upstream variant of Armada's
+Proton `build.sh`. Its `README.md` maps the rest of `~/` to the tracked copies,
+lists the podman images that were there, and records what was safe to delete;
+`regen-containers.sh` rebuilds the `fedora:44` + `localhost/gdb:44` images.
+
 

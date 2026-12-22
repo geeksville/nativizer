@@ -38,6 +38,14 @@ rebuilding. A throw-away `sudo apt-get install` inside the running container is
 acceptable while experimenting, but anything a build or test depends on must be
 baked into the Dockerfile (and mirrored in `doc/plans/build-and-test.md`).
 
+**`sudo` works inside the running container (2026-12-22).** The user confirmed
+we are back to developing from the devcontainer (`REMOTE_CONTAINERS=true`,
+Ubuntu 24.04, user `vscode` with passwordless sudo) and that local Ubuntu dev
+tools may be installed directly here (`sudo apt-get install -y gdb objdump …`)
+instead of reaching for a distrobox or asking the host. Install what an
+investigation needs; still prefer baking durable tooling into
+`.devcontainer/Dockerfile`.
+
 ## Throw-away scripts: python3 is fair game
 
 `python3` **3.12** (with `pip` and `venv`) is in the image for exactly the
@@ -99,16 +107,16 @@ Adreno Freedreno/Turnip rendering, Steam Input/InputPlumber naming and real
 frame times/wattage require the ARM64 device (Odin 3 / Retroid Pocket 6,
 Armada OS). qemu only proves that a binary runs.
 
-## User's distrobox for ad-hoc disassembly (user-authorized 2026-12-21)
+## No distrobox — disassembly/analysis happens in this container (updated 2026-12-22)
 
-The user explicitly offered their local Ubuntu distrobox for ad-hoc commands
-and **binary disassembly** (e.g. objdump/gdb on game EXEs/PEs) — it has the
-same `/home` (and `/tmp`) mounted. The container is named `ubuntu-dev2` in
-`distrobox list` (the user calls it "distrobox-dev2"; `distrobox enter
-ubuntu-dev2 -- bash -c '...'`). It has binutils (`objdump`), gdb, python3-pip
-and can install extra tooling inside itself if needed. This is an exception
-for analysis work only — the project toolchain/builds still live in the repo
-`.devcontainer` (and Armada package builds on the target, and the pinned
-`ubuntu:22.04` docker/podman containers for Vela/Machlator). Do not `docker
-kill` containers blindly: `docker ps` on the host also sees the distrobox
-containers (`ubuntu-dev2` etc.).
+The 2026-12-21 exception that allowed the user's `ubuntu-dev2` distrobox for
+ad-hoc disassembly is **superseded**: this session runs from the repo
+devcontainer again (`REMOTE_CONTAINERS=true`, Ubuntu 24.04, passwordless
+`sudo`), so do analysis here — it already has `gdb`, `objdump` (binutils) and
+`python3`, and anything else can be installed with `sudo apt-get install -y …`
+in the running container. Do **not** `distrobox enter ubuntu-dev2` (the binary
+is not even present in this container) and do not add distrobox steps to
+scripts or docs. Project builds still live in `.devcontainer/`, Armada package
+builds on the target, and the pinned `ubuntu:22.04` / `machlator-linux-cross`
+containers for Vela/Machlator. Do not `docker kill` containers blindly:
+`docker ps` on the host also sees unrelated containers.

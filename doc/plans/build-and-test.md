@@ -14,8 +14,10 @@ the Odin 3 has not arrived.
   it shows `REMOTE_CONTAINERS=true` and the repo at `/workspaces/nativizer`;
   the commands below run as written.
 * **Never install packages on the Bazzite host**, and do not use the retired
-  `ubuntu-dev2` distrobox. Missing tooling goes into `.devcontainer/Dockerfile`
-  and the image is rebuilt (see `.clinerules/environment-rules.md`).
+  `ubuntu-dev2` distrobox. Durable tooling goes into `.devcontainer/Dockerfile`
+  and the image is rebuilt; for a one-off investigation `sudo apt-get install -y
+  …` inside the running container is fine (user-approved 2026-12-22, `sudo`
+  works passwordless here). See `.clinerules/environment-rules.md`.
 * The repo is bind-mounted, so build outputs and the Gradle cache persist
   across container restarts.
 * Container `/tmp` is a tmpfs: LWJGL's extraction dir is re-created on every
