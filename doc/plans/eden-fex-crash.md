@@ -306,9 +306,19 @@ Installing a test build (reversible):
 
 ```bash
 CT=~/.local/share/Steam/compatibilitytools.d
-mv "$CT/armada-proton" "$CT/armada-proton-11.0-20261203-6.bak"
+mv "$CT/armada-proton" ~/backups/armada-proton-11.0-20261203-6.bak
 cp -a ~/armada-src/packages/armada-proton/out/armada-proton "$CT/"
 ```
+
+**Keep the backup OUTSIDE `compatibilitytools.d`.** Every directory there is
+scanned by Steam; a `.bak` copy still carries a `compatibilitytool.vdf` whose
+`compat_tools` key is `armada-proton`, so it collides with the real tool and
+Steam can resolve `armada-proton` to the backup (observed on `odin3` 2026-12-21
+with Grounded, `962130`: launches hung in `ProcessingInstallScript` with
+`wineboot.exe --init` spinning because the mutated `.bak` was selected). After
+moving a tool directory, restart the Steam session
+(`systemctl --user restart gamescope-session-plus@steam.service`) so it rescans
+— Steam caches the resolved tool path in memory for the client session.
 
 **Where the tree lives.** `build.sh` compiles inside the container
 (`/tmp/proton`, `/tmp/proton-build`) and `build-local.sh` runs `podman run

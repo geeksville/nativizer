@@ -98,3 +98,17 @@ FEX-Emu, the ARM64 Steam client / `steamclient.so`, Gamescope direct scanout,
 Adreno Freedreno/Turnip rendering, Steam Input/InputPlumber naming and real
 frame times/wattage require the ARM64 device (Odin 3 / Retroid Pocket 6,
 Armada OS). qemu only proves that a binary runs.
+
+## User's distrobox for ad-hoc disassembly (user-authorized 2026-12-21)
+
+The user explicitly offered their local Ubuntu distrobox for ad-hoc commands
+and **binary disassembly** (e.g. objdump/gdb on game EXEs/PEs) — it has the
+same `/home` (and `/tmp`) mounted. The container is named `ubuntu-dev2` in
+`distrobox list` (the user calls it "distrobox-dev2"; `distrobox enter
+ubuntu-dev2 -- bash -c '...'`). It has binutils (`objdump`), gdb, python3-pip
+and can install extra tooling inside itself if needed. This is an exception
+for analysis work only — the project toolchain/builds still live in the repo
+`.devcontainer` (and Armada package builds on the target, and the pinned
+`ubuntu:22.04` docker/podman containers for Vela/Machlator). Do not `docker
+kill` containers blindly: `docker ps` on the host also sees the distrobox
+containers (`ubuntu-dev2` etc.).
