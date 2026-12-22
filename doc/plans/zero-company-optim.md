@@ -1,0 +1,106 @@
+# Star Wars: Zero Company (AppID `2075800`) on odin3 — Option B (native only, Vela for frame gen)
+
+**Date:** 2026-12-22  
+**Target device:** AYN Odin 3 (Snapdragon 8 Elite / Adreno 830, 1920x1080 6" 120 Hz, Armada OS, Linux 7.2.x)  
+**Game:** STAR WARS Zero Company (UE 5.6.1), AppID `2075800`, build `26445778`, install dir `~/.local/share/Steam/steamapps/common/Star Wars Zero Company`  
+**Current device tweaks:** `steamCompatTool: armada-proton`, `fexProfile: compatible`, `turnipDriver: user:armada-turnip`, Steam launch option `/usr/libexec/armada/armada-game-launch %command%`  
+**Source mod:** `zero-company/` git submodule = `github.com/geeksville/zero-company-steam-deck` (fork of `leviritchie/zero-company-steam-deck`), upstream base `f4f5201` (v1.8). Local work lives on submodule branch `odin3`.
+
+---
+
+## Goal & Constraints
+
+- Get **Option B** of the upstream mod running **fast** on odin3: native 1080p/upscaled rendering with the Lumen/GI kill-switches, UE4SS + `SWZC_DeckOptimizer` Lua runtime optimizer.
+- **No lsfg-vk / Lossless Scaling frame gen.** odin3 uses **Vela via the Decky plugin** for frame gen (and any FSR4 upscaling); therefore only `install.sh --no-framegen` (Option B) is deployed and the `~/.config/lsfg-vk` profile is never configured.
+- **All changes stay in the local submodule** (`zero-company/`): odin3/Armada deploy scripts and the adaptations needed because we are not a Steam Deck. Later: send a PR upstream.
+- **Patch provenance requirement:** the heavy upstream payload must be *patches that apply on top of the game*, not copies of game/publisher content. Audit and convert Layer 1 (currently a repacked config pak with full copies of the game's `Default*.ini`) — see Task 1.
+- **Current stage:** initial test is *"does the game launch with the changes?"*. Busy-scene performance scripting will be defined by the user in a later phase; do not invent gameplay automation.
+
+---
+
+## What the Upstream Mod Does (as of v1.8)
+
+Entry points: `install.sh` (default = Option A with lsfg-vk; `--no-framegen` = Option B), `install_no_framegen.sh` (wrapper), `uninstall.sh`, Windows powershell variants.
+
+- **Layer 1 — `Layer1_Pak_And_Config/`**
+  - Game dir: `SWZeroCompany/Content/Paks/~mods/ZZZ_SteamDeck60_P.pak` (186,920 B, UE 5.6.1 Pak V11). Mount point `../../../`, contains **4 files**: `SWZeroCompany/Config/DefaultDeviceProfiles.ini` (35,234 B), `DefaultEngine.ini` (64,478 B), `DefaultScalability.ini` (3,742 B), `DefaultVTPools.ini` (82,630 B).
+  - Proton prefix: `compatdata/2075800/pfx/drive_c/users/steamuser/AppData/Local/SWZeroCompany/Saved/Config/Windows/{Engine,DeviceProfiles,Scalability}.ini` (copied over; originals backed up once as `*.orig.bak`) and in-place patching of `GameUserSettings.ini` (quality groups 0, Nanite off, 100% screen percentage, TAAU, frame gen off, vsync off, HDR off, etc.; template also sets 1280x800 but existing user files are patched in place so their resolution is kept).
+- **Layer 2 — `Layer2_Runtime_Optimizer/`**
+  - `SWZeroCompany/Binaries/Win64/dwmapi.dll` (UE4SS proxy loader, 279,552 B) + `ue4ss/UE4SS.dll` (19,763,712 B), `UE4SS-settings.ini` (all hot-path hooks off except `HookEngineTick=1`), `UE4SS_Signatures/*.lua`, `Mods/shared/UEHelpers/UEHelpers.lua`, `Mods/SWZC_DeckOptimizer/Scripts/main.lua` (v1.8, 12,504 B), `Mods/mods.txt` (only `SWZC_DeckOptimizer : 1`).
+  - These binaries are **not in git** (`.gitignore`: `*.dll`); `install.sh` downloads `SWZeroCompany_SteamDeck60.zip` (8,511,824 B) from the upstream GitHub release when `UE4SS.dll` is missing from the payload dir. **UE4SS is MIT** (LICENSE included).
+  - Runtime Lua: on map transitions applies CVar kill-switches (Lumen/VSM/Nanite/DFAO/VolumetricFog/SSR/Hair/Cloth…), one-shot SkyLight recapture, light/shadow trimming, tick throttling; O(1) world-change watcher every 2 s; **zero per-frame sweeps**.
+- **Launch option (Option B):** `WINEDLLOVERRIDES="dwmapi=n,b" %command%` — forces the game's own `dwmapi.dll` (UE4SS proxy) to be used. Option A additionally sets `ENABLE_GAMESCOPE_WSI=0 DXVK_HDR=0` for lsfg-vk.
+- **Steam Deck assumptions that do not hold on odin3:** lsfg-vk install (`uname -m` x86_64 gate; irrelevant with `--no-framegen`), SD-card library globs (`/run/media/mmcblk0p1`, `/run/media/deck/*`), QAM 30/40/90 FPS + 90 Hz instructions, gamescope WSI/HDR env, and the Steam launch-option prefix itself (Armada wraps the game with `/usr/libexec/armada/armada-game-launch %command%`, which applies per-game settings from `/etc/armada/game-tweaks.json`).
+
+---
+
+## odin3 / Armada Facts
+
+- Game is installed in the internal library; Proton prefix exists (`compatdata/2075800/version` = `11.0-100`). `Saved/Config/Windows/GameUserSettings.ini` exists (user has played 118 min; current values: `UpscaleType=FSR`, `ResolutionPercentage=33.333336`, `TargetFrameRate=30`, `ResolutionSizeX/Y=1920x1080`, borderless `FullscreenMode=1`).
+- `~mods` and `Binaries/Win64/ue4ss/` are **not yet present** (no previous mod install); `~/.config/lsfg-vk` does **not** exist.
+- `/etc/armada/game-tweaks.json` has entry `"2075800": {enabled: true, fexProfile: "compatible", name: "STAR WARS Zero Company\u2122", steamCompatTool: "armada-proton", steamResolution: "Default", turnipDriver: "user:armada-turnip"}` (2-space indent, sorted keys, ASCII-escaped, trailing newline).
+- `armada-game-launch` (`system_files/usr/libexec/armada/armada-game-launch` in `armada/`) merges `/usr/share/armada/game-tweaks.json` + `/etc/armada/game-tweaks.json` (`armada_game_tweaks.py`) and applies the per-game **`env`** dict verbatim last in `apply_perf()`. This is the clean odin3 equivalent of Steam launch-option env: add `"env": {"WINEDLLOVERRIDES": "dwmapi=n,b"}` to the 2075800 entry.
+- `sudo` on odin3 is passwordless (`sudo -n true` OK). Device has `python3` 3.14, `unzip`, `rsync`. Steam is running in Game Mode (gamescope `--custom-refresh-rates 60,120`).
+- Game paks: `pakchunk0-Windows.pak` = 4.4 GB (game's own `SWZeroCompany/Config/Default*.ini` live inside it; no loose `Config` dir in the install).
+
+---
+
+## Subtasks
+
+### Task 0 — Submodule + plan (done 2026-12-22)
+- [x] `git submodule add https://github.com/geeksville/zero-company-steam-deck.git zero-company`; `.gitmodules` + gitlink.
+- [x] Plan doc (this file).
+- [x] Investigate upstream scripts/payloads and odin3/Armada launch mechanics (recorded above).
+
+### Task 1 — Audit payload / patch provenance; make Layer 1 patch-on-top-of-the-game
+**Goal:** no publisher/game content redistributed in the repo; changes are patches/edits applied at install time to the game's own files.
+- [ ] Extract the game's **original** `SWZeroCompany/Config/Default{Engine,DeviceProfiles,Scalability,VTPools}.ini` from `pakchunk0-Windows.pak` (cross-build `repak` for aarch64 or a small Python pak reader; keep tooling in `tools/` or the submodule, binaries out of git) and diff them against `/tmp`-extracted copies of `ZZZ_SteamDeck60_P.pak`.
+- [ ] Confirm what the mod actually changes in each file, and **why a pak is needed at all** (vs. only `Saved/Config/Windows/*.ini` overrides). Test: install without the pak, compare `console variables`/behaviour (e.g. `r.ScreenPercentage`, device profile selection — note `[Windows DeviceProfile]` is populated as well as `[Windows_SteamDeck DeviceProfile]`).
+- [ ] Establish provenance of `SavedConfig` `DeviceProfiles.ini` / `Scalability.ini` / `Engine.ini` (are they derived from the game's originals or synthetic?). The pak holds **full copies**: `DefaultEngine.ini` (704 lines, `CoreRedirects`, maps, BitReactor classes), `DefaultVTPools.ini` (82 KB of per-map pool tables e.g. `HM_Cly_010_Root`) — this is the "copyrighted content" concern.
+- [ ] Design the patch format: e.g. per-file transformation scripts/diffs that take the extracted original as input and emit the modified config at install time (UE pak writer/repacker, or drop the pak if `Saved/Config` suffices). Patch files must contain only our changes (key/value edits, diff hunks), not whole copies of the game's inis.
+- [ ] Verify the patch-on-top install produces identical runtime config behaviour (USE log / console vars / visual check), and document the procedure in the submodule README.
+
+### Task 2 — odin3 / Armada support in the submodule (done 2026-12-22, initial version)
+- [x] `zero-company/odin3/armada_tweaks.py`: stdlib JSON editor for `/etc/armada/game-tweaks.json` (`set-env` adds/replaces `dwmapi=n,b` in `WINEDLLOVERRIDES` for 2075800; `clear-env` removes only our token; once-only backup `.zero-company.bak`; `--file` for offline tests).
+- [x] `zero-company/odin3/install_odin3.sh` (device-side): reuses upstream `install.sh --no-framegen` for Layer 1/2, then sets the Armada env override, warns if the Steam launch option does not contain `armada-game-launch`, prints odin3 launch notes (no lsfg-vk; Vela/Decky does frame gen).
+- [x] `zero-company/odin3/uninstall_odin3.sh`: upstream `uninstall.sh` + `armada_tweaks.py clear-env`.
+- [x] `zero-company/odin3/deploy.sh` (workstation): fetch/cache upstream release zip (UE4SS binaries) into `.cache/`, merge release + checkout into a staging bundle (checkout wins), rsync to `armada@odin3:~/zero-company-deploy/bundle`, run install/uninstall over ssh. `--uninstall`, `--host`, `--game-dir`, `--dry-run`.
+- [x] `zero-company/odin3/README.md` documenting differences from Steam Deck.
+
+### Task 3 — Initial launch validation on odin3
+- [x] `zero-company/odin3/deploy.sh` from the devcontainer; verified on device: pak + inis + `.orig.bak`, `dwmapi.dll`, `ue4ss/UE4SS.dll`, `Mods/SWZC_DeckOptimizer/Scripts/main.lua`, `/etc/armada/game-tweaks.json` `env.WINEDLLOVERRIDES="dwmapi=n,b"` (backup `.zero-company.bak`).
+- [x] Launched via `tools/perf_capture.py start --app "Zero Company"` (session `20261222-204016-star-wars-zero-company`): game stays alive and renders (`flips/s=30.8`, `fps=22.4`, `game_gpu=896.9 ms/s`, CPU ~3.6 cores, GPU 1100 MHz); no CrashReportClient files.
+  - `ue4ss/UE4SS.log`: `PS scan successful` (found GMalloc/FName::ToString/GNatives/GameEngineTick; `FUObjectHashTables::Get` and `ConsoleManagerSingleton` not found — non-fatal), Lua signature scans ~11–13 s each under FEX, `[SWZC_DeckOptimizer] v1.8 loaded`, then `MapLoadPass1/2/3 [MISSION]: lightDist=26 shTrim=11 skel=49 edOff=3 comp=36 act=5`.
+  - process env: `WINEDLLOVERRIDES=dwmapi=n,b;steam.exe=b;...;dxgi=n;...` (Armada applied our override).
+- [x] Findings: UE4SS + Lua under FEX works but startup is slow (~80 s from UE4SS start to mod load: 5.4 s AOB scan + four ~11–13 s Lua signature scans + hook setup; first `MapLoadPass1` at ~2.5 min after launch). Vela/OptiScaler still loads: `vela-launch` sets `WINEDLLOVERRIDES=dxgi=n;dxgi=n,b`, but `armada-game-launch` replaces it with our `dwmapi=n,b`; the kit overlay + Proton's `dxgi=n` still load `OptiScaler.log` (`hkD3D12CreateDevice Adapter Desc: Turnip Adreno (TM) 830`, FSR4 preset hook, XeSS/NGX init) and the Vela NPU layer creates devices. Task 4 should decide whether to merge Vela's `dxgi=n,b` token into our value and whether the mod's TAAU 100% disables Vela upscaling.
+- [ ] Uninstall/re-install round-trip check (restore `GameUserSettings.ini` from `.orig.bak`, env removed, no leftover ue4ss dir).
+
+### Task 4 — Performance on odin3 + Vela integration (later; needs user's busy-scene scripting)
+- [ ] Baseline vs modded capture at a user-defined busy scene (use `tools/perf_capture.py`, record in `doc/benchmarks.md` / `artifacts/`).
+- [ ] 1080p adaptation: upstream is tuned for 1280x800 @ 90 Hz Deck; odin3 is 1920x1080 @ 120 Hz. Decide render/upscale strategy with Vela FSR4 (e.g. `r.ScreenPercentage` / UpscaleType / TSR/TAAU vs Vela hook, `TargetFrameRate`, gamescope frame limit) and keep UI native.
+- [ ] Check whether the mod's `UpscaleType=TAAU` + `r.FidelityFX.FSR.Enabled=0` + `ScreenPercentage=100` blocks Vela's upscaling path (the game previously ran `UpscaleType=FSR`, `ResolutionPercentage=33.33`); align with how the Decky Vela plugin hooks this UE title.
+- [ ] Tuning experiments that are *not* Deck-specific: `fexProfile` (`compatible` vs `fast`), `user:armada-turnip` / hybrid autotune, `r.Streaming.PoolSize` / VT pools for 15 GB RAM, frame pacing (30/40/60 FPS cap), shadows/SSS/AO CVar deltas.
+- [ ] Confirm Vela frame gen works via the Decky plugin with Option B (no lsfg-vk) and record FPS/latency.
+
+### Task 5 — Upstream PR (after 1–4)
+- [ ] Generalize installer for non-Steam-Deck Linux handhelds (Armada paths/launch env/1080p notes), land Task 1 patch-based payload, docs.
+- [ ] Push submodule branch to `geeksville/zero-company-steam-deck`, open PR against `leviritchie/zero-company-steam-deck`; writeup `doc/reports/pr-zero-company.md`.
+
+---
+
+## Risks / Open Questions
+
+| Risk | Notes / mitigation |
+| --- | --- |
+| UE4SS under FEX/Proton | `dwmapi.dll` + `UE4SS.dll` are x86_64 Windows code running through FEX in the armada-proton prefix; Lua + AOB scanning may be slow or fail. Verify in Task 3; fallback is Layer 1 alone. |
+| Publisher content in Layer 1 | Pak currently carries full `Default*.ini` copies (incl. 82 KB per-map `DefaultVTPools.ini`); Task 1 converts to patch-on-top. Don't push upstream before this is resolved. |
+| 1080p vs Deck 800p | Upstream tuned for 1280x800/90 Hz; Odin 3 is 1080p/120 Hz. Native 1080p is 1.82x pixels; likely needs Vela upscaling and/or lower `r.ScreenPercentage` (Task 4). |
+| Vela hook vs mod settings | Mod forces TAAU 100% and disables FSR/NGX/FrameGen; may conflict with Vela/OptiScaler upscaling. Decide in Task 4 with the user. |
+| `/etc/armada/game-tweaks.json` edits | Root-owned; edited via sudo with backup; `armada_tweaks.py` is idempotent and `--file`-testable. |
+| Steam config reset | Installing into game dir adds files only (`~mods` pak, `dwmapi.dll`, `ue4ss/`); Steam "verify integrity" may re-download originals but doesn't conflict with added files. Uninstall restores `.orig.bak` inis. |
+| Armada-proton updates | `compatdata/2075800` prefix stays; `WINEDLLOVERRIDES` via `/etc/armada/game-tweaks.json` survives tool updates (user override file). |
+
+## Validation Checklist (end of each phase)
+- [ ] `tools/check-no-pii.sh` passes in `nativizer`.
+- [ ] Submodule branch clean & committed; superproject gitlink updated.
+- [ ] odin3 state documented (what is installed, backups present) and `odin3/uninstall_odin3.sh` verified.
