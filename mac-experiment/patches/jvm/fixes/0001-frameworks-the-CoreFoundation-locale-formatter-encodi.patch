@@ -1,18 +1,17 @@
-From 6e7bd468a0ead4054ee38cfde06149fb16d02af6 Mon Sep 17 00:00:00 2001
+From 451724ffeb15e232dafdb0cf3fed6e86bb83e14d Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Fri, 18 Dec 2026 10:50:19 -0800
-Subject: [PATCH 5/5] frameworks: the CoreFoundation locale / formatter /
- encoding surface a bundled JDK needs
+Subject: [PATCH] frameworks: the CoreFoundation locale / formatter / encoding
+ surface a bundled JDK needs
 
 `java_props_macosx.c` -- which sets the macOS system properties (locale, encodings,
-user home, proxies) -- drives CoreFoundation, and every call it makes was unbound (a
-call answered nil/0), as were the `_kCF...` data symbols it passes as keys:
+user home, proxies) -- drives CoreFoundation, and these calls were unbound (each
+answered nil/0):
 `_CFLocaleCreate`, `_CFLocaleCopyDisplayNameForPropertyValue`,
 `_CFDateFormatter{Create,GetFormat,CopyProperty}`,
 `_CFNumberFormatter{Create,GetFormat,CopyProperty,CreateStringWithValue}`,
-`_CFCalendar{CopyCurrent,GetFirstWeekday,GetMinimumDaysInFirstWeek}`,
-`_CFTimeZone{CreateWithName,CopyLocalizedName}`, `_kCFCoreFoundationVersionNumber`
-and `_SCDynamicStoreCopyProxies`.
+`_CFCalendar{CopyCurrent,GetFirstWeekday,GetMinimumDaysInFirstWeek}` and
+`_CFTimeZoneCopyLocalizedName`.
 
 A bundled JDK also decodes its command-line `-D` values with the platform's jnu
 encoding, which that code produces -- so with the surface empty the class path came
@@ -20,19 +19,22 @@ out as UTF-16 bytes read as UTF-8 and `System.loadLibrary("nio")` could not find
 `libnio.dylib`: `UnsatisfiedLinkError` -> `NoClassDefFoundError` ->
 `ClassNotFoundException` on the game's main class (Project Zomboid, appid 108600).
 
-Fix: minimal but coherent answers -- each locale / formatter / calendar / time zone
-is an opaque handle (a CFString), a format or property query answers a benign string,
-the calendar's first weekday and minimum days in the first week are 1, and there are
-no proxies (which is exactly what setProxyProperties() returns early on).
+Fix: minimal but coherent answers -- each locale / formatter / calendar is an opaque
+handle (a CFString), a format or property query answers a benign string, the
+calendar's first weekday and minimum days in the first week are 1, and the localized
+time zone name comes from the runtime's own CFTimeZone (UTC otherwise).
+`_kCFCoreFoundationVersionNumber`, `_CFTimeZoneCreateWithName` and
+`_SCDynamicStoreCopyProxies` are registered by the runtime itself since 0.5.93 and
+are left to it.
 ---
- runtime/frameworks/frameworks_core.cpp | 28 ++++++++++++++++++++++++++
- 1 file changed, 28 insertions(+)
+ runtime/frameworks/frameworks_core.cpp | 27 ++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
 
 diff --git a/runtime/frameworks/frameworks_core.cpp b/runtime/frameworks/frameworks_core.cpp
-index 82cc6c9..5ab3e2d 100644
+index 81964d9..dfada45 100644
 --- a/runtime/frameworks/frameworks_core.cpp
 +++ b/runtime/frameworks/frameworks_core.cpp
-@@ -7410,6 +7410,34 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
+@@ -7633,6 +7633,33 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
      reg_cf("_CFStringCreateMutable", &cf_string_create_mutable);
      reg_cf("_CFStringAppendCString", &cf_string_append_cstring);
      reg_cf("_CFStringNormalize", &cf_string_normalize);
@@ -43,8 +45,6 @@ index 82cc6c9..5ab3e2d 100644
 +    // answers: each locale / formatter / calendar / time zone is an opaque handle (a CFString), a format or property
 +    // query answers a benign string, the calendar's first weekday and minimum days in the first week are 1, and there
 +    // are no proxies (which is exactly what setProxyProperties() returns early on).
-+    static double g_cf_version_number = 1800.0;  // kCFCoreFoundationVersionNumber: a double (macOS 13/14 era)
-+    reg_cf("_kCFCoreFoundationVersionNumber", &g_cf_version_number);
 +    reg_cf("_CFLocaleCreate", +[](void*, void* ident) -> void* { return cf_make_string(cf_string_utf8(ident)); });
 +    reg_cf("_CFLocaleCopyDisplayNameForPropertyValue", +[](void*, void*, void* value) -> void* {
 +        return cf_make_string(cf_string_utf8(value));
@@ -59,10 +59,11 @@ index 82cc6c9..5ab3e2d 100644
 +    reg_cf("_CFCalendarCopyCurrent", +[](void*) -> void* { return cf_make_string("gregorian"); });
 +    reg_cf("_CFCalendarGetFirstWeekday", +[](void*) -> long { return 1; });          // Sunday, as macOS defaults
 +    reg_cf("_CFCalendarGetMinimumDaysInFirstWeek", +[](void*) -> long { return 1; });
-+    reg_cf("_CFTimeZoneCreateWithName", +[](void*, void* name, bool) -> void* { return cf_make_string(cf_string_utf8(name)); });
-+    reg_cf("_CFTimeZoneCopyLocalizedName", +[](void* tz, long, void*) -> void* { return cf_make_string(cf_string_utf8(tz)); });
-+    // SystemConfiguration: no proxies configured -- exactly what setProxyProperties() returns early on.
-+    reg_cf("_SCDynamicStoreCopyProxies", +[](void*) -> void* { return nullptr; });
++    // The time zone object comes from the runtime's own CFTimeZone (a name); anything else answers UTC.
++    reg_cf("_CFTimeZoneCopyLocalizedName", +[](void* tz, long, void*) -> void* {
++        const std::string n = cf_string_utf8(tz);
++        return cf_make_string(n.empty() ? "UTC" : n);
++    });
 +
      reg_cf("_CFArrayCreate", &cf_array_create);
      reg_cf("_CFArrayGetCount", &cf_array_get_count);

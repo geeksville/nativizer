@@ -21,7 +21,7 @@ Not this skill: `target-container-build` (rebuilding Mesa/Wine/Proton on-device)
   git -C mac-experiment/machlator checkout upstream-main
   git -C mac-experiment/machlator merge --ff-only upstream/main   # or checkout --detach <upstream commit>
   ```
-  Then rebuild/reinstall `machlator-dev` so the device uses the fresh base, and commit the updated submodule gitlink in the superproject. Re-pinning an explicit commit is `git -C mach-experiment/machlator checkout <commit>` (then commit the new gitlink). As of 2026-12-20 the dev base is `624cc42` (`v0.5.20-37-g624cc42`).
+  Then rebuild/reinstall `machlator-dev` so the device uses the fresh base, and commit the updated submodule gitlink in the superproject. Re-pinning an explicit commit is `git -C mach-experiment/machlator checkout <commit>` (then commit the new gitlink). As of 2026-12-24 the dev base is `8db20c3` (0.5.93, + 4 patches: `patches/common/optimize/0001`–`0003`, `patches/jvm/fixes/0001`).
 - **Two compat tools side by side on the device:** never overwrite Armada's packaged `~/.local/share/Steam/compatibilitytools.d/machlator/`. Install dev builds as `machlator-dev` ("Machlator DEV (macOS arm64)") so A/B comparison in Steam Properties > Compatibility is one click.
 - **Unstripped dev binary:** `tools/build-machlator.sh` builds `linux/out/machlator` **without** `--package` (keeps `.symtab`, ~35 MB) so `machlator+0x…` crash/stall frames symbolize cleanly.
 - **Patch author identity:** upstream patches carry `Kevin Hester <kevinh@geeksville.com>` (git metadata is exempt from PII rules per `.clinerules/privacy-rules.md`). Each patch header must cite the exact log line it answers.

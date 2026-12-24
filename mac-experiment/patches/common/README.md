@@ -44,9 +44,10 @@ For the record:
 The `pr-zomboid` fork branch (`geeksville/Machlator`, `82be4ee`) was the source of
 the merged eleven-commit series; upstream `main` contains it, PR #77
 (OpenGL-over-host-EGL, `1f35646`), PR #105, PR #106, PR #118, PR #128 and PR #129. The dev
-base refreshed on 2026-12-21 is upstream `main` `2439b49` (`0.5.49-dev+g2439b49`).
+base refreshed on 2026-12-24 is upstream `main` `8db20c3` (`0.5.93-dev+g8db20c3`, 68 commits
+after `2439b49`).
 
-**Still applied on top of upstream `2439b49`** (rebased on 2026-12-21; `kShaderCacheVersion`
+**Still applied on top of upstream `8db20c3`** (rebased on 2026-12-24; `kShaderCacheVersion`
 is bumped from upstream `73 → 74` by `optimize/0001`; the exported files apply cleanly in
 this order):
 
@@ -57,6 +58,18 @@ this order):
 | `optimize/0003-metal-sort-pass-PSOs-by-use-in-the-GPU-profile.patch` | GPU profile pass trace tracks per-PSO draws/vertices, sorts the pass description heaviest-first (so `GPU top` and `dump_heavy_shaders` name the workhorse PSOs instead of Draw 0/1) and logs a one-time `GPU pass PSOs` breakdown; validated on Len's Island Phase 2 (`doc/plans/lens-optim.md`) |
 
 The earlier fork branches `pr-8fps`, `pr-lens-l2`, `pr-speedups`, `pr-valheim` and local
-`pr-presentation` remain in history. A build of `2439b49` + these 3 common patches
-(`optimize/0001`–`0003`) + 2 `patches/jvm/` patches is the current
-`machlator-dev 0.5.49-dev+g2439b49` (133/133, installed on `odin3` 2026-12-21).
+`pr-presentation` remain in history. A build of `8db20c3` + these 3 common patches
+(`optimize/0001`–`0003`) + 1 `patches/jvm/` patch is the current
+`machlator-dev 0.5.93-dev+g8db20c3` (143/143, built and installed on `odin3` 2026-12-24).
+
+Rebase notes for `8db20c3` (all three were authored against `2439b49`):
+
+- `optimize/0001`: upstream added `emit_exact_ubo_load()` / `row_number()` / `emit_row_load()` right
+  after `emit_stage_args_load()` in `air_lower_memory.cpp`, the spot where our patch inserts
+  `emit_stage_args_word()` — resolution keeps both (upstream's three functions first).
+- `optimize/0002`: upstream rewrote the `driver_cache` comment ("one per driver package"); our
+  `turnip_cache` logic is unchanged (`cfg.vk_driver_lib.empty()` + `VK_DRIVER_FILES`/`VK_ICD_FILENAMES`).
+- `optimize/0003`: applied cleanly, no changes.
+- `patches/jvm/fixes/0001` (`-XX:+UseZGC` from a game's `JVMOptions`) is **obsolete and deleted**:
+  0.5.93's `runtime/engines/java/java_vm.cpp` turns ZGC off itself (`-XX:-UseZGC` in `_JAVA_OPTIONS`)
+  when the 4 TiB heap address cannot be mapped. See `patches/jvm/README.md`.

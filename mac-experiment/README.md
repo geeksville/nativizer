@@ -16,8 +16,10 @@ currently showing a black screen.
 | `recon/01-baseline-triage-2026-12-17.md` | What the first evening found: the symbolized crash stack, the deadlocking guest handler, what was excluded (Vela, Steam chain, driver) |
 | `recon/02-fault-2026-12-17.md` | **Stage 1 result**: the runtime's own fault report and its symbolization — the SIGSEGV is in `mlr_objc_lookup_imp` (objc dispatch), `cur->methods.find("level")` on a class pointer the runtime never created; **Stage 2**: the four fixes and what the logs then showed (the window was freed) |
 | `recon/03-boot-log.md` | Stage 3's iteration log: every blocker between "no longer crashes" and the menu; the open one is the startup stall |
+| `recon/05-lens-island-crash-2026-12-17.md` | Len's Island crash evidence (see the Len's Island plan in `doc/plans/`) |
+| `recon/06-factorio-launch-2026-12-24.md` | **Factorio (427520) on the 0.5.93 base**: the 0.5.49 `fast::clamp` MSL crash is fixed upstream (`972dc40`); the game now reaches Metal/audio/splash init and is **OOM-killed** after Factorio asks for a 7.7 GiB Shared `MTLBuffer` (shmem 11.9 GB unevictable on a 15 GB device, `oom_score_adj=900`); 7 of 110 Factorio `.metal` shaders still fail the MSL front end (`size_t` template param ×5, helper returning `float3x3` ×2) |
 | `patches/nms/` | The record of the engine-fix series that is now **merged upstream** — PRs [#65](https://github.com/K1rAQu/Machlator/pull/65) (`fixes/`), [#67](https://github.com/K1rAQu/Machlator/pull/67) (`debug/`), [#73](https://github.com/K1rAQu/Machlator/pull/73) (`optimize/`); nothing is applied from here any more. See `patches/nms/README.md` |
-| `patches/common/` | Game-agnostic fixes on top of upstream `main` (`fixes/0017` gate `GAMESCOPE_FPS_LIMIT` on feedback; `optimize/0001` shared `StageArgs` deref, `optimize/0002` Turnip detection via `VK_DRIVER_FILES`, `optimize/0003` sort GPU-profile pass PSOs by draw/vertex count, `optimize/0004` non-negative scalar allocas + `(x*C)/C` fold, `optimize/0005` selective `uvec4` loop UBOs on Turnip); `0001`–`0011` were merged via PR #83 (`a09a507`) and `0012`–`0016` via PR #105 (`c17d97b`) / PR #106 (`0859696`), patch files deleted; see `patches/common/README.md` |
+| `patches/common/` | Game-agnostic fixes on top of upstream `main` (`optimize/0001` shared `StageArgs` deref, `optimize/0002` Turnip detection via `VK_DRIVER_FILES`, `optimize/0003` sort GPU-profile pass PSOs by draw/vertex count); `0001`–`0011` were merged via PR #83 (`a09a507`), `0012`–`0016` via PR #105 (`c17d97b`) / PR #106 (`0859696`), `0017` via PR #106, `optimize/0004`–`0005` via PR #118, the sRGB `CAMetalLayer` fix via PR #128 — patch files deleted; see `patches/common/README.md` |
 | `tools/nms.sh` | Workstation wrapper: `run`, `collect`, `symbolize`, `steam` |
 | `tools/run-nms.sh` | On-device runner (clean env, Vela off, timeout, artefacts) |
 | `tools/symbolize.py` | `No Man's Sky+0x…` → symbol (the game keeps 1.17 M symbols); `machlator+0x…` with an unstripped build |
@@ -90,11 +92,10 @@ run did is in its log: `Vela FSR 4: device prepared by the provider …` when it
   && git -C mac-experiment/machlator merge --ff-only upstream/main`) and rebuild/reinstall
   `machlator-dev`; then commit the updated gitlink in the superproject. Our 'base' should always
   stay reasonably current with upstream.
-- The **dev base** is `upstream-main` (= upstream `main` `2439b49`, `0.5.49-dev`, refreshed from upstream
-  2026-12-21; PR #118 `optimize/0004`–`0005` and PR #128 (the sRGB `CAMetalLayer` direct-swapchain
-  fix) are now upstream), so the build script takes it as the base
-  with no `--base` argument. Patches applied on top (5): `patches/common/optimize/0001`–`0003`, and
-  `patches/jvm/fixes/0001`–`0002`.
+- The **dev base** is `upstream-main` (= upstream `main` `8db20c3`, `0.5.93-dev`, refreshed from
+  upstream 2026-12-24; 68 commits after `2439b49`), so the build script takes it as the base
+  with no `--base` argument. Patches applied on top (4): `patches/common/optimize/0001`–`0003`
+  and `patches/jvm/fixes/0001` (`-XX:+UseZGC` is upstream now and no longer patched).
 - The device's **Vela** upscale/NPU layers change what Machlator sees (GPU spoof,
   `vkCmdDraw` hook); triage and benchmarks run with `VELA=off` unless the layer
   itself is the question.

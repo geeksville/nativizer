@@ -1,8 +1,7 @@
-From 85450c9e1fa2dfd4e37fb266a2a159c634559c7c Mon Sep 17 00:00:00 2001
+From 6fe0255475b108075235952575da001ab9c91a1b Mon Sep 17 00:00:00 2001
 From: Kevin Hester <kevinh@geeksville.com>
 Date: Sun, 20 Dec 2026 15:42:12 -0800
-Subject: [PATCH 3/5] metal: sort a render pass's PSOs by use in the GPU
- profile
+Subject: [PATCH] metal: sort a render pass's PSOs by use in the GPU profile
 
 The GPU profile's pass key keeps the first two PSO tags bound in a pass
 (profile_unit_key) and dump_heavy_shaders() dumps the shaders named by the
@@ -35,10 +34,10 @@ a one-time "GPU pass PSOs" line with the draw / vertex counts.
  5 files changed, 138 insertions(+), 11 deletions(-)
 
 diff --git a/runtime/graphics/metal/metal_runtime_diag_gpu.inl b/runtime/graphics/metal/metal_runtime_diag_gpu.inl
-index b19f974..dbf62f9 100644
+index 551283c..8e03724 100644
 --- a/runtime/graphics/metal/metal_runtime_diag_gpu.inl
 +++ b/runtime/graphics/metal/metal_runtime_diag_gpu.inl
-@@ -227,7 +227,84 @@ struct SubmittedBreadcrumbs {
+@@ -246,7 +246,84 @@ struct SubmittedBreadcrumbs {
  // a realme 8 Elite log failed its fence wait 2 submissions BEFORE the window, so nothing could be blamed). Must stay
  // well under kBcSlots breadcrumbs (~250 per frame).
  std::array<SubmittedBreadcrumbs, 512> g_submit_bc;  // guarded by g_trace_mtx, indexed by submit_no
@@ -125,11 +124,11 @@ index b19f974..dbf62f9 100644
  // Per-draw breadcrumbs (forensic mode, drivers with VK_AMD_buffer_marker; 2026-12-03). vkCmdFillBuffer is not allowed
  // inside a render pass, so the unit breadcrumbs above end at the pass: they name a pass, not the draw. The friend's
 diff --git a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
-index 67bef44..8104e65 100644
+index dfa6767..7c90232 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_draw_dispatch.inl
-@@ -1113,14 +1113,33 @@ void enc_end_encoding(MlrMTLRenderCommandEncoder* enc, objc::SEL) {
-         record_postponed(enc);
+@@ -1182,14 +1182,33 @@ void enc_end_encoding(MlrMTLRenderCommandEncoder* enc, objc::SEL) {
+         icb::drop_put_off(enc);  // no batch needed them
          flush_vertex_source(enc);
          std::string pass_desc;
 +        std::string pass_pso_report;
@@ -168,10 +167,10 @@ index 67bef44..8104e65 100644
          if (enc->parallel_child) {
              // Close the sub-encoder's secondary command buffer in shared recording mode (its own pool); draw/vert
 diff --git a/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl b/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl
-index 46b0b60..5e4f078 100644
+index f3675fc..eff102a 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_encoder_types.inl
-@@ -198,6 +198,12 @@ struct MlrMTLRenderCommandEncoder : objc::ObjcObject {
+@@ -203,6 +203,12 @@ struct MlrMTLRenderCommandEncoder : objc::ObjcObject {
      // recorded in this pass, reported with its timing as "{d=<draws> v=<vertices>}".
      uint32_t prof_draws = 0;
      uint64_t prof_verts = 0;
@@ -185,10 +184,10 @@ index 46b0b60..5e4f078 100644
      uint64_t prof_inst = 0;
      uint32_t prof_indirect = 0;
 diff --git a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
-index 059635f..99e3a4c 100644
+index a5dc9bf..e4248ef 100644
 --- a/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
 +++ b/runtime/graphics/metal/metal_runtime_rec_render_encoder.inl
-@@ -1289,7 +1289,9 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
+@@ -1303,7 +1303,9 @@ void* cb_render_encoder_impl(MlrMTLCommandBuffer* cb, MlrMTLRenderPassDescriptor
                        t0 ? t0->vk_img.array_layers : 0, static_cast<unsigned long long>(a0 ? a0->load_action : 0),
                        n_color, static_cast<int>(sig.ds));
          std::lock_guard tlock(g_trace_mtx);
@@ -199,7 +198,7 @@ index 059635f..99e3a4c 100644
          enc->pass_traced.store(true, std::memory_order_release);
      }
  
-@@ -1350,6 +1352,16 @@ void enc_bind_pso_pipeline(MlrMTLRenderCommandEncoder* enc, MlrMTLRenderPipeline
+@@ -1365,6 +1367,16 @@ void enc_bind_pso_pipeline(MlrMTLRenderCommandEncoder* enc, MlrMTLRenderPipeline
      }
  }
  
@@ -216,7 +215,7 @@ index 059635f..99e3a4c 100644
  void enc_set_pso(MlrMTLRenderCommandEncoder* enc, objc::SEL, MlrMTLRenderPipelineState* pso) {
      if (!enc || !enc->cmd_buf || !pso) return;
      enc->active_pso = pso;
-@@ -1372,10 +1384,14 @@ void enc_set_pso(MlrMTLRenderCommandEncoder* enc, objc::SEL, MlrMTLRenderPipelin
+@@ -1396,10 +1408,14 @@ void enc_set_pso(MlrMTLRenderCommandEncoder* enc, objc::SEL, MlrMTLRenderPipelin
          if (want_pass_desc) {
              std::lock_guard lock(g_trace_mtx);
              MlrMTLRenderCommandEncoder* trace_key = (enc->parallel_child && enc->parallel_root) ? enc->parallel_root : enc;
@@ -236,10 +235,10 @@ index 059635f..99e3a4c 100644
              trace_key->pass_traced.store(true, std::memory_order_release);
          }
 diff --git a/runtime/graphics/metal/metal_runtime_setup_register.inl b/runtime/graphics/metal/metal_runtime_setup_register.inl
-index b03d217..0be657c 100644
+index 108012b..038ab3a 100644
 --- a/runtime/graphics/metal/metal_runtime_setup_register.inl
 +++ b/runtime/graphics/metal/metal_runtime_setup_register.inl
-@@ -2197,6 +2197,15 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
+@@ -2231,6 +2231,15 @@ void register_metal_framework(loader::SymbolResolver& resolver, vk::VkContext* v
                      if (sub->prof_draws) ++root->par_subs_drew;
                      root->prof_draws += sub->prof_draws;
                      root->prof_verts += sub->prof_verts;
