@@ -243,6 +243,36 @@ avoid the rootfs requirement):
 - Scripts + results in `geeksville/armor` branch `odin3-benchmarks`; push. Upstream PR optional
   later; link results in this doc.
 
+### Stage 2 results (2026-12-24)
+Delivered in the armor repo: `benchmarks/` (`README.md`, `wrap/benchwrap.c`, `tools/fetch.sh`,
+`tools/dhrystone-2.1-build.patch`, `tools/c-ray-scene{,-8t}.json`, `run.py`/`run.sh`,
+`analyze.py`) with results in `benchmarks/results/odin3-20261224/` on branch `odin3-benchmarks`.
+Full per-app findings: **`doc/plans/armor-benchmark.md`**.
+
+7 apps built statically for x86-64 + aarch64 (`CoreMark 1.01`, `Dhrystone 2.1`, `zstd 1.5.6`,
+`primesieve 13.0`, `STREAM`, `c-ray 0.6.2` 1t/8t), run on odin3 (Performance profile, Prime CPU
+pin, 5 AB/BA pairs, cold translator, `ARMOR_TSO=proven` vs FEX defaults; 70 measured runs,
+0 failures):
+
+| benchmark | wall Δ | cycles Δ | instr Δ | peak RSS Δ | own metric Δ |
+|---|---:|---:|---:|---:|---:|
+| coremark | −16.0 % | −21.6 % | −9.5 % | −19.3 % | +42.3 % iter/s |
+| dhrystone | −68.6 % | −70.4 % | −0.8 % | −19.3 % | derived +218 % Dhrystones/s |
+| zstd | +4.1 %* | −2.1 % | +11.1 % | −10.9 % | +102.8 % compress MB/s |
+| primesieve | +4.7 % | 0.0 % | −6.9 % | −15.9 % | own sieve −9.8 % |
+| stream | +22.6 % | +15.3 % | −3.6 % | −1.0 % | Triad −0.2 % |
+| c-ray 1t | +2.0 % | −18.2 % | +69.0 % | −16.6 % | – |
+| c-ray 8t | +137.0 % | −5.8 % | +74.9 % | −9.7 % | – |
+
+\* zstd `-i1` fixes wall to ≥1 s by design.
+
+Key takeaways: Armor strongly wins scalar integer/control (CoreMark, Dhrystone) with 10–19 %
+lower peak RSS; FEX's Armada default relaxes vector/`REP` TSO (which Armor `proven` does not),
+costing Armor on STREAM — `ARMOR_TSO=game` is the like-for-like setting; Armor's cold-start
+translation is heavier on short runs; and Armor's 8-thread scaling on c-ray is poor (+137 % wall
+with flat CPU) — to investigate before trusting Armor on multithreaded games. Follow-ups
+(TSO sweep, warm-cache rerun, c-ray 8t) are listed in `armor-benchmark.md`.
+
 ---
 
 ## Stage 3 — Game comparison: Machlator vs FEX vs Armor
