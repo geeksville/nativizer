@@ -177,9 +177,29 @@ Ordered strictly by **expected impact / engineering effort** based on our PMU an
   3. Moving just the `lower.rs:3200` early side-exits back into the hot stream (`sideexit-cold`) **immediately reduced `stall_fe` (−2.1 G), `l1i_refill` (−11.2 M / −4.8%), and `itlb_walk` (−13 M)** even though `hot_kb` grew by 1 MiB.
   4. **Even bigger smoking gun (`base-ras0`):** disabling `ARMOR_INLINE_RAS` jumped `itlb_walk` by **+1.70 BILLION walks (`545 M → 2,246 M`, +4.1×)** while `l1i_refill` actually *dropped*! That means **`itlb_walk` on Oryon is being massively amplified by indirect branches / `br`/`ret`/glue bounces or crossing between `glue` (in 4 KiB pages at `lo - 4096`) and the 2 MiB THP arena**, OR Oryon's iTLB hardware prefetcher / huge-page predictor penalizes frequent jumps between the glue page (`GLUE_AREA = 4096` at the start of the `code_mem` VMA, which cannot be 2 MiB THP-aligned!) and the arena!
      - **WAIT — check `armor.rs:hugepage_advise`:** `code_mem` starts with `GLUE_AREA = 4096`, and `lo = (addr + 2 MiB - 1) & !(2 MiB - 1)` skips the first partial 2 MiB page! Every glue routine (`glue.ret`, `glue.ras_push`, `glue.l2_probe`, `glue.indirect_exit`, `glue.arm_fp`) lives on a **4 KiB non-THP page**, AND every `br`/`ret` across the 64 MiB arena or into glue triggers page walks!
-- **Decision:** Discard the 64 MiB hot/cold split (`odin3-optim` deleted; branch clean). Re-prioritize around what the PMU data actually proved:
-  1. **Investigate the `itlb_walk` 27× mystery directly** (why does `base-ras0` add 1.7 B `itlb_walk`s when `l1i_refill` drops? Test `br_mis_pred` / `itlb_refill` / `l1i_tlb` / glue-page 2 MiB alignment / `ec_bitmap` / `L1` indirect jumps / `sideexit` + `ic_l1_cold` inline).
-  2. **Shrink total translated code size (`63.3 MiB → ~28 MiB`, matching FEX's `26.3 MiB`)** — specifically: compress/eliminate per-region `HEADER`+`PROLOGUE` (`5.5 MiB`), compress the `39.1 MiB` of cold stubs (335 B/region!), and keep actually-hot side-exits & polymorphic L1 probes local to their region.
+- **Decision:** Discard the 64 MiB hot/cold split (`odin3-optim` deleted; branch clean).
+- **Follow-up branch-type PMU breakdown (`br_diag.sh`, Factorio 3×1000 ticks, Performance, warm cache) — ROOT CAUSE PROVED:**
+
+| Hardware PMU Counter | FEX (`armada-proton`) | Armor (`proven`, warm) | Delta (Armor − FEX) |
+| --- | ---: | ---: | ---: |
+| Retired instructions | 450.6 G | 453.4 G | +2.8 G (+0.6%) |
+| CPU cycles | 205.6 G | 221.4 G | +15.8 G (+7.7%) |
+| Frontend stalls (`stall_frontend`) | 31.9 G | 53.2 G | **+21.3 G (+66.8%)** |
+| Frontend stall slots (`stall_slot_frontend`) | 290.6 G | 415.2 G | **+124.6 G slots** |
+| **Total branches (`br_retired`)** | **55.86 G** | **71.08 G** | **+15.21 G (+27.2%)** |
+| **Direct/cond branches (`br_immed_retired`)** | **48.92 G** | **65.72 G** | **+16.80 G (+34.3%)** |
+| Return branches (`br_return_retired`) | 4.56 G | 4.58 G | +0.02 G (+0.4% — tied) |
+| Non-return indirect (`br`/`blr`, derived) | 2.38 G | 0.78 G | **−1.60 G (−67%, Armor wins)** |
+| Branch mispredictions (`br_mis_pred_retired`) | 328.1 M | 311.9 M | **−16.1 M (−4.9%, Armor wins)** |
+
+- **Why `itlb_walk` was a red herring and `br_immed_retired` is the real bottleneck:**
+  - Tripling `itlb_walk` in M1 (`+1.18 B` walks) only added `+1.39 G` `stall_fe` cycles (~1.2 cycles/walk — Oryon's `itlb_walk` counts speculative/prefetcher walks, not 20-cycle page-table stalls). Similarly, increasing `l1i_refill` by +30% in `nosplit-cold` added 0 `stall_fe`.
+  - Meanwhile, **100%+ of Armor's +15.2 B branch surplus is `+16.80 B` extra direct/conditional branches (`br_immed_retired`)** (Armor actually beats FEX by 3× on indirect `br`/`blr` and by 4.9% on mispredictions!).
+  - With **4.58 billion guest `CALL`/`RET` pairs** in the 3×1000-tick run, Armor's exact `+16.80 B` surplus decomposes cleanly into four concrete codegen mechanisms:
+    1. **`inline_ras_ret` double branch (`lower.rs:15024, 15034`):** emits BOTH `cbnz x9, slow` (4.58 B) AND `cbz lr, slow` (4.58 B) = **9.16 B** `br_immed` branches. The second `cbz lr, slow` exists only to guard slot-0 `{RAS_EMPTY, 0}` on X64; initializing slot 0's host pointer to a 2-instruction `ras_underflow` stub (`add x23, x23, #16; b glue.ret`) eliminates **4.58 B branches** (27% of the surplus) with zero soundness loss!
+    2. **`CALL` continuation trampoline (`cont: b next_region`, `lower.rs:12697`):** because Armor ends regions at every `CALL`, every single `ret x30` lands on an unconditional `b next_region` (**~4.3 B** extra taken branches + BTB entries). Continuing regions past `CALL` (or pushing `next_region` directly / leaf inlining) removes both the `cont:` jump and the extra `fp_entry` check on `is_call_cont` (`cache.rs:5365`).
+    3. **Per-region prologue checks (`poll_entry` `cbnz` + `fp_entry` `cbz`):** entered on every backward branch/call and every `is_call_cont` / FP transition (**~2–3 B** `br_immed` branches).
+    4. **Out-of-line early side-exits (`lower.rs:3200`):** 2-hop taken branch (`b.cond cold_trap; b next_region`) instead of 1 (**~1 B** extra branches; `sideexit-cold` already confirmed `−2.1 G` `stall_fe` and `−11.2 M` `l1i_refill`).
 
 ### Priority 2 — Shrink Per-Region Code Footprint (`hot_kb` 24→16 MiB & `cold_kb` 39→15 MiB)
 - **Target gap:** **`l1i_cache_refill` 186 M → ~110 M**, **`br_retired` 71.2 G → ~58 G**, expected **+6% to +10% Factorio UPS** (stacks with Priority 1).
