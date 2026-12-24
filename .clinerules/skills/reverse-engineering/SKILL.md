@@ -27,7 +27,11 @@ Worked example in this repo: `steamworks4j-build/fair-compat.cpp` for the FAIR
 `radare2` (in `.devcontainer/Dockerfile`), `binutils` (`objdump`, `nm`,
 `readelf`, `strings`, `c++filt`), `gdb`, `file`, `unzip`, plus the JDK
 (`javap`). For Java-side contracts, `javap -p -c -classpath game.jar Class`.
-Helper: `scripts/disas.sh <library> <symbol>` (r2 `pdf` of one function).
+Helper: `scripts/disas.sh <library> <symbol>` (r2 `pdf` of one function). For
+arm64 Mach-O/fat binaries (huge `LC_SYMTAB` read by offset, arm64 slice
+extraction, `capstone` disassembly) use the recipes in
+`.clinerules/skills/mac-on-arm-linux/` section 3; its `/tmp/venv` is tmpfs and
+must be recreated after a container restart.
 
 ## Workflow
 

@@ -7,6 +7,7 @@ Armada OS `20261223.840e62f`, kernel 7.2.6, 1920x1080 120 Hz)
 GPL-3.0-only, Rust 1.99.1, edition 2024)
 **Related:** `doc/plans/armor-benchmark.md` (Stage 2 findings), `armada/` submodule (per-title
 launch path), `doc/plans/eden-fex-crash.md` (FEX pitfalls),
+`.clinerules/skills/armor-translator/` (build, prefix swap, diagnostics),
 `.clinerules/skills/target-container-build/` (device podman builds),
 `.clinerules/skills/perf-capture/` (game capture), `tools/perf_capture.py`.
 

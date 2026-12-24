@@ -387,6 +387,21 @@ Combine the GPU fraction with CPU cores (`game.cpu_cores`, top threads):
   pressing the real right stick triggers the capture. If no readable pad is
   found the snapshot fails immediately with `no readable gamepad evdev device
   found`.
+- **Scripted `input` is not guaranteed to reach game logic.** On Stray the
+  virtual pad `a` presses worked, but Valheim's `GameController` polling read
+  the buttons 0 times even though Machlator logged `Virtual gamepad -> game:
+  buttons=0x1` (no UI movement); the player had to hand-drive to the scene.
+  Confirm a scripted press actually moved the game before relying on it.
+- **Check focus before injecting input:** A presses opened the Steam overlay
+  when `GAMESCOPE_FOCUSED_APP` was `769` (Steam overlay), and those sessions
+  had to be discarded. The focused appid must be the game's appid (`status`
+  shows it); for unscriptable scenes use `--wait-to-capture` (R3) and let the
+  player set the scene.
+- **Proton games using an alternative x86-64 translator still show
+  `stack=proton`:** identify which translator is mapped from `maps_libs` /
+  `/proc/<pid>/maps` (`libarm64ecfex.dll`/`libwow64fex.dll` vs
+  `libarm64ecarmor.dll`/`libwow64armor.dll`); see
+  `.clinerules/skills/armor-translator/` for the prefix registry switch.
 
 ## Example session
 

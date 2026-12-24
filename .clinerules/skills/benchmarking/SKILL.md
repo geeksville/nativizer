@@ -19,7 +19,9 @@ running anything:
 
 `tools/perf_capture.py` (the `perf-capture` skill) is **not** a benchmark: it
 snapshots an interactive game to attribute bottlenecks (gamescope/DRM/DPU/Mesa).
-Use it for *why*, and the tools here for *how much*.
+Use it for *why*, and the tools here for *how much*. Building Armor, swapping
+its DLLs into a Proton prefix, or diagnosing a translator slowdown belongs in
+`armor-translator`; this skill only covers the measurement and record.
 
 **Class A** compares two runs of `nativizer` itself (native ARM64 runtime swap
 vs. legacy x86 runtime under FEX), both wrapped by `nativizer` so the
@@ -318,7 +320,9 @@ All scripts live in the `armor` submodule (`armor/benchmarks/`, branch
    `bin/arm64/benchwrap`).
 2. Copy `benchmarks/{bin,tools,run.py,analyze.py}` to the device (e.g.
    `~/armor/bench/`), and build/install `armor-linux` (`tools/armor-build.sh`) to
-   `~/armor/bin/armor-linux`.
+   `~/armor/bin/armor-linux`. For code changes the fast iteration build is
+   `armor/tools/build-armor-dll.sh --standalone` (~25 s for the DLL); see
+   `armor-translator`.
 3. On the device (Performance profile for peak throughput; restore Balanced):
    ```sh
    armada-power profile performance
@@ -434,6 +438,11 @@ armada-power profile balanced
   `avg/min/max`.
 - Keep raw writes in git-ignored `artifacts/armor-game/factorio/…`; reference
   raw + `report.md` in `doc/benchmarks.md`.
+- **factoriobench.com submission** (optional, done once for the native result):
+  use their unmodified script (`benchmark.sh --factorio <native> --map <save>
+  --ticks 1000 --runs 5 --yes`). On Odin 3 it reports CPU `Unknown CPU` because
+  `/proc/cpuinfo` has no `model name` (the clock is still sampled, ~4090 MHz,
+  memory 14.61 GiB); record the result URL and the `run_times_ms` in the report.
 
 ## Comparing across engines (FEX / Armor / Machlator / native ARM64)
 

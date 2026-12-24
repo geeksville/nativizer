@@ -118,7 +118,17 @@ revert-then-apply** - re-running must always be safe (`tools/mesa-instrument-fen
 ## Long runs, and tool discipline
 
 * Builds and soaks outlive one interaction: start them **detached** and poll.
-  `setsid nohup ./build.sh > ~/build.log 2>&1 </dev/null &`
+  On Odin 3 a bare `setsid nohup ./build.sh > ~/build.log 2>&1 </dev/null &`
+  is **not** enough: logind kills the ssh session scope when the connection
+  ends, taking the build with it (it "vanishes" with no error). Use the user
+  manager instead:
+  ```bash
+  ssh dev 'systemd-run --user --unit=build-box --collect \
+      bash -c "cd $HOME/build && ./build.sh > ~/build.log 2>&1"'
+  # poll ~/build.log; systemctl --user status build-box; journalctl --user -u build-box
+  ssh dev 'systemctl --user stop build-box'    # end a soak
+  ```
+  A detached wrapper or `nohup`/`setsid` alone is not a substitute.
 * **Never log to `/tmp` on the target**: it is a RAM-backed tmpfs (7.4 GB there). A
   7.3 GB log filled it, destabilised the device (spontaneous reboot) and made later
   runs silently un-writable.
@@ -151,6 +161,42 @@ in it - the session dies with exit 255 and no output (twice here):
 
 Never leave an unbracketed mention of the same path elsewhere in that command (e.g. a
 `setsid … soak2.sh` start beside the `pkill`). Start and stop in separate commands.
+
+## Armada packages and PRs
+
+Work on Armada OS lives in the `armada/` submodule (`origin` =
+`https://github.com/geeksville/armada.git` fork, `upstream` =
+`https://github.com/armada-os/armada.git`). A package change is a patch series,
+not a rebuild of a `.so` you load with `LD_LIBRARY_PATH`:
+
+* **Branches and rules:** work on a branch off `origin/main`/`upstream/main`, keep
+  the superproject gitlink updated, push WIP/PR branches to `origin` and open PRs
+  against `armada-os/armada:main`. `armada/AGENTS.md` applies: do not commit/push/
+  open PRs/post comments unless the human explicitly asks; draft text in the
+  conversation. Commits/patch `From:` use the human identity
+  (`Kevin Hester <kevinh@geeksville.com>`); ASCII-only comments/docs; comments
+  explain constraints, not history; no first-person voice.
+* **Patch layout:** `packages/<pkg>/patches/NNNN-<slug>.patch` (numbered output of
+  `git format-patch`), a row per patch in `packages/<pkg>/PATCHES.md`
+  (`source:` pinned URL or `armada`, `upstream:` URL/`local`/`unknown`, `notes:`
+  only when deviating), and the package's `build.sh`/spec lists the patch and its
+  tests (e.g. `%meson_test`). Verify every patch applies cleanly
+  (`git am`/`patch --fuzz=0`) before building.
+* **Build on the device:** Armada's `packages/build-local.sh <pkg>` runs the
+  package's `build.sh` in the pinned builder container (`packages/toolchain.env`
+  `BUILDER_IMAGE`, per-package `BASE.env`/`RELEASE.env`). Copy the `armada/` tree
+  to odin3 and run it there; long builds use the `systemd-run --user` pattern
+  above. Record the output RPM name, size and sha256 (e.g.
+  `mangohud-0.8.4-1.fc44.armada.aarch64.rpm`, `artifacts/h2-armada-changes/`).
+* **Test non-destructively where possible:** a user copy via an environment
+  override (`GAMESCOPE_BIN` in `~/.config/gamescope-session-plus/sessions.d/steam`,
+  extracted RPM binaries on `PATH`), or install the RPM only after a backup; remove
+  the override/temp dirs and restore the stock binary afterwards.
+* **Worked examples:** `packages/armada-turnip/patches/0034-…` (A8xx `HYBRID`
+  autotune, `doc/reports/pr-hybrid.md`), `packages/mangohud/patches/0012-…` +
+  `system_files/.../sessions.d/steam` (overlay bandwidth, PR #1150). Keep the
+  measurement record in `doc/plans/` / `doc/reports/` and raw data under
+  `artifacts/`.
 
 ## Evidence and cores
 
@@ -186,6 +232,26 @@ podman system df; podman images               # images and reclaimable
   and check `btrfs subvolume list` (snapshots) plus `sudo lsof +L1` (deleted but open)
   if `df` does not move at all.
 
+## Device state, backup and restore
+
+- **Back up odin3 before wiping/flashing** with `tools/odin3-backup/`:
+  `odin3-backup.sh backup` writes `<SD>/odin3-backup/` (groups: `etc`, `accounts`,
+  `ssh`, `tailscale`, `wifi`, `vela-npu`, `homebrew`, `machlator-dev`, `home-config`,
+  `nativizer`; opt-in `apps`/`games`/`machlator`/`eden-debug`) with
+  `manifest.json` + sha256; `status --verify` checks it; the README has the
+  post-reinstall restore runbook (`restore [--dry-run]`, `--groups`, Tailscale
+  node state + SSH, NM profiles, sysext refresh). Backup files hold secrets
+  (shadow hash, wifi PSK, tailscale state) and are `0700`/`0600` root.
+- **Leave the device in its stock state after experiments:** `armada-power profile
+  balanced`; stock FEX prefix (`system.reg`/`system32`, see the `armor-translator`
+  skill); stock `/usr/bin/gamescope` and `/usr/bin/mangoapp` (remove any
+  `sessions.d/steam` `GAMESCOPE_BIN` override); no temp user drivers or `~/h2-build`/
+  `~/mh-test` dirs; check with `pgrep`/`ps` that no test game/logger/soak is still
+  running. The archive of odin3-only cleanup scripts is
+  `tools/scratch/odin3-home-20261222/`.
+- Clean big trees/cores/images as described above; keep the small evidence and one
+  A/B artifact per variant.
+
 ## Checklist
 
 - [ ] Container/image chosen for the iteration count (dnf tax paid once, not per run).
@@ -193,7 +259,10 @@ podman system df; podman images               # images and reclaimable
 - [ ] Artifact in its own directory, hash recorded, previous artifact kept for A/B.
 - [ ] The run **verifies** which library was loaded (identity print or `/proc/<pid>/maps`).
 - [ ] Logs under `$HOME`, sized; `/tmp` untouched.
-- [ ] Long work detached and polled; exactly one instance running.
+- [ ] Long work detached and polled (`systemd-run --user` on odin3; `setsid`/`nohup`
+      alone dies with the ssh session); exactly one instance running.
 - [ ] Kill patterns bracketed/anchored; start and stop in separate commands.
 - [ ] A leaky control exists for every knob, so `0 reports` means something.
 - [ ] Big trees/cores/images reclaimed; `.so`s and small evidence kept.
+- [ ] Device state restored (Balanced profile, stock prefix/gamescope/mangoapp, no
+      stray processes); pre-wipe backup in `tools/odin3-backup/` if it was ever needed.

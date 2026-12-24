@@ -95,6 +95,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-24: **Skills refresh after the Armor/Factorio work.** Added `.clinerules/skills/armor-translator/SKILL.md` (Armor submodule/branches, devcontainer cross-builds incl. `tools/armor-build.sh` vs the fast `armor/tools/build-armor-dll.sh --standalone` (~25 s), `armor-linux` rootfs/guest tests, Proton prefix translator swap via `HKLM\Software\Microsoft\Wow64\{amd64,x86}` + `system32` DLL + `proton runinprefix` + `/proc/<pid>/maps`, `ARMOR_*` knobs/telemetry, measured optimization lessons, checklist). Updated `.clinerules/skills/target-container-build/SKILL.md` (long device runs must use `systemd-run --user --collect`, not `setsid`/`nohup` — logind kills the ssh session scope; new "Armada packages and PRs" and "Device state, backup and restore" sections pointing at `armada/AGENTS.md`, `packages/build-local.sh`, `tools/odin3-backup`), `debug-stacked-runtimes` (WoW64 translator selection is a prefix-registry knob channel, identity row, `proton runinprefix` stdout note, removed dangling `debug-live` reference), `mac-on-arm-linux` (current `8db20c3` patch list/PR #155, patch-hygiene rule, build without a docker socket, Stage E OOM/giant allocations, missing Darwin math/Unwind symbols and image-decode/ownership/MSL-bench lessons), `perf-capture` (scripted input can be ignored, focus 769 overlay, translator identity in maps), `benchmarking` (Armor-skill cross-ref, fast DLL build, factoriobench submission caveat) and `reverse-engineering` (Mach-O/capstone cross-ref). `doc/plans/armor.md` links the new skill.
+
 - 2026-12-24: **Benchmarking skill expanded with Class B/C tooling and PMU lessons.** `.clinerules/skills/benchmarking/SKILL.md` now documents three classes — A interactive Steam game (`nativizer --measure` + `compare.py`), B headless CLI compute (`armor/benchmarks/`: `tools/fetch.sh`, `run.py`, `analyze.py`, `benchwrap`; CoreMark/Dhrystone/zstd/primesieve/STREAM/c-ray), C deterministic Factorio simulation (`tools/factorio_bench.py`: `fex` / `armor:proven|game|strict` / `machlator` / `native`, factoriobench map, checksum gate, registry DLL switching) — plus cross-engine comparison rules (same binary/checksum, TSO parity, warm vs cold translator, Performance profile + thermal drift) and PMU interpretation lessons (`itlb_walk`/`l1i_refill` aren't proxies for cycles; split `br_immed_retired`/`br_return_retired`/indirect; not-taken branches cost 0 fetch bubbles; taken branches/BTB footprint drive `stall_frontend`). `doc/benchmarks.md` gained Class B/C summary tables (Armor vs FEX compute suite; Factorio machlator/native/fex/armor) and record-format rules; `perf-capture` skill cross-references updated.
 
 - 2026-12-24 (later): **Factorio (`427520`, macOS arm64 2.1.28 `space-age`) now launches, decodes all 8,808 sprites, and runs at 60 FPS under Machlator on `odin3`; upstream PR opened: [K1rAQu/Machlator#155](https://github.com/K1rAQu/Machlator/pull/155).**
@@ -1054,13 +1056,23 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   `doc/benchmarks.md` is the single record (benchmark → device → dated entry).
   Use `just compare-reports` for Class A tables; only deltas above the skill's
   thresholds count.
+- **Armor translator work is a skill**: `.clinerules/skills/armor-translator/`
+  covers the `armor/` submodule branches, devcontainer builds (`tools/armor-build.sh`
+  vs `armor/tools/build-armor-dll.sh --standalone`), `armor-linux` rootfs/guest
+  tests, the Proton prefix registry/DLL swap (`HKLM\Software\Microsoft\Wow64\` keys
+  `amd64`/`x86`, `proton runinprefix`, `/proc/<pid>/maps`), the `ARMOR_*`
+  knobs/telemetry and the measured optimization lessons (`armor-optim.md`).
+  Plans/results: `doc/plans/armor*.md`, `doc/reports/odin3-armor-factorio.md`.
 - **System-library work on the target is a skill**: `.clinerules/skills/target-container-build/`
   covers building/patching/sanitising a driver or runtime library in a **Fedora
   podman container on the device** (the target has no compiler and no gdb, `/usr` is
   immutable) against a persistent `$HOME` tree, loading it with
   `LD_LIBRARY_PATH`/`LIBGL_DRIVERS_PATH` instead of installing it, keeping logs off
   `/tmp` (RAM-backed tmpfs), the `pkill -f` self-match trap, and reclaiming the big
-  trees/cores/images afterwards. Reference tools: `tools/mesa-sym-build.sh`,
+  trees/cores/images afterwards. It also documents the `systemd-run --user` pattern
+  for long device runs, the Armada package/PR workflow (`armada/AGENTS.md`,
+  `packages/build-local.sh`, `PATCHES.md`) and device backup/restore via
+  `tools/odin3-backup/`. Reference tools: `tools/mesa-sym-build.sh`,
   `tools/mesa-instrument-*.py`, `tools/armada-proton-build.sh`; worked example
   `doc/plans/eden-fex-crash.md`.
 - **macOS arm64 games on ARM64 Linux (Machlator) is a skill**: `.clinerules/skills/mac-on-arm-linux/`
@@ -1079,7 +1091,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   reinstall `machlator-dev` (`mac-experiment/tools/build-machlator.sh --install`) and commit the
   updated gitlink in the superproject — the 'base' for our changes must stay reasonably current
   wrt upstream. Current base (2026-12-24, refreshed to `8db20c3` / 0.5.93): `8db20c3` (patches
-  `optimize/0001`–`0003`, `jvm/0001`; `kShaderCacheVersion` `73 → 74`; `machlator-dev 0.5.93-dev+g8db20c3`). Recorded in
+  `common/fixes/0001`–`0006` = PR #155, `common/optimize/0001`–`0003`, `jvm/fixes/0001`;
+  `kShaderCacheVersion` `73 → 74`; `machlator-dev 0.5.93-dev+g8db20c3+fixes`). Recorded in
   `.clinerules/skills/mac-on-arm-linux/SKILL.md` §1 and `mac-experiment/README.md` ground rules.
 - **Armada OS PR work lives in the `armada/` submodule** (`origin` =
   `https://github.com/geeksville/armada.git` fork, `upstream` =
