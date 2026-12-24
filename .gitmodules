@@ -4,9 +4,6 @@
 [submodule "armada"]
 	path = armada
 	url = https://github.com/geeksville/armada.git
-[submodule "zero-company"]
-	path = zero-company
-	url = https://github.com/geeksville/zero-company-steam-deck.git
 [submodule "armor"]
 	path = armor
 	url = https://github.com/geeksville/armor.git
