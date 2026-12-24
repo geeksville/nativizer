@@ -5,7 +5,8 @@
 Armada OS `20261223.840e62f`, kernel 7.2.6, 1920x1080 120 Hz)
 **Submodule:** `armor/` → `https://github.com/geeksville/armor` (fork of `https://github.com/turnipos/armor`,
 GPL-3.0-only, Rust 1.99.1, edition 2024)
-**Related:** `armada/` submodule (per-title launch path), `doc/plans/eden-fex-crash.md` (FEX pitfalls),
+**Related:** `doc/plans/armor-benchmark.md` (Stage 2 findings), `armada/` submodule (per-title
+launch path), `doc/plans/eden-fex-crash.md` (FEX pitfalls),
 `.clinerules/skills/target-container-build/` (device podman builds),
 `.clinerules/skills/perf-capture/` (game capture), `tools/perf_capture.py`.
 
@@ -14,14 +15,15 @@ GPL-3.0-only, Rust 1.99.1, edition 2024)
 ## Goal & scope
 
 Evaluate **Armor** as a replacement for **FEX-Emu** on odin3 and integrate it into Armada as a
-per-title option. Four stages, each usable on its own; we may stop at any stage.
+per-title option. Five stages, each usable on its own; we may stop at any stage.
 
 | Stage | Deliverable | Stop gate |
 | --- | --- | --- |
 | 1 | `armor/` submodule builds for odin3; `armor-linux` + both Wine DLLs produced & smoke-run | builds clean, runs x86-64 test binaries on odin3 |
 | 2 | Standard C/C++ CLI benchmarks under FEX vs Armor (time, CPU cycles, peak memory) committed in the armor repo | repeatable results table with pinned inputs |
-| 3 | One game compared: **Machlator** (macOS depot) vs **FEX** vs **Armor** | playable run under Armor, comparable capture |
-| 4 | Armada per-title `translator: "armor"` (game-tweaks + launcher + Decky UI) | a title runs under Armor via Armada, switchable back to FEX |
+| 3 | **Factorio** FEX vs Armor via armada-proton (Wine ARM64EC: `libarm64ecfex.dll` vs `libarm64ecarmor.dll`), CLI `--benchmark` on the factoriobench map (UPS, cycles, RSS) | both engines complete the CLI benchmark; Armor loaded and compared |
+| 4 | (later, optional) Factorio vs **Machlator** (macOS arm64 depot, reference ceiling) | Machlator reference column added |
+| 5 | Armada per-title `translator: "armor"` (game-tweaks + launcher + Decky UI) | a title runs under Armor via Armada, switchable back to FEX |
 
 Non-goals: kernel anti-cheat titles (Armor does not support them), AVX-512, x87 f80 precision
 (Armor keeps x87 as `f64`), 16 KiB-page hosts, upstreaming Armor itself.
@@ -79,11 +81,14 @@ Non-goals: kernel anti-cheat titles (Armor does not support them), AVX-512, x87 
   `aarch64-unix/{libarm64ecfex.so, libwow64fex.so}` (71 KB unix stubs). Steam games have per-app
   prefixes at `compatdata/<appid>/pfx`, so per-title emulator selection via the prefix registry is
   naturally isolated per game.
-- **Games**: main library has little; `/run/media/armada/sd512` holds 40+ titles, all currently
-  installed as **macOS `.app` depots** for Machlator (Valheim `892970`, Stray `1332010`,
-  Len's Island `1335830`, Terraria `105600` (build `27049944`, 879 MB, `Terraria.app` universal
-  x86_64+arm64 FNA/Mono), Thronefall `1043810`, Enshrouded `1203620`, …). Switching a title to the
-  Windows/Linux depot in Steam properties re-downloads/relinks that title (879 MB for Terraria).
+- **Games**: main library has little; `/run/media/armada/sd512` holds 40+ titles, most installed as
+  **macOS `.app` depots** for Machlator (Valheim `892970`, Stray `1332010`, Len's Island `1335830`,
+  Terraria `105600`, Thronefall `1043810`, Enshrouded `1203620`, …). **Factorio (`427520`) is now
+  installed as the Steam Windows depot** (Factorio **2.1.28**, build `27438880`,
+  `bin/x64/factorio.exe`, 5.4 GB) and runs through `armada-proton` (compatdata prefix on the SD
+  library: `/run/media/armada/sd512/steamapps/compatdata/427520/pfx`); the macOS `.app` depot it
+  replaced is no longer installed (Stage 4 would re-download it). Switching a title's Steam depot
+  re-downloads that title; never edit files inside `steamapps/common` by hand.
 - **Measurement**: `tools/perf_capture.py` (start/snapshot/stop/report), gamescope `stats.pipe`,
   DRM flips, DPU `bw_ctl`, PMIC rails; `armada-power` CLI + `armada-powerd`; thermal
   `cooling_device2` (cpufreq-cpu6); no `perf` binary; `/proc/sys/kernel/perf_event_paranoid = 2`
@@ -275,72 +280,130 @@ with flat CPU) — to investigate before trusting Armor on multithreaded games. 
 
 ---
 
-## Stage 3 — Game comparison: Machlator vs FEX vs Armor
+## Stage 3 — Factorio: FEX vs Armor (CLI benchmark)
 
-**Goal**: one title, three execution paths, comparable captures.
+**Goal**: compare FEX and Armor on a real, compute-bound game using Factorio's built-in
+`--benchmark` CLI mode and the community-standard factoriobench save. No Machlator here (that is
+Stage 4); no graphics path or Steam overlay is needed, so the two translators are measured on
+identical x86-64 code under Wine's ARM64EC layer (armada-proton).
 
-### 3.1 Title choice
-- **Preferred: Terraria (`105600`)** — already installed as a **macOS universal** depot
-  (`Terraria.app`, FNA + Mono, build `27049944`, 879 MB); Linux depot = x86-64 FNA/MonoKickstart;
-  Windows depot = x86 (32-bit → WoW64 path). Cheap to switch depots.
-  *Risk*: Machlator's support for FNA/OpenGL/Mono macOS apps is unproven (its track record is
-  Unity/UE Metal games) — **first task is a quick Machlator launch test** of the installed
-  `Terraria.app` via `machlator-dev`; if it does not render, fall back.
-- **Fallback candidates** (already have macOS arm64 depots + proven Machlator runs): Unity titles
-  already on the SD card — **Thronefall `1043810`** (small, macOS universal + Windows x64),
-  **Valheim `892970`** (Machlator baseline already measured in prior stages: 86–87 FPS demanding
-  scene), **Stray `1332010`**, **Len's Island `1335830`**. Choose the smallest/proven title for
-  the first full three-way run; Valheim only if a big 3D scene is wanted (larger depot switch cost).
-- Confirm with the user before switching a title's Steam depot (it re-downloads; back up the macOS
-  files or rely on Steam reinstall on switch-back; never touch the game dir manually).
+### 3.1 Why Factorio
+- Factorio's simulation is CPU-bound (UPS = updates/s) and the CLI benchmark is deterministic:
+  `factorio --benchmark <save> --benchmark-ticks 1000 --benchmark-runs 5 --benchmark-verbose all
+  --benchmark-sanitize` prints one `Performed N updates in X ms` line per run; community site
+  factoriobench.com (`scripts/benchmark.sh`, submission schema 4) defines the fixed map and
+  metrics.
+- odin3 already has **Factorio installed as the Steam Windows depot** (AppID `427520`, Factorio
+  **2.1.28**, build `27438880`, `bin/x64/factorio.exe`, 5.4 GB, on the SD-card library; the macOS
+  `.app` depot it replaced is no longer installed) and it runs through **armada-proton**
+  (`experimental-11.0-20261203b-armada-11.0-20261203-7`), whose FEX DLLs
+  (`libarm64ecfex.dll`/`libwow64fex.dll`) are exactly what Armor's standalone
+  `libarm64ecarmor.dll`/`libwow64armor.dll` replace. So Stage 3 is also the first real-game test
+  of Armor's Wine ARM64EC frontend — the same mechanism Stage 5 productizes.
+- Factorio 2.x is x64 only → the ARM64EC DLL (`libarm64ecarmor.dll`) is the one that matters;
+  WoW64 only if a 32-bit helper appears.
 
-### 3.2 The three arms
-1. **Machlator (reference/native-speed arm)**: existing macOS depot through the `machlator` /
-   `machlator-dev` compat tool, `tools/perf_capture.py` + Machlator logs, as in prior stages
-   (`doc/reports/odin3-valheim-mangohud.md`, `doc/plans/lens-optim.md`).
-2. **FEX arm**: the same title's **Windows depot** through `armada-proton` (ARM64EC FEX, i.e.
-   `libarm64ecfex.dll`/`libwow64fex.dll` — the default today), measured with `perf_capture.py`.
-   (Alternative: Linux depot via `common/FEX-Emu/fex-compat-tool` — lower friction for `armor-linux`,
-   but needs the Steam runtime integration described below.)
-3. **Armor arm**: identical depot/settings as the FEX arm but with Armor:
-   - **Windows path**: copy `libarm64ecarmor.dll` + `libwow64armor.dll` into the title's prefix
-     `drive_c/windows/system32`, set registry values
-     `HKLM\Software\Microsoft\Wow64\amd64` = `libarm64ecarmor.dll` and `...\x86` =
-     `libwow64armor.dll` in that prefix's `system.reg` (Armor README quick start);
-     back up `system.reg` first; revert = restore the two values to `libarm64ecfex.dll` /
-     `libwow64fex.dll` (keep a tiny script). Verify with `/proc/<pid>/maps` that
-     `libarm64ecarmor.dll` (not `*fex*`) is loaded and `ARMOR_STATS=1`/`ARMOR_SAMPLE_RIP=1` logs.
-     Armor's `ARMOR_TSO` equivalents of the Armada `fexProfile` should be applied.
-   - **Linux path** (if we go that way): run the title's x86-64 ELF through
-     `armor-linux --rootfs <x86-64 rootfs>` with the Steam environment, or prototype an
-     `armor-compat-tool` modeled on `common/FEX-Emu/fex-compat-tool` (read it first to see how it
-     wraps `pressure-vessel`/the arm64 runtime and entry point). Decide which path after reading
-     `fex-compat-tool` and the title's stack; the Windows/Proton path matches Armor's mature
-     frontend and is lower risk.
-   - Check `verify/wine`-style correctness first with a small test exe in a scratch prefix before
-     risking a full game.
+### 3.2 Fixed inputs
+- **Save**: factoriobench map `flame_Sla 10k - 10x1000spm Belt Module`,
+  `4c5f65003d84370f16d6950f639be1d6f92984f24c0240de6335d3e161705504` —
+  `https://assets.factoriobench.com/maps/4c5f65003d84370f16d6950f639be1d6f92984f24c0240de6335d3e161705504.zip`
+  (13,362,251 B; the file name is its SHA-256; factoriobench's script verifies it and passes the
+  zip directly as `--benchmark`'s save). Download into `~/armor-game/factorio/` on odin3
+  (git-ignored; do not commit game content/save data).
+- **Factorio**: 2.1.28 (build 27438880) Windows x64 via armada-proton; record the `--version`
+  line (`Version: 2.1.28 (build 27438880, win64, steam)`), `factorio.exe` sha256, Proton version.
+- **Mod isolation**: `--mod-directory <empty temp dir>` (empty, like factoriobench's TEMP_MODS),
+  so `~/.factorio` mods/saves never affect runs.
+- **Workload**: `--benchmark <save.zip> --benchmark-ticks 1000 --benchmark-runs 5
+  --benchmark-verbose all --benchmark-sanitize` (factoriobench defaults TICKS=1000, RUNS=5).
+  No writes into `steamapps/common`.
 
-### 3.3 Protocol
-- Same title, same save/scene/driver across arms (fixed world save or seed; scripted input via
-  `perf_capture.py input` or the R3 `--wait-to-capture` manual positioning used for Enshrouded).
-- Capture: `perf_capture.py start/snapshot/stop` per arm: gamescope FPS, DRM flips/s, game GPU ms/s,
-  CPU cores, RSS, GPU clock residency, DPU `bw_ctl`, PMIC power, temperatures; startup time
-  (launch→first presented frame); Armor/FEX identity proof (maps, stats, compile counts);
-  anomalies (frame pacing, hitches, crashes) with logs.
-- Note the depots differ (macOS arm64 Mach-O vs Windows x86 PE vs Linux x86-64 ELF) — this is a
-  **same-title, three-depot** comparison; the controlled translator comparison is Stage 2.
-- Deliverables: `doc/reports/odin3-armor-<game>.md`, raw sessions kept in git-ignored
-  `artifacts/armor-game/`; bugs found go to the armor fork/upstream issue drafts.
+### 3.3 The two arms (same prefix, different emulator DLL)
+- Prefix: `/run/media/armada/sd512/steamapps/compatdata/427520/pfx` (Steam keeps compatdata next
+  to the library that holds the game).
+- **FEX**: stock armada-proton — Proton loads `libarm64ecfex.dll` (from the compat tool's
+  `files/lib/wine/aarch64-windows/`); no registry overrides.
+- **Armor**: copy `libarm64ecarmor.dll` + `libwow64armor.dll` from
+  `artifacts/armor-build/44e58b8/` into the prefix's `drive_c/windows/system32`, set in the
+  prefix's `system.reg`: `[Software\Microsoft\Wow64\amd64]` default value =
+  `libarm64ecarmor.dll` and `[Software\Microsoft\Wow64\x86]` default = `libwow64armor.dll`
+  (Armor README quick start). Back up `system.reg` (`system.reg.armor-bak`); revert = restore the
+  two values / remove them. Verify the loaded module: `/proc/<pid>/maps` contains
+  `libarm64ecarmor.dll` and no `*fex*`, and `ARMOR_STATS=1` prints `armor: stats ...`. If Wine does
+  not pick the DLL from the registry, fall back to swapping the DLL files in the compat tool's
+  `files/lib/wine/aarch64-windows/` (with a backup; restore after) — note which worked.
+- **Knobs**: run Armor at `ARMOR_TSO=proven` (default) and `ARMOR_TSO=game` (FEX-like vector/REP
+  relaxation) following Stage 2's finding; FEX at armada-proton defaults. Record both.
+- **Launch without Steam**: run `bin/x64/factorio.exe` through the Proton compat tool (`proton
+  run` / the prefix's wine) with `STEAM_COMPAT_DATA_PATH`/`WINEPREFIX` set to the 427520
+  compatdata; benchmark mode should not need a window, but if SDL/graphics still initializes,
+  export the Game Mode display env (`DISPLAY`, `XDG_RUNTIME_DIR`) — note which.
+- Check `verify/wine`-style correctness first with a small test exe in a scratch prefix if the
+  Armor DLL loading is at all doubtful (it should be a straightforward registry swap).
+
+
+### 3.4 Harness and metrics (modeled on factoriobench's `benchmark.sh`)
+- Reference script: `curl -fL 'https://factoriobench.com/scripts/benchmark.sh' -o benchmark.sh`
+  (also with `?map=<hash>`). It runs the exact command above, parses
+  `Performed N updates in X ms`, computes `UPS = ticks * 1000 / best_ms`, records `run_times_ms`
+  (CSV of all runs), Factorio version/build/platform/distribution, CPU model, memory GiB, and an
+  optional peak CPU clock sampled seconds 1–5 from `scaling_cur_freq`. Its submission fields
+  (schema 4: `map_hash`, `ticks`, `runs`, `run_times_ms`, `factorio_version`, `factorio_build`,
+  `platform`, `distribution`, `cpu`, `memory_gib`, `cpu_clock_mhz/samples/source`) define the
+  metric set we mirror (submission itself is optional/not planned).
+- New `tools/factorio_bench.py` (+ thin shell wrapper) in nativizer, reusing Stage 2's `benchwrap`
+  (static aarch64, from `armor/benchmarks/wrap/benchwrap.c`) around each run to add **wall,
+  user/sys CPU, hardware cycles, instructions, peak RSS, temperatures/cooling** to factoriobench's
+  per-run ms/UPS:
+  1. Fetch + sha256-verify the save (pinned URL above) into `~/armor-game/factorio/`.
+  2. Per engine: set the DLL/registry state, then run batches of
+     `--benchmark-runs 5 --benchmark-ticks 1000` under `benchwrap` and parse the 5
+     `Performed N updates in X ms` lines (per-batch best/median UPS; cycles/RSS cover the batch).
+  3. Interleave engines AB/BA per block (FEX→Armor, Armor→FEX) to cancel thermal drift; write
+     `meta.json` (Factorio version/build, exe sha256, Proton/DLL sha256s, TSO, prefix path, CPU,
+     memory, clock).
+  4. Cross-check once by running the unmodified factoriobench `benchmark.sh --no-submit
+     --factorio <wrapper>` per engine (the wrapper execs the Proton command), confirming our
+     parsed UPS matches theirs.
+- Metrics: **UPS (best & median) and `run_times_ms`** primary; wall/CPU/cycles/instructions/peak
+  RSS; cold first batch vs warm batches (Wine + translator code cache warm-up — report both);
+  startup time.
+- Deliverables: `doc/reports/odin3-armor-factorio.md` (results + observations), raw JSONL/report
+  under git-ignored `artifacts/armor-game/factorio/`; bugs found go to the armor fork/upstream
+  issue drafts.
+
+### 3.5 Acceptance
+- Both engines complete `--benchmark` with `--benchmark-sanitize` passing (exit 0, 5 timing lines
+  per batch), identical save/mod settings, engine identity proven (maps/stats).
+- ≥3 AB/BA blocks per Armor setting (`proven`, `game`), report with UPS + cycles/RSS deltas.
+- Device restored afterwards: power profile Balanced, prefix `system.reg`/`system32` back to stock
+  FEX state (from the backup), no changes to `steamapps/common`.
 
 ---
 
-## Stage 4 — Armada: per-title Armor instead of FEX
+## Stage 4 (later) — Factorio vs Machlator (macOS arm64 build)
+
+- Optional follow-up after Stage 3: switch Factorio back to the **macOS depot** in Steam (the
+  current install is the Windows depot; the macOS `.app` depot has to be re-downloaded), confirm
+  `factorio.app/Contents/MacOS/factorio` is arm64/universal, and run the same factoriobench save
+  and `--benchmark` flags through **Machlator** (`machlator-dev` / `machlator` compat tool) for a
+  native-speed reference arm (UPS + Machlator logs; check whether `--benchmark` runs under
+  Machlator without a window).
+- This is a **same-title, different-platform-build** comparison (macOS arm64 Mach-O vs Windows
+  x86-64 PE under Wine+FEX/Armor), so it is a reference ceiling, not a like-for-like translator
+  delta.
+- Deliverable: a "Machlator" column added to `doc/reports/odin3-armor-factorio.md`; note the
+  depot switch cost and restore whichever depot the user wants afterwards. May be skipped.
+
+---
+
+## Stage 5 — Armada: per-title Armor instead of FEX
 
 **Design (per-title, default unchanged):** add a game-tweaks key under `games.<appid>`:
 `"translator": "armor"` (absent or `"fex"` = today's behavior). Keep it per-title only; no global
 switch initially.
 
-### 4.1 Armada changes (in the `armada/` submodule, branch `armor-translator`, push to
+### 5.1 Armada changes (in the `armada/` submodule, branch `armor-translator`, push to
 `geeksville/armada`, PR to `armada-os/armada`)
 - **`system_files/usr/lib/armada/armada_translator.py`** (new, Python 3 stdlib only, unit-testable):
   - `selected(settings) -> "fex" | "armor"`.
@@ -356,9 +419,9 @@ switch initially.
 - **`system_files/usr/libexec/armada/armada-game-launch`**: call the translator step after
   `load_fex_contract`/`apply_fex` (still write `FEX_APP_CONFIG` for the `fex` case), before
   `apply_perf`. Works for both `armada-game-launch` direct use and Steam launch options.
-- **Linux-ELF games** (stretch, only if Stage 3 uses that path): an `armor-compat-tool` equivalent
-  to `common/FEX-Emu/fex-compat-tool`, or a wrapper that swaps the FEX binary inside it; requires
-  the rootfs and runtime packaging. Defer until Stage 3 says it is worth it.
+- **Linux-ELF games** (stretch only; Stage 3's Windows/Proton path does not need it): an
+  `armor-compat-tool` equivalent to `common/FEX-Emu/fex-compat-tool`, or a wrapper that swaps the
+  FEX binary inside it; requires the rootfs and runtime packaging. Defer unless wanted.
 - **Packaging**: new Armada package `packages/armor/` (`armor.spec` + `build.sh` in the builder
   container with rustup 1.99.1 + clang/llvm, following `packages/fex/fex-emu.spec` layout) that
   installs the three artifacts under `/usr/share/armada/armor/`. For odin3 testing first:
@@ -371,12 +434,13 @@ switch initially.
   Armor env where applicable.
 - **Docs**: Armada game-tweaks docs and this repo's memory bank.
 
-### 4.2 Testing & acceptance
-- odin3: pick a Windows title that works under FEX; set `translator: armor`; launch from Game Mode
-  through the normal `armada-game-launch` path; verify `libarm64ecarmor.dll` is loaded (maps/stats),
-  game plays, saves intact; switch back to `fex`, verify FEX DLLs are loaded again and the prefix
-  registry keys are restored; verify Steam "verify integrity" is a no-op (we only add DLLs in the
-  prefix, never touch `steamapps/common`).
+### 5.2 Testing & acceptance
+- odin3: use a Windows title validated in Stage 3 (Factorio `427520` is the first candidate, but
+  its interactive/GPU path still needs a real Steam launch check); set `translator: armor`; launch
+  from Game Mode through the normal `armada-game-launch` path; verify `libarm64ecarmor.dll` is
+  loaded (maps/stats), game plays, saves intact; switch back to `fex`, verify FEX DLLs are loaded
+  again and the prefix registry keys are restored; verify Steam "verify integrity" is a no-op (we
+  only add DLLs in the prefix, never touch `steamapps/common`).
 - Python tests in `armada` (`tests/` pattern for `armada_game_tweaks.py` etc.) for the translator
   module; `tools/check-no-pii.sh`; submodule branch + PR.
 
@@ -398,17 +462,19 @@ switch initially.
 1. After Stage 1: proceed to Stage 2 (benchmarks) — yes/no.
 2. Stage 2: final benchmark set and whether to also run Wine-path (Proton) compute benchmarks, not
    just `armor-linux`.
-3. Stage 3: which title/depot path (Terraria if Machlator runs it, else Thronefall/Valheim and
-   Windows path vs Linux path).
-4. Stage 4: land as Armada PR or keep local; whether the Decky UI change is in scope.
+3. Stage 3: Armor's per-title (Stage 5) PR vs local only; whether to also submit the Factorio result
+   to factoriobench.com (not planned — odin3's CPU is not in their list; metrics mirrored only).
+4. Stage 4 (later): whether the Machlator reference column is worth the macOS-depot re-download.
+5. Stage 5: land as Armada PR or keep local; whether the Decky UI change is in scope.
 
 ## Risks
 | Risk | Mitigation |
 | --- | --- |
 | Clang/LLVM needed for ARM64EC DLL build/checks; could fail on the container's clang | Worked on Ubuntu 24.04 clang (see Stage 1 results); Fedora 44 podman is the fallback |
-| Terraria under Machlator (FNA/OpenGL/Mono) may not run | Quick feasibility launch first; fall back to Thronefall/Valheim/Stray |
-| Switching a title's Steam depot loses the macOS install | Back up `.app` dir or rely on Steam reinstall on switch-back; do it only with user confirmation |
-| FEX/Steam runtime + `armor-linux` integration is not trivial (pressure-vessel under arm64) | Prefer the Windows/Proton path where Armor is a drop-in Wine CPU DLL; read `fex-compat-tool` before attempting Linux games |
+| Wine does not load the Armor DLL via the prefix registry (default selection differs in Proton) | Verify loaded module via `/proc/<pid>/maps` + `ARMOR_STATS`; fallback: swap DLLs in the compat tool's `files/lib/wine/aarch64-windows/` with a backup and restore after |
+| Factorio `--benchmark` under Proton still wants a display/GPU (SDL init) | Run with the Game Mode display env (`DISPLAY=:0`, `XDG_RUNTIME_DIR`), or set `SDL_VIDEODRIVER=dummy`/use the headless binary if needed; factoriobench script shows the CLI path |
+| Switching Factorio back to the macOS depot (Stage 4) re-downloads 5+ GB | Only when Stage 4 is wanted; Steam UI handles it; keep the Windows depot for Stage 3/5 first |
+| FEX/Steam runtime + `armor-linux` integration is not trivial (pressure-vessel under arm64) | Prefer the Windows/Proton path where Armor is a drop-in Wine CPU DLL; Linux ELF games are out of scope for Stage 3 |
 | Emulator settings mismatch (FEX default relaxed vector/memcpy vs Armor Proven) | Measure both Armor `proven` and `game`/`strict`; use Armor's matched-benchmark parity rules; document |
 | Thermal throttling / power profile skews benchmarks | Fixed power profile + temps/cooling recorded; interleaved ABBA; short runs; Prime-core pinning (cpu6/7 `cpu_capacity` 1024) |
 | `perf_event_open` PMU unavailable in some kernel/container configs | Wrapper reports `null` cycles and falls back to `task-clock` ns; still record instructions if available |

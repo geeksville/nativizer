@@ -80,4 +80,7 @@ Embedded sphere-only scene (`tools/c-ray-scene.json`, 320×240, 5 samples, 5 bou
 - Optionally add `ARMOR_STATS=1` compile counts per run to quantify the startup cost.
 
 ## Next stage
-Stage 3 (game comparison: Machlator vs FEX vs Armor, first Terraria Machlator feasibility check) per `doc/plans/armor.md`.
+Stage 3 (updated 2026-12-24): **Factorio** (`427520`, Steam Windows depot 2.1.28 via armada-proton) —
+FEX vs Armor using Factorio's CLI `--benchmark` mode and the factoriobench map
+`4c5f65003d84370f16d6950f639be1d6f92984f24c0240de6335d3e161705504` (UPS + cycles/RSS); Machlator is
+the later Stage 4 (macOS depot) and Armada per-title selection is Stage 5 — see `doc/plans/armor.md`.
