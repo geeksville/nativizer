@@ -429,19 +429,32 @@ Wine ARM64EC path on this workload.
 
 ---
 
-## Stage 4 (later) — Factorio vs Machlator (macOS arm64 build)
+## Stage 4 (later) — Factorio vs Machlator (macOS arm64 build) + Native Linux ARM64
 
-- Optional follow-up after Stage 3: switch Factorio back to the **macOS depot** in Steam (the
-  current install is the Windows depot; the macOS `.app` depot has to be re-downloaded), confirm
-  `factorio.app/Contents/MacOS/factorio` is arm64/universal, and run the same factoriobench save
-  and `--benchmark` flags through **Machlator** (`machlator-dev` / `machlator` compat tool) for a
-  native-speed reference arm (UPS + Machlator logs; check whether `--benchmark` runs under
-  Machlator without a window).
-- This is a **same-title, different-platform-build** comparison (macOS arm64 Mach-O vs Windows
-  x86-64 PE under Wine+FEX/Armor), so it is a reference ceiling, not a like-for-like translator
-  delta.
-- Deliverable: a "Machlator" column added to `doc/reports/odin3-armor-factorio.md`; note the
-  depot switch cost and restore whichever depot the user wants afterwards. May be skipped.
+- Compare Stage 3's Wine+FEX/Armor results against both **Machlator** (`machlator-dev`, running
+  Steam's macOS arm64 `factorio.app/Contents/MacOS/factorio`) and **native Linux ARM64** (Wube's
+  official `factorio-headless_linux-arm64_2.1.28.tar.xz`), using the exact same factoriobench save,
+  flags, and `benchwrap` metrics.
+- Deliverable: Machlator and native rows added to `doc/reports/odin3-armor-factorio.md`.
+
+### Stage 4 results (2026-12-24)
+Complete (`tools/factorio_bench.py --engines native,machlator --blocks 3 --ticks 1000 --runs 5`,
+Performance profile, restored to Balanced afterwards; 30 measured runs, all passed
+`--benchmark-sanitize` with identical checksum `3032546987`; raw in
+`artifacts/armor-game/factorio/stage4/`). Combined table in
+**`doc/reports/odin3-armor-factorio.md`**:
+
+| engine | UPS best (median of blocks) | vs FEX | UPS median | tick avg ms | wall s | cycles G | instr G | RSS MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **machlator** (`machlator-dev 0.5.93`, mac-arm64) | **210.6** | **+79.0 %** | **207.9** | **4.80** | **46.4** | 226.5 | 257.2 | 1809 |
+| **native** (`linux-arm64` headless) | **195.1** | **+65.9 %** | 167.6 | 5.96 | 52.6 | **205.3** | **244.4** | **1723** |
+| fex (`armada-proton`, win64) | 117.6 | — | 116.6 | 8.60 | 94.3 | 339.8 | 739.0 | 2123 |
+| armor-proven (`armada-proton`, win64) | 98.3 | −16.5 % | 96.7 | 10.40 | 102.4 | 363.4 | 744.5 | 2178 |
+| armor-game (`armada-proton`, win64) | 91.0 | −22.6 % | 89.3 | 11.18 | 105.5 | 370.6 | 777.4 | 2178 |
+
+**Takeaway:** both native-ISA ARM64 builds are **~1.66–1.79× faster than FEX** (~3× fewer host
+instructions, ~33–40 % fewer cycles, ~300–400 MB less RSS), and `machlator` beat `native` by
++7.8 % UPS best / +23.9 % UPS median (−11.5 % wall) across all 3 paired AB/BA blocks.
 
 ---
 

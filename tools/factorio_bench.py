@@ -92,7 +92,7 @@ def read_hw():
 def parse_engine_spec(spec):
     spec = spec.strip()
     if spec == "fex":
-        return {"name": "fex", "tso": None}
+        return {"name": "fex", "kind": "wine", "tso": None}
     if spec.startswith("armor"):
         tso = "proven"
         for sep in (":", "-"):
@@ -100,7 +100,11 @@ def parse_engine_spec(spec):
                 tso = spec.split(sep, 1)[1]
         if tso not in ("proven", "game", "strict"):
             raise SystemExit(f"bad ARMOR_TSO {tso!r}")
-        return {"name": f"armor-{tso}", "tso": tso}
+        return {"name": f"armor-{tso}", "kind": "wine", "tso": tso}
+    if spec == "machlator":
+        return {"name": "machlator", "kind": "machlator", "tso": None}
+    if spec == "native":
+        return {"name": "native", "kind": "native", "tso": None}
     raise SystemExit(f"unknown engine spec {spec!r}")
 
 
@@ -231,20 +235,41 @@ def run_batch(args, prefix, engine, block, work):
     moddir = work / f"mods-{block}-{engine['name']}"
     shutil.rmtree(moddir, ignore_errors=True)
     moddir.mkdir(parents=True)
-    base = [str(args.proton), "runinprefix", str(args.factorio),
-            "--mod-directory", str(moddir),
-            "--benchmark", str(args.save),
-            "--benchmark-ticks", str(args.ticks),
-            "--benchmark-runs", str(args.runs),
-            "--benchmark-verbose", "all",
-            "--benchmark-sanitize"]
+    bench_args = ["--mod-directory", str(moddir),
+                  "--benchmark", str(args.save),
+                  "--benchmark-ticks", str(args.ticks),
+                  "--benchmark-runs", str(args.runs),
+                  "--benchmark-verbose", "all",
+                  "--benchmark-sanitize"]
+    kind = engine["kind"]
+    if kind == "wine":
+        base = [str(args.proton), "runinprefix", str(args.factorio)] + bench_args
+        env = engine_env(prefix.env, engine)
+    elif kind == "machlator":
+        mlr_data = work / f"mlr-data-{block}"
+        mlr_data.mkdir(parents=True, exist_ok=True)
+        # Drop Machlator's own per-printf [I/MLR_STDIO] log on stderr so
+        # benchwrap's merged output stays clean and fast (Factorio still writes
+        # the full benchmark output directly to stdout).
+        base = [str(args.machlator), "--data", str(mlr_data),
+                "--log", "/dev/null", str(args.factorio_macos)] + bench_args
+        env = dict(os.environ)
+        env.setdefault("DISPLAY", ":0")
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        env["DISABLE_VK_LAYER_VALVE_steam_fossilize_1"] = "1"
+    elif kind == "native":
+        base = [str(args.factorio_native)] + bench_args
+        env = dict(os.environ)
+    else:
+        raise SystemExit(f"unknown engine kind {kind!r}")
     cmd = [str(args.benchwrap), "--label", engine["name"],
            "--output", str(out_file), "--"] + base
-    env = engine_env(prefix.env, engine)
     seen = set()
     stop = threading.Event()
-    poller = threading.Thread(target=_poll_maps, args=(stop, seen), daemon=True)
-    poller.start()
+    poller = None
+    if kind == "wine":
+        poller = threading.Thread(target=_poll_maps, args=(stop, seen), daemon=True)
+        poller.start()
     t0 = time.time()
     try:
         proc = subprocess.run(cmd, env=env, capture_output=True, text=True,
@@ -253,7 +278,8 @@ def run_batch(args, prefix, engine, block, work):
         proc = None
     finally:
         stop.set()
-        poller.join(timeout=2)
+        if poller is not None:
+            poller.join(timeout=2)
     elapsed = time.time() - t0
     row = {"block": block, "engine": engine["name"], "tso": engine["tso"],
            "ticks": args.ticks, "runs": args.runs,
@@ -269,8 +295,14 @@ def run_batch(args, prefix, engine, block, work):
     else:
         row["wrap"] = {"timeout": True}
     text = out_file.read_text(errors="replace") if out_file.exists() else ""
-    times = [float(m.group(2)) for m in PERFORMED_RE.finditer(text)]
-    cks = sorted(set(CHECKSUM_RE.findall(text)))
+    # Machlator mirrors guest printf to [I/MLR_STDIO] lines on stderr as well
+    # as real stdout; filter out Machlator's own log prefix so each run is
+    # counted once.
+    clean_lines = [l for l in text.splitlines()
+                   if not l.startswith("[I/MLR_") and not l.startswith("[W/MLR_")]
+    clean = "\n".join(clean_lines)
+    times = [float(m.group(2)) for m in PERFORMED_RE.finditer(clean)]
+    cks = sorted(set(CHECKSUM_RE.findall(clean)))
     row["run_ms"] = times
     row["best_ms"] = min(times) if times else None
     row["median_ms"] = statistics.median(times) if times else None
@@ -291,11 +323,11 @@ def run_batch(args, prefix, engine, block, work):
                                 proc.returncode if proc else None)
     row["ok"] = bool(row["exit_code"] == 0 and len(times) == args.runs and cks)
     if args.keep_logs:
-        summary = [l for l in text.splitlines()
-                   if not re.match(r"^t(ick|\d+),", l)]
+        summary = [l for l in clean_lines
+                   if not re.match(r"^t(ick|\d+),", l) and not l.startswith(",")]
         (work / f"batch-{block}-{engine['name']}.summary.txt").write_text(
             "\n".join(summary) + "\n")
-    elif out_file.exists():
+    if out_file.exists():
         out_file.unlink()
     shutil.rmtree(moddir, ignore_errors=True)
     return row
@@ -469,6 +501,12 @@ def main():
     ap.add_argument("--work-dir", default=str(home / "armor-game/factorio"))
     ap.add_argument("--factorio", default="/run/media/armada/sd512/steamapps/"
                     "common/Factorio/bin/x64/factorio.exe")
+    ap.add_argument("--factorio-macos", default="/run/media/armada/sd512/steamapps/"
+                    "common/Factorio/factorio.app/Contents/MacOS/factorio")
+    ap.add_argument("--factorio-native", default=str(
+        home / "armor-game/factorio/native/factorio/bin/arm64/factorio"))
+    ap.add_argument("--machlator", default=str(
+        home / ".local/share/Steam/compatibilitytools.d/machlator-dev/machlator"))
     ap.add_argument("--compat-data",
                     default="/run/media/armada/sd512/steamapps/compatdata/427520")
     ap.add_argument("--proton", default=str(
@@ -497,6 +535,9 @@ def main():
     work = args.work_dir / "work"
     work.mkdir(parents=True, exist_ok=True)
     args.factorio = pathlib.Path(args.factorio).expanduser()
+    args.factorio_macos = pathlib.Path(args.factorio_macos).expanduser()
+    args.factorio_native = pathlib.Path(args.factorio_native).expanduser()
+    args.machlator = pathlib.Path(args.machlator).expanduser()
     args.compat_data = pathlib.Path(args.compat_data).expanduser()
     args.proton = pathlib.Path(args.proton).expanduser()
     args.steam_client = pathlib.Path(args.steam_client).expanduser()
@@ -512,14 +553,32 @@ def main():
         raise SystemExit(f"save {args.save} does not match pinned sha256")
     if not os.access(args.benchwrap, os.X_OK):
         raise SystemExit(f"benchwrap not executable: {args.benchwrap}")
-    if not args.factorio.is_file():
-        raise SystemExit(f"factorio.exe not found: {args.factorio}")
 
     engines = [parse_engine_spec(s) for s in args.engines.split(",")
                if s.strip()]
-    prefix = Prefix(args)
-    vinfo = factorio_version_info(prefix, args.factorio)
-    prefix.backup_once()
+    kinds = {e["kind"] for e in engines}
+    prefix = None
+    vinfo = {}
+    if "wine" in kinds:
+        if not args.factorio.is_file():
+            raise SystemExit(f"factorio.exe not found: {args.factorio}")
+        prefix = Prefix(args)
+        vinfo = factorio_version_info(prefix, args.factorio)
+        prefix.backup_once()
+    if "machlator" in kinds:
+        if not args.factorio_macos.is_file():
+            raise SystemExit(f"macOS factorio not found: {args.factorio_macos}")
+        if not os.access(args.machlator, os.X_OK):
+            raise SystemExit(f"machlator not executable: {args.machlator}")
+    if "native" in kinds:
+        if not os.access(args.factorio_native, os.X_OK):
+            raise SystemExit(f"native factorio not executable: {args.factorio_native}")
+        if not vinfo:
+            res = subprocess.run([str(args.factorio_native), "--version"],
+                                 capture_output=True, text=True, timeout=60)
+            line = next((l.strip() for l in (res.stdout + res.stderr).splitlines()
+                         if l.strip().startswith("Version:")), "")
+            vinfo = {"version_line": line}
     meta = {
         "uname": " ".join(os.uname()),
         "host": os.uname().nodename,
@@ -527,15 +586,27 @@ def main():
         "ticks": args.ticks, "runs": args.runs, "blocks": args.blocks,
         "engines": [e["name"] for e in engines],
         "save_hash": SAVE_HASH,
-        "factorio": str(args.factorio),
-        "factorio_sha256": sha256_file(args.factorio),
-        "proton": str(args.proton),
+        "factorio": str(args.factorio) if "wine" in kinds else None,
+        "factorio_sha256": sha256_file(args.factorio) if "wine" in kinds else None,
+        "factorio_macos": str(args.factorio_macos) if "machlator" in kinds else None,
+        "factorio_macos_sha256": (sha256_file(args.factorio_macos)
+                                  if "machlator" in kinds else None),
+        "machlator": str(args.machlator) if "machlator" in kinds else None,
+        "machlator_sha256": sha256_file(args.machlator) if "machlator" in kinds else None,
+        "machlator_version": ((args.machlator.parent / "version").read_text().strip()
+                              if "machlator" in kinds and (args.machlator.parent / "version").exists()
+                              else None),
+        "factorio_native": str(args.factorio_native) if "native" in kinds else None,
+        "factorio_native_sha256": (sha256_file(args.factorio_native)
+                                   if "native" in kinds else None),
+        "proton": str(args.proton) if "wine" in kinds else None,
         "proton_version": ((args.proton.parent / "version").read_text().strip()
-                           if (args.proton.parent / "version").exists() else None),
-        "compat_data": str(args.compat_data),
-        "armor_dlls": {n: (sha256_file(args.armor_dlls / n)
-                           if (args.armor_dlls / n).exists() else None)
-                       for n in ARMOR_DLLS},
+                           if "wine" in kinds and (args.proton.parent / "version").exists()
+                           else None),
+        "compat_data": str(args.compat_data) if "wine" in kinds else None,
+        "armor_dlls": ({n: (sha256_file(args.armor_dlls / n)
+                            if (args.armor_dlls / n).exists() else None)
+                        for n in ARMOR_DLLS} if "wine" in kinds else None),
         "cpu": cpu_model(), "memory_gib": memory_gib(),
         "power_profile": power_profile(),
         "probe": args.probe,
@@ -551,7 +622,7 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     meta_path.write_text(json.dumps(meta, indent=2) + "\n")
     print(f"== Factorio {vinfo.get('version_line')} "
-          f"(sha {meta['factorio_sha256'][:12]}), engines "
+          f"(sha {(meta['factorio_sha256'] or meta['factorio_native_sha256'] or meta['factorio_macos_sha256'] or '?')[:12]}), engines "
           f"{[e['name'] for e in engines]}, {args.blocks} block(s) of "
           f"{args.runs} run(s) x {args.ticks} ticks", flush=True)
 
@@ -561,7 +632,8 @@ def main():
             for block in range(args.blocks):
                 order = engines if block % 2 == 0 else list(reversed(engines))
                 for engine in order:
-                    prefix.set_engine(engine)
+                    if engine["kind"] == "wine":
+                        prefix.set_engine(engine)
                     row = run_batch(args, prefix, engine, block, work)
                     rows.append(row)
                     out.write(json.dumps(row) + "\n")
@@ -573,7 +645,8 @@ def main():
                           f"armor={row['has_armor_dll']} "
                           f"fex={row['has_fex_dll']}", flush=True)
     finally:
-        prefix.restore_fex()
+        if prefix is not None:
+            prefix.restore_fex()
 
     meta["finished"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     meta["out"] = str(out_path)
