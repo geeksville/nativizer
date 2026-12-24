@@ -1,0 +1,390 @@
+# Armor — x86-64/i386→AArch64 translator on odin3: build, benchmark, game compare, Armada per-title selection
+
+**Date:** 2026-12-24
+**Target device:** AYN Odin 3 (Snapdragon 8 Elite "Oryon", 8 cores, max 4089 MHz, Adreno 830,
+Armada OS `20261223.840e62f`, kernel 7.2.6, 1920x1080 120 Hz)
+**Submodule:** `armor/` → `https://github.com/geeksville/armor` (fork of `https://github.com/turnipos/armor`,
+GPL-3.0-only, Rust 1.99.1, edition 2024)
+**Related:** `armada/` submodule (per-title launch path), `doc/plans/eden-fex-crash.md` (FEX pitfalls),
+`.clinerules/skills/target-container-build/` (device podman builds),
+`.clinerules/skills/perf-capture/` (game capture), `tools/perf_capture.py`.
+
+---
+
+## Goal & scope
+
+Evaluate **Armor** as a replacement for **FEX-Emu** on odin3 and integrate it into Armada as a
+per-title option. Four stages, each usable on its own; we may stop at any stage.
+
+| Stage | Deliverable | Stop gate |
+| --- | --- | --- |
+| 1 | `armor/` submodule builds for odin3; `armor-linux` + both Wine DLLs produced & smoke-run | builds clean, runs x86-64 test binaries on odin3 |
+| 2 | Standard C/C++ CLI benchmarks under FEX vs Armor (time, CPU cycles, peak memory) committed in the armor repo | repeatable results table with pinned inputs |
+| 3 | One game compared: **Machlator** (macOS depot) vs **FEX** vs **Armor** | playable run under Armor, comparable capture |
+| 4 | Armada per-title `translator: "armor"` (game-tweaks + launcher + Decky UI) | a title runs under Armor via Armada, switchable back to FEX |
+
+Non-goals: kernel anti-cheat titles (Armor does not support them), AVX-512, x87 f80 precision
+(Armor keeps x87 as `f64`), 16 KiB-page hosts, upstreaming Armor itself.
+
+---
+
+## What Armor is (verified from the repo, 2026-12-24)
+
+- Crates: `armor-core` (x86 decode with `iced-x86`, SSA IR, TSO policy, AArch64 lowering),
+  `armor-pdata`, `armor-runtime` (code cache, SMC, faults, `.armorcache`), and three frontends:
+  `armor-arm64ec` / `armor-wow64` (standalone Wine CPU DLLs) and `armor-linux` (static-PIE ELF runner).
+- Toolchain: `rust-toolchain.toml` pins **Rust 1.99.1**, components `rustfmt`/`clippy`, targets
+  `arm64ec-pc-windows-msvc`, `aarch64-pc-windows-msvc`. `armor-linux` additionally needs
+  `aarch64-unknown-linux-musl` (its `build.sh` runs `rustup target add`).
+- `armor-linux` build: `crates/armor-linux/build.sh [OUT]` → static-PIE, stripped, byte-reproducible,
+  self-checked (ET_DYN, EM_AARCH64, no PT_INTERP, lowest PT_LOAD at 0; linker wrapper
+  `crates/armor-linux/tools/static-pie-ld.sh` uses `rust-lld` from the rustup sysroot).
+  Usage: `armor-linux [--rootfs DIR] [--strace] [--argv0 NAME] [--] <elf> [args...]`.
+  Static binaries run **without** a rootfs; dynamic glibc programs need `--rootfs`.
+  `ARMOR_LINUX_CACHE=DIR` enables the persistent `.armorcache`; `ARMOR_STATS=1` prints compile/cache
+  counters at exit; `ARMOR_MAPS_CHECK=1` and `ARMOR_SAMPLE=SECS` are extra diagnostics.
+- Wine DLLs: `tools/build-armor-dll.sh --standalone [OUT]` → `libarm64ecarmor.dll` (imports only
+  `ntdll.dll`, checks 0 `__chkstk` with `llvm-objdump`, checks imports with
+  `tools/check-pe-imports.sh`); `crates/armor-wow64/build.sh --standalone [OUT]` →
+  `libwow64armor.dll` (imports `ntdll.dll` + `wow64.dll`). Scripts state they build on
+  **macOS or Linux**. `verify/wine` has a 29-program x64 + 1 i686 Wine suite.
+- Selection API (same as Windows/Wine): copy the DLLs to the prefix `system32` and set registry
+  `HKLM\Software\Microsoft\Wow64\amd64` (default) = `libarm64ecarmor.dll` and
+  `HKLM\Software\Microsoft\Wow64\x86` = `libwow64armor.dll` (README quick start).
+- Knobs: `Knobs::from_env` (`crates/armor-runtime/src/knobs.rs`). `ARMOR_TSO=strict|proven|game`,
+  `ARMOR_PROFILE=game` (vector + `REP` TSO relaxed), `ARMOR_VECTOR_TSO`, `ARMOR_MEMCPY_TSO`,
+  `ARMOR_STACK_TSO`, `ARMOR_TSO_FORWARD`, `ARMOR_VMETA`, `ARMOR_HW_TSO`, `ARMOR_PDATA`,
+  `ARMOR_AVX`, `ARMOR_LOOPS`, `ARMOR_IC`, `ARMOR_STATS`, `ARMOR_SAMPLE_RIP`, `ARMOR_BUILD_TAG`.
+  Some switches fall back to `FEX_*` variables, but **`FEX_APP_CONFIG` (Armada's per-game JSON)
+  is not read** — per-game Armada settings must be translated to `ARMOR_*` env vars.
+- Established results (Armor's own docs, reference only): same-build matched RP6 advantages over
+  FEX are ~5–7 % power at equal FPS, better 1 % lows on some titles; faster warm starts via
+  `.armorcache`; Linux-frontend `t6_bench` vs QEMU comparison. Its `docs/MATCHED-BENCHMARKS.md`
+  defines the paired-evidence protocol we should borrow (pinned hashes, AB/BA schedule, process
+  identity proof, medians + paired deltas).
+
+---
+
+## odin3 baseline (what exists today)
+
+- **FEX**: `/usr/bin/FEX` (package `fex-emu-2611^20261111git4f9c1f1`), Config `/usr/share/fex-emu/`,
+  rootfs `ArchLinux.sqsh` (1.36 GB) + `ArmadaMesa.sqsh`. Steam's x86-Linux compat tool:
+  `/run/media/armada/sd512/steamapps/common/FEX-Emu/` (`fex-compat-tool`, `FEXCompatTool`,
+  `usr/bin/{FEX,FEXBash,FEXServer,…}`, `ConfigTemplate.json`) and
+  `SteamLinuxRuntime_4-arm64` next to it; `armada-game-launch` sets `FEX_APP_CONFIG` from
+  `/usr/share/armada/fex-profiles.json` (`default`/`fast`/`compatible`) using
+  `~/.cache/armada-fex/<appid>.<pid>.json`.
+- **Armada Proton** (`~/.local/share/Steam/compatibilitytools.d/armada-proton`):
+  `files/lib/wine/aarch64-windows/{libarm64ecfex.dll (5.7 MB), libwow64fex.dll (5.2 MB)}` and
+  `aarch64-unix/{libarm64ecfex.so, libwow64fex.so}` (71 KB unix stubs). Steam games have per-app
+  prefixes at `compatdata/<appid>/pfx`, so per-title emulator selection via the prefix registry is
+  naturally isolated per game.
+- **Games**: main library has little; `/run/media/armada/sd512` holds 40+ titles, all currently
+  installed as **macOS `.app` depots** for Machlator (Valheim `892970`, Stray `1332010`,
+  Len's Island `1335830`, Terraria `105600` (build `27049944`, 879 MB, `Terraria.app` universal
+  x86_64+arm64 FNA/Mono), Thronefall `1043810`, Enshrouded `1203620`, …). Switching a title to the
+  Windows/Linux depot in Steam properties re-downloads/relinks that title (879 MB for Terraria).
+- **Measurement**: `tools/perf_capture.py` (start/snapshot/stop/report), gamescope `stats.pipe`,
+  DRM flips, DPU `bw_ctl`, PMIC rails; `armada-power` CLI + `armada-powerd`; thermal
+  `cooling_device2` (cpufreq-cpu6); no `perf` binary; `/proc/sys/kernel/perf_event_paranoid = 2`
+  (self counters allowed via raw `perf_event_open`); 332 GB free on `/var/home`.
+- **Devcontainer**: rustup 1.96 (now also 1.99.1 + clang/llvm for this work), network OK, has
+  `gcc` (x86_64 host) and `aarch64-linux-gnu-gcc`; `python3` 3.12.
+
+---
+
+## Stage 1 — Add submodule and build for odin3
+
+### 1.1 Submodule
+- `git submodule add https://github.com/geeksville/armor.git armor` (pin to `origin/main`;
+  `upstream` remote = `https://github.com/turnipos/armor.git`).
+- Local work on submodule branch `odin3` (keep `main` clean for upstream pulls); update the
+  superproject gitlink as we go. Record the pinned commit + `rust-toolchain.toml` in this doc and
+  in the submodule commit message.
+- **Status 2026-12-24:** added at `44e58b8` (`[DOCS] Relicense ARMOR under GPL-3.0-only…`),
+  branch `odin3` created.
+
+### 1.2 Build environment (two routes, both validated by the repo's own checks)
+- **Cross-build in the devcontainer (x86_64 host)** — fast loop, artifacts only:
+  - `rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy`;
+    targets `aarch64-unknown-linux-musl`, `aarch64-pc-windows-msvc`, `arm64ec-pc-windows-msvc`.
+  - `sudo apt-get install -y clang llvm` (clang for the ARM64EC LoadConfig object,
+    `llvm-objdump` for the import/`__chkstk` checks in `tools/build-armor-dll.sh`).
+  - `crates/armor-linux/build.sh artifacts/armor-build/<sha>/armor-linux`
+  - `tools/build-armor-dll.sh --standalone artifacts/armor-build/<sha>/libarm64ecarmor.dll`
+  - `crates/armor-wow64/build.sh --standalone artifacts/armor-build/<sha>/libwow64armor.dll`
+  - New helper `tools/armor-build.sh` (mirrors `tools/build-machlator.sh` conventions): checks the
+    submodule commit, runs the three scripts, copies into git-ignored `artifacts/armor-build/<sha>/`,
+    prints sha256s and writes a small `build-info.json` (commit, toolchain, build tag).
+- **Native build + `cargo test --workspace` on odin3** — for the device test suite (CI runs it on
+  `ubuntu-24.04-arm`): per `.clinerules/skills/target-container-build/`, a persistent podman Fedora
+  44 container with rustup 1.99.1 + clang/llvm, tree at `~/armor-build/armor`, logs under `$HOME`,
+  build detached with `systemd-run --user` if long. `armor-linux` cross-built in the devcontainer
+  is identical (byte-reproducible by design), so the device container is mainly for
+  `cargo test --workspace`, `verify/fex-asm` (needs NASM + FEX unittests) and any ARM64-specific
+  test runs.
+
+### 1.3 Smoke tests on odin3
+- Deploy `armor-linux` to `~/armor/bin/` (same pattern as `machlator-dev`) and run the repo's
+  `crates/armor-linux/guest/` tests built static in the devcontainer with host `gcc -O2 -static`
+  (`t2_static`, `t4_static`, `t5_smc`, `t6_bench`), then dynamic ones with a rootfs.
+- **Rootfs**: extract FEX's `ArchLinux.sqsh` into `~/armor/rootfs-arch` with `unsquashfs` inside a
+  podman container (copy sqsh to `$HOME`, extract there, `:Z` on mounts), or use a pinned small
+  Debian/Ubuntu x86-64 rootfs. Record the rootfs provenance/hash; keep it out of `/tmp`.
+- Verify `ARMOR_STATS=1` output, `ARMOR_LINUX_CACHE` warm-hit on `/bin/true`, `--rootfs` echo/ls,
+  and `t6_bench` (Armor's own Linux benchmark) sanity numbers vs FEX's `FEX t6_bench`.
+- Initial Wine-path check (optional in stage 1, required in stage 3): build a tiny x64+i686
+  Windows test exe (devcontainer mingw-w64 or the repo's `verify/wine` programs) and run it in a
+  scratch prefix using armada-proton's wine with `armor`'s DLLs in `system32` + the `Wow64`
+  registry keys; verify the loaded module with `/proc/<pid>/maps` or `ARMOR_STATS=1`.
+- Record results + commands in this doc (Stage 1 results) and keep artifacts under
+  `artifacts/armor-build/`.
+
+### 1.4 Stage 1 acceptance
+- `armor-linux`, `libarm64ecarmor.dll`, `libwow64armor.dll` build clean, hashes recorded.
+- `armor-linux` runs static and (with rootfs) dynamic x86-64 programs on odin3; `ARMOR_STATS=1`
+  shows translation, no errors.
+- `cargo test --workspace` passes in the device container (optional if it takes too long; record).
+
+**Risks**: Rust 1.99.1 vs device kernel features (needs LSE/LSE2/LRCPC2/FlagM — Oryon has them;
+AFP present on 8 Elite per Armor's own table); `clang` arm64ec target support on the Ubuntu 24.04
+container; SELinux labels on podman mounts (`:Z`); no compiler on the device (only podman);
+disk space for rootfs (332 GB free is fine).
+
+### Stage 1 results (2026-12-24)
+- Submodule `armor/` at `44e58b8` (`[DOCS] Relicense ARMOR under GPL-3.0-only…`) on branch `odin3`;
+  `upstream` remote = `turnipos/armor`.
+- Devcontainer toolchain: `1.99.1-x86_64-unknown-linux-gnu` (rustfmt, clippy) + targets
+  `aarch64-unknown-linux-musl`, `aarch64-pc-windows-msvc`, `arm64ec-pc-windows-msvc`;
+  `clang` + `llvm-objdump` (Ubuntu 24.04 apt).
+- Builds (`tools/armor-build.sh` → `artifacts/armor-build/44e58b8/`):
+  - `armor-linux`: static-pie ok (ET_DYN, aarch64, no PT_INTERP), 3,260,528 B,
+    sha256 `e74eddc8…65aa50`.
+  - `libarm64ecarmor.dll`: 2,213,376 B, sha256 `cab0a2e2…92692e4`, imports only `ntdll.dll`,
+    pecheck OK, 0 `__chkstk` (clang emits `register X28 is disallowed on ARM64EC` warnings for
+    inline asm in the runtime; build passes).
+  - `libwow64armor.dll`: 2,231,808 B, sha256 `66c2c92a…b9e6f`, imports `ntdll.dll` + `wow64.dll`,
+    pecheck OK, 0 `__chkstk`, 0 FEX names.
+- odin3 smoke (`~/armor/bin/`, rootfs `~/armor/rootfs-arch` = unsquashfs of FEX's
+  `ArchLinux.sqsh`, 4.4 GB): `t2_libc` PASS, `t4_pthread` PASS (4 threads, 2 M sum), `t5_smc` PASS
+  (1000 rewrites), `t2_dyn` + `/bin/echo` + `/bin/sh` (x86_64 uname) PASS with `--rootfs`.
+  `armor-linux` `/bin/ls` warm `ARMOR_LINUX_CACHE` → `hit 89.0%`, 3 files saved (10 disk_loaded);
+  `/bin/true` is too small to save (0 files).
+  `t6_bench`: armor `int 0.147s fp 0.107s vec 0.018s total 0.272s` vs FEX `0.159/0.107/0.018
+  total 0.284s` (identical check `4c79d0e6ba74383`); Armor stats 735 compiles on a cold run.
+  `cpu_capacity`: cpu6/cpu7 = 1024 (Prime), cpu0–5 = 836.
+- Not yet done in Stage 1: device-side `cargo test --workspace` in a podman container (deferred;
+  cross-built `armor-linux` is byte-identical to the device build by design), and the initial
+  Wine DLL test in a scratch prefix (covered by Stage 3's first task).
+
+---
+
+## Stage 2 — Compute-heavy CLI benchmarks (FEX vs Armor)
+
+**Deliverable lives in the armor repo** on a fork branch (`geeksville/armor`, branch
+`odin3-benchmarks`), new subdir **`benchmarks/`**:
+
+```
+benchmarks/
+├── README.md          # protocol, pinned inputs/hashes, license note (GPL-3.0-only), how to run
+├── wrap/benchwrap.c   # static C wrapper: forks/execs, reports rusage + cycles + affinity
+├── tools/fetch.sh     # downloads & builds pinned benchmark sources (x86-64 static + arm64 ref)
+├── run.sh             # interleaved ABBA runner: FEX vs armor-linux (N reps, CPU pinning)
+├── analyze.py         # JSONL → markdown tables + deltas
+└── results/odin3-YYYYMMDD/{raw.jsonl, report.md, build-info.json, tool-sha256.txt}
+```
+
+### 2.1 Benchmark set (standard C/C++ CLI tools; pinned upstream sources + sha256, built static x86-64)
+Keep third-party sources out of the repo (fetch at run time, license hygiene); our own scripts and
+wrapper go in under GPL-3.0-only. Candidate set (choose the final list in stage 2; static builds
+avoid the rootfs requirement):
+- **CoreMark** (integer/control, EEMBC) — fixed iterations, report iterations/s.
+- **Dhrystone 2.1** (integer ALU/pointer) — tiny.
+- **nbench 3** (BYTEmark: sort, FP emulation, Fourier, LU, neural net, Huffman, …).
+- **zstd -b** and/or **7-Zip `7z b`** — real compression/decompression workloads.
+- **primesieve** (branchy integer, C++ static).
+- **c-ray** (multithreaded FP raytrace) — single-thread and 8-thread.
+- **STREAM** (memory bandwidth/copy — shows TSO/vector-relaxation effects; complements "memory
+  needed").
+- **sysbench cpu/memory/threads** (optional; dynamic libs + rootfs + LuaJIT).
+- **OpenSSL speed** (optional; ARM crypto extensions vs emulated AES-NI — informative, not pure).
+- Native **aarch64** builds as an upper-bound reference — *not* part of the FEX/Armor delta.
+
+### 2.2 Metrics per run (from `benchwrap`)
+- **Execution time**: monotonic wall ns (warmup excluded) + child user/sys time
+  (`getrusage(RUSAGE_CHILDREN)`).
+- **CPU cycles** (and optionally instructions): raw `perf_event_open(PERF_COUNT_HW_CPU_CYCLES /
+  PERF_COUNT_HW_INSTRUCTIONS, pid=self, exclude_kernel=1)` on arm64 (syscall 241; works at
+  `perf_event_paranoid=2` for own process; if no PMU, report `null` and use
+  `CLOCK_PROCESS_CPUTIME_ID` ns). Report **cycles per benchmark unit** and **host instructions per
+  guest unit** (or per second) to expose translator overhead.
+- **Memory**: `ru_maxrss` (peak RSS) + `/proc/self/status` `VmHWM`/`VmPeak`; for Armor the code-cache
+  size from `ARMOR_STATS=1`; for FEX the JIT mapping size summed from `/proc/self/maps`. Report
+  translator overhead vs the native reference.
+- **Correctness**: every benchmark's checksum/output must match the native arm64 reference; a
+  mismatch excludes the run (matched-benchmark rule).
+
+### 2.3 Method
+- Engines on identical x86-64 static binaries: **FEX** `/usr/bin/FEX <bin>` (record
+  `FEXGetConfig`/version) vs **Armor** `armor-linux <bin>`. Document the TSO knobs both run with:
+  Armada's `fex-profiles.json` default/fast/compatible vs Armor `ARMOR_TSO=proven|game|strict` —
+  measure at least `proven` (Armor default) and `game` (FEX-relaxed parity).
+- Pin single-thread runs to a Prime core (highest `cpu_capacity`; earlier sessions used cpu6/7),
+  all 8 for multithreaded; fix and record the power profile (`armada-power`), temperatures,
+  cooling state (`cooling_device2/cur_state`), charger state; SM8750 underclock profiles change
+  max CPU frequency.
+- Interleaved ABBA blocks (≥5 pairs/case), balanced order, warmup run per engine (JIT/cache
+  effects differ), keep raw logs; summarize medians, paired deltas, min/max. Verify the engine per
+  process (maps/stats; no FEX fallback for Armor).
+- Follow armor's `docs/MATCHED-BENCHMARKS.md` where applicable (pinned inputs, hashes, no outlier
+  trimming, report failures).
+
+### 2.4 Commits
+- Scripts + results in `geeksville/armor` branch `odin3-benchmarks`; push. Upstream PR optional
+  later; link results in this doc.
+
+---
+
+## Stage 3 — Game comparison: Machlator vs FEX vs Armor
+
+**Goal**: one title, three execution paths, comparable captures.
+
+### 3.1 Title choice
+- **Preferred: Terraria (`105600`)** — already installed as a **macOS universal** depot
+  (`Terraria.app`, FNA + Mono, build `27049944`, 879 MB); Linux depot = x86-64 FNA/MonoKickstart;
+  Windows depot = x86 (32-bit → WoW64 path). Cheap to switch depots.
+  *Risk*: Machlator's support for FNA/OpenGL/Mono macOS apps is unproven (its track record is
+  Unity/UE Metal games) — **first task is a quick Machlator launch test** of the installed
+  `Terraria.app` via `machlator-dev`; if it does not render, fall back.
+- **Fallback candidates** (already have macOS arm64 depots + proven Machlator runs): Unity titles
+  already on the SD card — **Thronefall `1043810`** (small, macOS universal + Windows x64),
+  **Valheim `892970`** (Machlator baseline already measured in prior stages: 86–87 FPS demanding
+  scene), **Stray `1332010`**, **Len's Island `1335830`**. Choose the smallest/proven title for
+  the first full three-way run; Valheim only if a big 3D scene is wanted (larger depot switch cost).
+- Confirm with the user before switching a title's Steam depot (it re-downloads; back up the macOS
+  files or rely on Steam reinstall on switch-back; never touch the game dir manually).
+
+### 3.2 The three arms
+1. **Machlator (reference/native-speed arm)**: existing macOS depot through the `machlator` /
+   `machlator-dev` compat tool, `tools/perf_capture.py` + Machlator logs, as in prior stages
+   (`doc/reports/odin3-valheim-mangohud.md`, `doc/plans/lens-optim.md`).
+2. **FEX arm**: the same title's **Windows depot** through `armada-proton` (ARM64EC FEX, i.e.
+   `libarm64ecfex.dll`/`libwow64fex.dll` — the default today), measured with `perf_capture.py`.
+   (Alternative: Linux depot via `common/FEX-Emu/fex-compat-tool` — lower friction for `armor-linux`,
+   but needs the Steam runtime integration described below.)
+3. **Armor arm**: identical depot/settings as the FEX arm but with Armor:
+   - **Windows path**: copy `libarm64ecarmor.dll` + `libwow64armor.dll` into the title's prefix
+     `drive_c/windows/system32`, set registry values
+     `HKLM\Software\Microsoft\Wow64\amd64` = `libarm64ecarmor.dll` and `...\x86` =
+     `libwow64armor.dll` in that prefix's `system.reg` (Armor README quick start);
+     back up `system.reg` first; revert = restore the two values to `libarm64ecfex.dll` /
+     `libwow64fex.dll` (keep a tiny script). Verify with `/proc/<pid>/maps` that
+     `libarm64ecarmor.dll` (not `*fex*`) is loaded and `ARMOR_STATS=1`/`ARMOR_SAMPLE_RIP=1` logs.
+     Armor's `ARMOR_TSO` equivalents of the Armada `fexProfile` should be applied.
+   - **Linux path** (if we go that way): run the title's x86-64 ELF through
+     `armor-linux --rootfs <x86-64 rootfs>` with the Steam environment, or prototype an
+     `armor-compat-tool` modeled on `common/FEX-Emu/fex-compat-tool` (read it first to see how it
+     wraps `pressure-vessel`/the arm64 runtime and entry point). Decide which path after reading
+     `fex-compat-tool` and the title's stack; the Windows/Proton path matches Armor's mature
+     frontend and is lower risk.
+   - Check `verify/wine`-style correctness first with a small test exe in a scratch prefix before
+     risking a full game.
+
+### 3.3 Protocol
+- Same title, same save/scene/driver across arms (fixed world save or seed; scripted input via
+  `perf_capture.py input` or the R3 `--wait-to-capture` manual positioning used for Enshrouded).
+- Capture: `perf_capture.py start/snapshot/stop` per arm: gamescope FPS, DRM flips/s, game GPU ms/s,
+  CPU cores, RSS, GPU clock residency, DPU `bw_ctl`, PMIC power, temperatures; startup time
+  (launch→first presented frame); Armor/FEX identity proof (maps, stats, compile counts);
+  anomalies (frame pacing, hitches, crashes) with logs.
+- Note the depots differ (macOS arm64 Mach-O vs Windows x86 PE vs Linux x86-64 ELF) — this is a
+  **same-title, three-depot** comparison; the controlled translator comparison is Stage 2.
+- Deliverables: `doc/reports/odin3-armor-<game>.md`, raw sessions kept in git-ignored
+  `artifacts/armor-game/`; bugs found go to the armor fork/upstream issue drafts.
+
+---
+
+## Stage 4 — Armada: per-title Armor instead of FEX
+
+**Design (per-title, default unchanged):** add a game-tweaks key under `games.<appid>`:
+`"translator": "armor"` (absent or `"fex"` = today's behavior). Keep it per-title only; no global
+switch initially.
+
+### 4.1 Armada changes (in the `armada/` submodule, branch `armor-translator`, push to
+`geeksville/armada`, PR to `armada-os/armada`)
+- **`system_files/usr/lib/armada/armada_translator.py`** (new, Python 3 stdlib only, unit-testable):
+  - `selected(settings) -> "fex" | "armor"`.
+  - `armor_env(settings, profiles, env)`: translate the selected `fexProfile`/`fexConfig` into
+    Armor env vars (e.g. `default` → Armor `Proven` defaults; `fast` → `ARMOR_TSO=game` or
+    `ARMOR_PROFILE=game`; `compatible` → `ARMOR_TSO=strict`), since Armor does not read
+    `FEX_APP_CONFIG`. Leave user `env` overrides last (as `apply_perf` already does).
+  - `apply_prefix(prefix, armor_dir)`: copy `libarm64ecarmor.dll`/`libwow64armor.dll` into
+    `pfx/drive_c/windows/system32` (from `/usr/share/armada/armor/`, fallback
+    `~/.local/share/armada/armor/`), set the two `Wow64` registry values in `pfx/system.reg`
+    (atomic rewrite with `system.reg.armada-bak`, like `repair_wedged_controller`), and
+    `revert_prefix()` for `"fex"` (only touch the two keys; never touch the game dir).
+- **`system_files/usr/libexec/armada/armada-game-launch`**: call the translator step after
+  `load_fex_contract`/`apply_fex` (still write `FEX_APP_CONFIG` for the `fex` case), before
+  `apply_perf`. Works for both `armada-game-launch` direct use and Steam launch options.
+- **Linux-ELF games** (stretch, only if Stage 3 uses that path): an `armor-compat-tool` equivalent
+  to `common/FEX-Emu/fex-compat-tool`, or a wrapper that swaps the FEX binary inside it; requires
+  the rootfs and runtime packaging. Defer until Stage 3 says it is worth it.
+- **Packaging**: new Armada package `packages/armor/` (`armor.spec` + `build.sh` in the builder
+  container with rustup 1.99.1 + clang/llvm, following `packages/fex/fex-emu.spec` layout) that
+  installs the three artifacts under `/usr/share/armada/armor/`. For odin3 testing first:
+  manual copy into `~/.local/share/armada/armor/` and a user copy of the modified
+  `armada-game-launch` (e.g. via a launch plugin wrapper or a Steam launch option pointing at
+  `~/armada-dev/armada-game-launch %command%`), then build/install the RPM if possible.
+- **Decky UI (`armada-control`)**: add an "x86 translator: FEX | Armor" selector in
+  `src/tabs/Compatibility.tsx` (next to the FEX profile knobs), types/`config.py` labels,
+  `test/gameSettings.test.ts` coverage; keep `fexProfile` knobs visible for FEX and map them to
+  Armor env where applicable.
+- **Docs**: Armada game-tweaks docs and this repo's memory bank.
+
+### 4.2 Testing & acceptance
+- odin3: pick a Windows title that works under FEX; set `translator: armor`; launch from Game Mode
+  through the normal `armada-game-launch` path; verify `libarm64ecarmor.dll` is loaded (maps/stats),
+  game plays, saves intact; switch back to `fex`, verify FEX DLLs are loaded again and the prefix
+  registry keys are restored; verify Steam "verify integrity" is a no-op (we only add DLLs in the
+  prefix, never touch `steamapps/common`).
+- Python tests in `armada` (`tests/` pattern for `armada_game_tweaks.py` etc.) for the translator
+  module; `tools/check-no-pii.sh`; submodule branch + PR.
+
+---
+
+## Cross-cutting conventions
+- Plans in `doc/plans/` (this file), writeups in `doc/reports/`, artifacts git-ignored under
+  `artifacts/` (`artifacts/armor-build/`, `artifacts/armor-game/`), throw-away scripts in
+  `tools/scratch/` with an index entry.
+- Submodule work: local branch (`odin3` in `armor/`; `armor-translator` in `armada/`), push to the
+  fork (`geeksville/*`), PR upstream only when asked. Keep the superproject gitlinks updated.
+- Device work follows `target-container-build`: logs in `$HOME`, `:Z` on podman mounts, big data
+  out of `/tmp`, detached builds polled.
+- Never install packages on the host; the devcontainer may `sudo apt-get install -y` throw-away
+  tools (e.g. clang/llvm) for this work.
+- PII guard before every commit; terse lowercase commit subjects.
+
+## Decision points (confirm with user as we go)
+1. After Stage 1: proceed to Stage 2 (benchmarks) — yes/no.
+2. Stage 2: final benchmark set and whether to also run Wine-path (Proton) compute benchmarks, not
+   just `armor-linux`.
+3. Stage 3: which title/depot path (Terraria if Machlator runs it, else Thronefall/Valheim and
+   Windows path vs Linux path).
+4. Stage 4: land as Armada PR or keep local; whether the Decky UI change is in scope.
+
+## Risks
+| Risk | Mitigation |
+| --- | --- |
+| Clang/LLVM needed for ARM64EC DLL build/checks; could fail on the container's clang | Worked on Ubuntu 24.04 clang (see Stage 1 results); Fedora 44 podman is the fallback |
+| Terraria under Machlator (FNA/OpenGL/Mono) may not run | Quick feasibility launch first; fall back to Thronefall/Valheim/Stray |
+| Switching a title's Steam depot loses the macOS install | Back up `.app` dir or rely on Steam reinstall on switch-back; do it only with user confirmation |
+| FEX/Steam runtime + `armor-linux` integration is not trivial (pressure-vessel under arm64) | Prefer the Windows/Proton path where Armor is a drop-in Wine CPU DLL; read `fex-compat-tool` before attempting Linux games |
+| Emulator settings mismatch (FEX default relaxed vector/memcpy vs Armor Proven) | Measure both Armor `proven` and `game`/`strict`; use Armor's matched-benchmark parity rules; document |
+| Thermal throttling / power profile skews benchmarks | Fixed power profile + temps/cooling recorded; interleaved ABBA; short runs; Prime-core pinning (cpu6/7 `cpu_capacity` 1024) |
+| `perf_event_open` PMU unavailable in some kernel/container configs | Wrapper reports `null` cycles and falls back to `task-clock` ns; still record instructions if available |
+| Armor x87 = f64 and other limits | Only games/tools that don't need f80 precision; document per game |
+| Armada image is immutable (rpm-ostree) | Test with user-space overrides first; package/RPM change lands upstream via `armada/` PR |
+
+
+
+
