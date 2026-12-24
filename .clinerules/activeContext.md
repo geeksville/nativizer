@@ -95,6 +95,8 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
 
 ## Recent Changes
 
+- 2026-12-24: **Benchmarking skill expanded with Class B/C tooling and PMU lessons.** `.clinerules/skills/benchmarking/SKILL.md` now documents three classes — A interactive Steam game (`nativizer --measure` + `compare.py`), B headless CLI compute (`armor/benchmarks/`: `tools/fetch.sh`, `run.py`, `analyze.py`, `benchwrap`; CoreMark/Dhrystone/zstd/primesieve/STREAM/c-ray), C deterministic Factorio simulation (`tools/factorio_bench.py`: `fex` / `armor:proven|game|strict` / `machlator` / `native`, factoriobench map, checksum gate, registry DLL switching) — plus cross-engine comparison rules (same binary/checksum, TSO parity, warm vs cold translator, Performance profile + thermal drift) and PMU interpretation lessons (`itlb_walk`/`l1i_refill` aren't proxies for cycles; split `br_immed_retired`/`br_return_retired`/indirect; not-taken branches cost 0 fetch bubbles; taken branches/BTB footprint drive `stall_frontend`). `doc/benchmarks.md` gained Class B/C summary tables (Armor vs FEX compute suite; Factorio machlator/native/fex/armor) and record-format rules; `perf-capture` skill cross-references updated.
+
 - 2026-12-24 (later): **Factorio (`427520`, macOS arm64 2.1.28 `space-age`) now launches, decodes all 8,808 sprites, and runs at 60 FPS under Machlator on `odin3`; upstream PR opened: [K1rAQu/Machlator#155](https://github.com/K1rAQu/Machlator/pull/155).**
   - Six game-agnostic patches exported to `mac-experiment/patches/common/fixes/0001`–`0006` and pushed to `geeksville/Machlator:pr-factorio` (`e383cf9`, based on upstream `8db20c3`, standalone build 143/143 with 0 warnings in touched files):
     - `0001` (`1b4481c`): Vulkan/Metal GPU allocation guard (`alloc_guard.hpp`, `vk_context.{hpp,cpp}`, `metal_runtime_mem_resources.inl`, `alloc_guard_test.cpp`) — refuses allocations past device limits or RAM headroom (trimming once before refusing), preventing handheld OOM kills.
@@ -1042,9 +1044,16 @@ toolchain. Build/run instructions: `doc/plans/build-and-test.md`.
   reimplemented or a stub made faithful; `probes/NetworkingProbe.java` is the
   reference "targeted probe" pattern.
 - **Benchmarks are recorded, not remembered**: `.clinerules/skills/benchmarking/`
-  defines the native-vs-FEX procedure and `doc/benchmarks.md` is the single
-  record (game → device → dated entry). Use `just compare-reports` for the
-  tables; only deltas above the skill's thresholds count.
+  defines the three comparison classes — A: interactive Steam game
+  (`nativizer` swap vs FEX, `compare.py`), B: headless CLI compute
+  (`armor/benchmarks/`: CoreMark/Dhrystone/zstd/primesieve/STREAM/c-ray, FEX vs
+  Armor vs native), C: Factorio headless simulation (`tools/factorio_bench.py`:
+  FEX / Armor `proven|game` / Machlator / native ARM64, factoriobench map +
+  checksum) — plus PMU interpretation rules (do not rank by `itlb_walk`/
+  `l1i_refill`; use `stall_frontend`, `br_*`, cycles/instr) and
+  `doc/benchmarks.md` is the single record (benchmark → device → dated entry).
+  Use `just compare-reports` for Class A tables; only deltas above the skill's
+  thresholds count.
 - **System-library work on the target is a skill**: `.clinerules/skills/target-container-build/`
   covers building/patching/sanitising a driver or runtime library in a **Fedora
   podman container on the device** (the target has no compiler and no gdb, `/usr` is

@@ -17,7 +17,9 @@ scene, then pull the data locally and write a bottleneck report.
 
 Not this skill:
 
-- `benchmarking` — native-vs-FEX A/B numbers recorded in `doc/benchmarks.md`.
+- `benchmarking` — A/B numbers recorded in `doc/benchmarks.md`: Class A
+  native-vs-FEX Steam game reports, Class B C compute suite
+  (`armor/benchmarks/`), and Class C Factorio CLI (`tools/factorio_bench.py`).
 - `debug-stacked-runtimes` — attributing a crash/hang to a layer.
 - The Valheim overlay case matrix (`tools/scratch/overlay_stage3_collect.py`,
   `overlay_bench.py`) — keep those for the MangoHud/DPU experiments in
@@ -374,9 +376,10 @@ Combine the GPU fraction with CPU cores (`game.cpu_cores`, top threads):
   environment-filtered data plus device logs (`dmesg`, journal, Steam logs).
   Do not paste raw log excerpts into tracked docs without applying
   `.clinerules/privacy-rules.md`; redact paths/usernames/IDs as needed.
-- **Do not use a single snapshot as a benchmark A/B.** For native-vs-FEX A/B
-  numbers use the `benchmarking` skill and record in `doc/benchmarks.md`;
-  `perf-capture` is for attribution and deep dumps.
+- **Do not use a single snapshot as a benchmark A/B.** For A/B numbers (Class A
+  native-vs-FEX game, Class B C compute suite, Class C Factorio) use the
+  `benchmarking` skill and record in `doc/benchmarks.md`; `perf-capture` is for
+  attribution and deep dumps.
 - **`--wait-to-capture` reads evdev, it does not inject.** The helper only waits
   on readable gamepad nodes (`/dev/input/event12` `Microsoft X-Box 360 pad 0` on
   `odin3`); the built-in physical `AYN Odin3 Gamepad` (`event5`) is root-only,

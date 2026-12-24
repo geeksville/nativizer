@@ -1,18 +1,38 @@
 ---
 name: benchmarking
-description: Benchmark a Steam game wrapped by nativizer on an ARM64 target and maintain doc/benchmarks.md. Use when asked to "benchmark <game> on <device>" (optionally with a per-run duration), or when a native-vs-FEX performance comparison is needed. Runs the game once natively and once through the legacy Intel/FEX path, captures the measurement report of each run, and records only the significant differences grouped by game and device.
+description: Benchmark games and translators on an ARM64 target (nativizer native swap vs FEX, plus headless FEX vs Armor vs Machlator vs native ARM64 comparisons) and maintain doc/benchmarks.md. Use when asked to "benchmark <game> on <device>", to compare FEX vs native vs Machlator/Armor, or to run the Factorio CLI benchmark or the C (`armor/benchmarks/`) compute suite.
 ---
 
 # Benchmarking skill
 
-Turn one request — *"benchmark Necesse on the frame, 10 min each"* — into two
-measured runs, validated reports, and an updated `doc/benchmarks.md`.
+Turn a benchmarking request into measured runs, validated reports, and an
+updated `doc/benchmarks.md`.
 
-The comparison is always **native ARM64 runtime (swap) vs. legacy Intel runtime
+There are **three kinds of comparison** in this repo; pick the right one before
+running anything:
+
+| Class | Question | Tools | Output |
+| --- | --- | --- | --- |
+| **A — Interactive Steam game** (below) | Does `nativizer`'s native ARM64 runtime swap beat the depot's FEX runtime on the same game? | `nativizer --measure [--observe]`, `scripts/compare.py`, Steam Game Mode | `last-report.json` → `doc/benchmarks.md` |
+| **B — Headless CLI compute** | Is one x86→ARM translator (FEX vs Armor `armor-linux`) faster on the same static x86-64 C binaries, and how close to native ARM64? | `armor/benchmarks/` (`tools/fetch.sh`, `run.py`, `analyze.py`, `wrap/benchwrap.c`) | `raw.jsonl` + `report.md` → referenced in `doc/benchmarks.md` |
+| **C — Deterministic game simulation** | FEX vs Armor vs Machlator (macOS arm64 depot) vs native Linux ARM64 on a reproducible game benchmark | `tools/factorio_bench.py` (Factorio `--benchmark`, factoriobench map) | `raw.jsonl`, `meta.json`, `report.md` → referenced in `doc/benchmarks.md` |
+
+`tools/perf_capture.py` (the `perf-capture` skill) is **not** a benchmark: it
+snapshots an interactive game to attribute bottlenecks (gamescope/DRM/DPU/Mesa).
+Use it for *why*, and the tools here for *how much*.
+
+**Class A** compares two runs of `nativizer` itself (native ARM64 runtime swap
+vs. legacy x86 runtime under FEX), both wrapped by `nativizer` so the
+measurement sampler is identical. **Classes B and C** compare engines/translators
+directly at the CLI, with benchwrap/PMU metrics and result checksums.
+
+## Class A — Interactive Steam game (`nativizer` swap vs FEX)
+
+The comparison is **native ARM64 runtime (swap) vs. legacy Intel runtime
 (observation, i.e. the depot's x86 JVM, under FEX)**. Both runs are wrapped by
 `nativizer` so the measurement sampler is identical.
 
-## Inputs
+### Inputs
 
 | Input | Default | Notes |
 | --- | --- | --- |
@@ -276,6 +296,222 @@ Rules for the document:
 - Keep raw reports under `artifacts/benchmarks/<appid>/<device>/<mode>/`
   (git-ignored) and reference the path.
 
+## Class B — Headless CLI compute (`armor/benchmarks/`)
+
+For **translator vs translator vs native** on identical static x86-64 binaries.
+All scripts live in the `armor` submodule (`armor/benchmarks/`, branch
+`odin3-benchmarks`); see `armor/benchmarks/README.md` for the full matrix.
+
+| Name | Workload | Built-in check |
+| --- | --- | --- |
+| `coremark` | EEMBC CoreMark 1.01, 10,000 iterations, seeds `0x0 0x0 0x66` | Known CRC lines |
+| `dhrystone` | Dhrystone 2.1, 20 M passes on stdin | Known final values |
+| `zstd` | zstd 1.5.6 `-b3 -i1` on a deterministic 1 MiB corpus | Ratio; compare **compress MB/s**, not wall (`-i1` fixes wall ≥ 1 s) |
+| `primesieve` | primesieve 13.0, π(1e10), 1 thread | `Primes: 455052511` |
+| `stream` | STREAM, 8 M-element arrays × 10 iters | “Solution Validates”, Triad MB/s |
+| `cray-1t`, `cray-8t` | c-ray 0.6.2 path tracer, 320×240, 5 spp, 5 bounces, 1 and 8 threads | Exit status + `Render finished` (PNG is nondeterministic) |
+
+### Steps (device has no compiler)
+
+1. On the workstation/devcontainer: `armor/benchmarks/tools/fetch.sh` (downloads and
+   builds pinned `bin/x86_64/*`, `bin/arm64/*` native references, and
+   `bin/arm64/benchwrap`).
+2. Copy `benchmarks/{bin,tools,run.py,analyze.py}` to the device (e.g.
+   `~/armor/bench/`), and build/install `armor-linux` (`tools/armor-build.sh`) to
+   `~/armor/bin/armor-linux`.
+3. On the device (Performance profile for peak throughput; restore Balanced):
+   ```sh
+   armada-power profile performance
+   cd ~/armor/bench
+   python3 run.py --bench-dir . --out results/odin3-$(date +%Y%m%d)/raw.jsonl \
+       --pairs 5 --warmups 1 --cpu 6 --engines fex,armor
+   python3 analyze.py results/odin3-YYYYMMDD/raw.jsonl
+   armada-power profile balanced
+   ```
+   - `--engines fex,armor,native` adds the native ARM64 upper-bound reference.
+   - `--armor-tso proven` (default) / `game` (FEX-relaxed parity for vector/REP) /
+     `strict`; FEX runs its Armada shipped defaults (which relax vector/REP TSO).
+     State the TSO mode — it changes STREAM-like results.
+   - `--cpu 6` pins single-thread benchmarks to a Prime core (Odin 3: cpu6/cpu7
+     `cpu_capacity` 1024, cpu0–5 836); `cray-8t` runs unpinned.
+   - `--warmups 1` discards one JIT/code-cache warmup per engine/benchmark.
+   - Default is a **cold translator** (no `.armorcache`/no FEX disk cache);
+     startup and translation are inside `wall_ns`. For warm-cache runs set
+     `ARMOR_LINUX_CACHE=<dir>` and say so.
+   - `benchwrap` reports `wall_ns` (monotonic), `user_ns`/`sys_ns` (`wait4`),
+     `maxrss_kb` (`ru_maxrss`), `cycles` and `instructions` (`perf_event_open`,
+     `inherit=1`, `exclude_kernel=1`; `null` if unavailable). It includes process
+     startup when the translator is cold.
+4. Keep `raw.jsonl`, `meta.json` (uname, binary SHA-256s, pin CPU, TSO, tool
+   hashes), `report.md`, `tool-sha256.txt` / `build-info.json` under
+   `results/odin3-YYYYMMDD/` (committed per suite conventions).
+
+### Reading the result
+
+- Compare **paired medians** (AB/BA pairs cancel drift); report both best and
+  median and check `hw` (`temp_c`, `cooling2_state`) — the Odin 3 reaches 91 °C
+  in long suites.
+- **Short workloads are startup-dominated**: c-ray 8t on the 5-sample scene
+  spent ~200 ms in translator startup/`sys_ns` on a 77 ms render (cold); on a
+  40-sample scene Armor's steady-state 8t render beat FEX 1.71–2.02×
+  (`376`/`318` vs `643 ms`). Increase workload or repeats and separate steady
+  state from `sys_ns`.
+- `zstd -i1` wall is fixed by design; compare its printed MB/s.
+- STREAM is DRAM-bandwidth bound: check Triad GB/s is tied before blaming TSO;
+  remaining wall delta can be `sys_ns` (Armor `armor-linux` startup was
+  74–84 ms vs FEX 36 ms on STREAM).
+
+## Class C — Deterministic game simulation (`tools/factorio_bench.py`)
+
+Factorio's built-in headless `--benchmark` on the community factoriobench map
+`flame_Sla 10k - 10x1000spm Belt Module`
+(`4c5f65003d84370f16d6950f639be1d6f92984f24c0240de6335d3e161705504`,
+13,362,251 B, SHA-256 = filename; auto-downloaded and verified). Runs on the
+device (default paths assume `odin3`).
+
+### Engines (`--engines`)
+
+| Spec | Meaning |
+| --- | --- |
+| `fex` | Stock `armada-proton` Windows x64 prefix: `HKLM\Software\Microsoft\Wow64\amd64` = `libarm64ecfex.dll`, `x86` = `libwow64fex.dll` |
+| `armor:proven` / `armor:game` / `armor:strict` (`armor` = proven) | Copies `libarm64ecarmor.dll` + `libwow64armor.dll` into `pfx/drive_c/windows/system32` and switches `Wow64\amd64\|x86` to `libarm64ecarmor.dll` / `libwow64armor.dll`; passes `ARMOR_TSO=<mode>` |
+| `machlator` | Steam **macOS arm64** depot `factorio.app/Contents/MacOS/factorio` under `machlator-dev` (`--data <tmp> --log /dev/null`, `DISPLAY=:0`, `DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1`) |
+| `native` | Official **Linux ARM64 headless** Factorio (`~/armor-game/factorio/native/factorio/bin/arm64/factorio`) |
+
+The harness backs up `system.reg` once (`system.reg.factorio-bench.orig`), sets
+and verifies the registry switch, copies/removes the Armor DLLs, watches
+`/proc/<pid>/maps` to confirm the mapped DLL (`has_armor_dll`/`has_fex_dll`), and
+restores stock FEX on exit. Nothing inside the Steam game directory is modified.
+
+### Running (Performance profile; restore Balanced)
+
+```sh
+armada-power profile performance
+python3 ~/armor-game/factorio/factorio_bench.py \
+    --engines fex,armor:proven,armor:game --blocks 3 --ticks 1000 --runs 5 --keep-logs
+# macOS arm64 via Machlator vs official Linux arm64 headless:
+python3 ~/armor-game/factorio/factorio_bench.py \
+    --engines native,machlator --blocks 3 --ticks 1000 --runs 5 --keep-logs \
+    --out work/stage4-raw.jsonl --meta work/stage4-meta.json --report work/stage4-report.md
+armada-power profile balanced
+```
+
+- `--probe` is a short smoke (`100 ticks, 1 run, 1 block`) — always probe first.
+- Default work dir `~/armor-game/factorio/` holds the save, `armor-dlls/`,
+  `work/`, and default `--benchwrap ~/armor/bench/bin/arm64/benchwrap`.
+  `--factorio`, `--factorio-macos`, `--factorio-native`, `--machlator`,
+  `--proton`, `--compat-data` (`.../compatdata/427520`), `--steam-client`,
+  `--armor-dlls`, `--save` override paths.
+- Passes `--mod-directory <empty tmp> --benchmark <save> --benchmark-ticks N
+  --benchmark-runs R --benchmark-verbose all --benchmark-sanitize`; deletes temp
+  mod dirs afterwards.
+- Each batch is wrapped by `benchwrap` (`--label <engine> --output <log> --`),
+  giving wall/rusage/cycles/instructions/peak RSS for the batch process;
+  Factorio's `Performed N updates in X ms` lines give tick times.
+  **UPS = ticks × 1000 / best_ms** (factoriobench schema 4; medians reported
+  too). AB/BA blocks alternate engine order; `meta.json` records uname, version
+  line, Factorio/machlator/native/armor DLL SHA-256s, per-batch `hw` (temp,
+  `cooling2_state`).
+- Correctness gate: every run prints `checksum: <n>` (`--benchmark-sanitize`);
+  all runs/engines must share the same checksum (this map: `3032546987`). `ok`
+  requires exit 0 and exactly `--runs` runs.
+
+### Pitfalls learned on Odin 3
+
+- `proton run` routes through `steam.exe` and **drops Factorio's stdout** — use
+  `proton runinprefix`.
+- Machlator mirrors guest stdout to `[I/MLR_STDIO]`/`[W/MLR_*]` lines; the
+  harness filters those so each `Performed ...` is counted once, and passes
+  `--log /dev/null` to avoid per-printf log cost.
+- Armor DLL switching must go through the **prefix registry keys**
+  (`Wow64\amd64` and `Wow64\x86` via `reg.exe /reg:64`), not only file copies;
+  verify via `/proc/<pid>/maps` and `armor: stats` (with `ARMOR_STATS=1`).
+- Cross-platform ratios (macOS/Windows vs Linux) include compiler/library/ISA
+  differences, not only translator overhead — native ARM64 and Machlator both
+  execute ~3× fewer instructions than Wine + FEX/Armor.
+- Batch `cycles`/`instructions`/RSS cover the whole process (load + all runs),
+  not just the measured tick windows; per-run numbers come from Factorio's own
+  `avg/min/max`.
+- Keep raw writes in git-ignored `artifacts/armor-game/factorio/…`; reference
+  raw + `report.md` in `doc/benchmarks.md`.
+
+## Comparing across engines (FEX / Armor / Machlator / native ARM64)
+
+Rules that apply whenever more than two of these are in one table:
+
+1. **Same artifact where required**: FEX vs Armor must run the *same* Windows x64
+   `factorio.exe` (same build, same checksum); `native` and `machlator` are
+   necessarily different builds (Linux ARM64 headless / macOS arm64) — label
+   binary + SHA-256 and never attribute cross-platform deltas purely to ISA.
+2. **Same workload, scene/save, checksum**: same `--benchmark` save/ticks/runs,
+   same `--mod-directory` isolation, same settings; every run must print the same
+   simulation checksum. Any `ok:false`/checksum mismatch run is excluded.
+3. **Same power profile and thermal state**: run the whole matrix on Performance
+   (or Balanced) and restore afterwards; record max temp and `cooling2_state`;
+   use AB/BA blocks + medians to cancel thermal drift (the Odin 3 throttles).
+4. **Warm vs cold translator is a separate experiment**: Armor `.armorcache` cold
+   compile vs warm cache changes `compile_ms`/startup (~5.2 s vs ~0.15 s); FEX
+   may also cache. `ARMOR_CACHE=0` / fresh cache dir = cold; state which was used
+   and never mix warm and cold in one comparison.
+5. **TSO parity**: Armada's FEX defaults relax vector/`REP` TSO; Armor `proven`
+   keeps them ordered. Include `armor:game` (or `--armor-tso game`) for
+   like-for-like parity when diagnosing memory-ordering sensitive benchmarks
+   (STREAM), and record each engine's `ARMOR_TSO`/`FEX_*` settings.
+6. **Report best AND median, and paired deltas**: for Factorio report UPS
+   best/median, wall, cycles, instructions, peak RSS, checksum per engine; for
+   CLI report paired median deltas (wall/cycles/instr/RSS) plus the benchmark's
+   own metric. Show per-block data when a block was an outlier.
+7. **Baseline column is explicit**: mark the baseline (`fex` for x86-64
+   translators, `native` whenever available); compute `%` vs baseline, never
+   mix relative and absolute numbers in one column.
+
+## PMU / microarchitectural diagnostics (Odin 3 / Oryon, ARMv8 PMUv3)
+
+`perf` is **not installed** on odin3. Use `benchwrap`
+(`armor/benchmarks/wrap/benchwrap.c`) or a tiny static aarch64 C wrapper built on
+the devcontainer (`aarch64-linux-gnu-gcc -O2 -static`) using `perf_event_open`:
+
+- `type = PERF_TYPE_HARDWARE` (`0`): `PERF_COUNT_HW_CPU_CYCLES` (0),
+  `PERF_COUNT_HW_INSTRUCTIONS` (1).
+- `type = 10` (armv8_pmuv3), raw `config` from
+  `/sys/bus/event_source/devices/armv8_pmuv3*/events/<name>`:
+  - `br_retired=0x0021`, `br_immed_retired=0x000d` (direct/conditional),
+    `br_return_retired=0x000e`, `br_mis_pred_retired=0x0022`
+  - `stall_frontend=0x0023`, `stall_backend=0x0024`,
+    `stall_slot_frontend=0x003e`
+  - `l1i_cache_refill=0x0001`, `l1i_cache_lmiss=0x4006`,
+    `l1d_cache_refill=0x0003`, `l2d_cache_refill=0x0017`,
+    `l1i_tlb_refill=0x0002`, `l1d_tlb_refill=0x0005`,
+    `itlb_walk=0x0035`, `dtlb_walk=0x0034`
+- Open with `disabled=1`, `exclude_kernel=1`, `exclude_hv=1`, `inherit=1`,
+  `enable_on_exec=1`; fork/exec the benchmark, wait, then `read()` each fd.
+
+**Interpretation lessons (avoid the false leads we hit):**
+- **Do not treat `itlb_walk` or `l1i_refill` as a proxy for stall cycles.** On
+  Oryon, 3× `itlb_walk` (+1.18 B) cost only ~1.2 cycles/walk in `stall_frontend`
+  (likely speculative/prefetch walks), and +30 % `l1i_refill` produced zero
+  `stall_frontend` change. `stall_frontend` tracks **taken branches + BTB
+  capacity/fetch redirects**.
+- Split branches: `br_immed_retired` vs `br_return_retired` vs derived
+  non-return indirect (`br_retired − br_immed − br_return`) and
+  `br_mis_pred_retired`. In Armor vs FEX Factorio, Armor executed 67 % fewer
+  non-return indirect jumps and 4.9 % fewer mispredictions, but +16.8 B
+  direct/conditional branches; the frontend gap (+21.3 G `stall_fe`) came from
+  extra **taken** branches/BTB footprint.
+- A predicted **not-taken** conditional branch costs ~0 fetch bubbles (removing
+  4 B of them cut instructions/branches but moved no cycles); removing a **taken**
+  branch (e.g. `cont: b next_region` after every guest `CALL`) or shrinking the
+  hot/code footprint is what can move `stall_fe`.
+- **Falsify first with a short probe** (`--probe`, `5–50 ticks`, `ARMOR_CACHE=0`,
+  single build/engine) before investing days in a change; keep control builds
+  (`nosplit`, inline/no-inline) in the same session under one power profile.
+- Translator telemetry: `ARMOR_STATS=1` (compiles, `disk_loaded`, `compile_ms`,
+  `hot_kb`, `cold_kb`, unlinks/SMC), `ARMOR_SAMPLE_RIP=1` (top guest RIPs),
+  `ARMOR_CACHE=0`, `ARMOR_THP=0/1`, `ARMOR_SHIM_QUIET=0`; `/proc/<pid>/smaps`
+  shows the JIT RWX arena and `AnonHugePages`.
+- PMU counters include the whole batch process (translator startup + all runs).
+  For per-tick attribution use Factorio's own `avg/min/max` or a warm cache.
+
 ## Pitfalls
 
 - **`game-run` has no FPS on gamescope devices** (no focus). Use the Steam
@@ -300,16 +536,58 @@ Rules for the document:
   the run was cut short (timeout/crash) — discard it.
 - **AVG only**: `compare.py` uses averages. For 1 % lows / stutter use the CSV
   (`last.csv`) separately; say so if the user asks about frame pacing.
+- **Headless CLI (Class B) cold-start vs steady state**: a cold translator
+  includes process start-up/JIT in `wall_ns` and `cycles`/`instructions`; very
+  short runs (e.g. c-ray 8t at 5 spp) can be dominated by `sys_ns`/compile time
+  rather than render speed. Use warmups/repeats, a bigger workload, and separate
+  steady state from startup. Do not compare a warm `.armorcache`/
+  `ARMOR_LINUX_CACHE` run against a cold FEX run (or vice versa).
+- **Headless CLI TSO parity**: Armada's FEX defaults relax vector/`REP` TSO;
+  Armor `ARMOR_TSO=proven` does not. Run `--armor-tso game` (or include it) for
+  like-for-like STREAM/memcpy comparisons and record the setting.
+- **`zstd -i1` wall time is fixed by design**: compare its printed MB/s, not
+  `wall_ns`; `c-ray`/`STREAM` checks are exit/known-output based (PNG
+  nondeterministic).
+- **Factorio (Class C) launcher traps**: `proton run` drops Factorio's stdout —
+  always `proton runinprefix`. Machlator needs `--log /dev/null`, `DISPLAY=:0`,
+  `XDG_RUNTIME_DIR` and `DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1`, and its
+  `[I/MLR_*]`/`[W/MLR_*]` stderr copies must be filtered so each `Performed`
+  line is counted once.
+- **Factorio (Class C) prefix switch**: switching `libarm64ecfex.dll` ↔
+  `libarm64ecarmor.dll` must update both `HKLM\Software\Microsoft\Wow64\amd64`
+  and `...\x86` via `reg.exe /reg:64` **and** copy the DLL pair into
+  `pfx/drive_c/windows/system32`. Confirm via `/proc/<pid>/maps`
+  (`has_armor_dll`/`has_fex_dll`), back up `system.reg` first, and restore stock
+  FEX on exit. Keep `--mod-directory` an empty temp dir and require the identical
+  `checksum:` on every run.
+- **Cross-engine fairness**: FEX vs Armor must use the same Windows binary/build;
+  `machlator`/`native` are different OS/ISA builds, so label binary + SHA-256 and
+  don't assign cross-platform deltas to the translator alone. Always restore the
+  device to Balanced and clean temp dirs/caches/DLL copies afterwards.
+- **PMU false leads**: do not rank fixes by `itlb_walk`/`l1i_refill` alone — use
+  `stall_frontend`, `br_retired`, `br_immed_retired`, `br_return_retired`,
+  `br_mis_pred_retired`, cycles/instructions and checksum-gated wall time.
 
 ## Checklist
 
-- [ ] Game, device, duration (default 300 s) and warm-up (30 s) confirmed.
-- [ ] `target.sh check` + fingerprint (`decision=swap`, `steamworks_lib_kind=override`).
-- [ ] Stale crash logs removed, no game running, update pending noted.
-- [ ] Native run captured (swap), legacy run captured (observe) — same route,
-      same scene, same duration.
-- [ ] Reports validated (`complete`, samples, mode, fallback, FPS source,
-      power basis).
-- [ ] `compare.py` output pasted into `doc/benchmarks.md` under game → device,
+- [ ] Class chosen (A interactive / B CLI compute / C Factorio simulation);
+      inputs (game/tool, device, duration/ticks/runs/blocks) and power profile confirmed.
+- [ ] Class A: `target.sh check` + fingerprint (`decision=swap`, `steamworks_lib_kind=override`).
+- [ ] Class A: stale crash logs removed, no game running, update pending noted.
+- [ ] Class A: native run captured (swap), legacy run captured (observe) — same route,
+      same scene, same duration; reports validated (`complete`, samples, mode,
+      fallback, FPS source, power basis).
+- [ ] Class B: `armor/benchmarks/tools/fetch.sh` built and copied; `run.py`
+      `--warmups/--pairs/--cpu` and `--engines` (`fex,armor[,native]`) recorded;
+      `ARMOR_TSO`/warm-cache state recorded; `analyze.py` run.
+- [ ] Class C: `tools/factorio_bench.py --probe` passed first; `--blocks/--ticks/
+      --runs/--engines` run (same checksum all runs); prefix verified in
+      `/proc/<pid>/maps` and restored to FEX; `report.md` + `raw.jsonl` saved.
+- [ ] Thermal/power: Performance profile used and Balanced restored; temps and
+      `cooling2_state` checked; AB/BA blocks used for drift.
+- [ ] Class A: `compare.py` output pasted into `doc/benchmarks.md` under game → device,
       with build id, nativizer version and caveats.
-- [ ] Raw reports kept in `artifacts/benchmarks/...` and referenced.
+- [ ] Class B/C: headline table + links to raw `report.md`/`raw.jsonl` recorded in
+      `doc/benchmarks.md` (with binary/runtime + SHA-256s, best/median, RSS, checksum).
+- [ ] Raw reports kept in `artifacts/...` and referenced; temp dirs/DLL copies/
+      `.armorcache` cleaned; device state restored (Balanced, stock FEX prefix).
