@@ -140,6 +140,22 @@ win64, steam)` — confirming our parsing and metric definition match the commun
 single run happened after the power profile was restored to Balanced, hence slower than the
 Performance-profile numbers above; `UPS = ticks*1000/best_ms` is identical to our computation.)
 
+## factoriobench.com submission — native Linux ARM64 (2026-12-24 04:43 UTC)
+
+Submitted the native Linux ARM64 result to factoriobench.com through the unmodified
+`benchmark.sh` (`--factorio ~/armor-game/factorio/native/factorio/bin/arm64/factorio --map
+<save.zip> --ticks 1000 --runs 5 --yes`, Performance profile, clock sampling enabled):
+
+- **Result: 180.281 UPS** — run times `5546.899, 6410.005, 6403.730, 6548.907, 6517.808 ms`
+  (best-of-5); map `4c5f6500…`; `Factorio 2.1.28 (build 88205, linux-arm64, headless)`;
+  CPU `Unknown CPU` (the script reads `/proc/cpuinfo` `model name`, which this kernel does not
+  emit); memory `14.61 GiB`; highest sampled CPU clock `~4090 MHz` (5 samples,
+  `scaling_cur_freq`).
+- Result page: <https://factoriobench.com/result/72f09df0-97ed-4c8a-a82f-36ded8485a75>
+- Log: `artifacts/armor-game/factorio/stage4/native-submit.log`.
+- Consistent with Stage 4's native rows (195.1 UPS best / 167.6 median across 3 blocks; the site
+  records `ticks*1000/best_ms` for one 5-run session).
+
 ## Findings
 
 1. **Native ARM64 execution (Machlator / Linux ARM64) is ~1.66–1.79× faster than FEX** on this
