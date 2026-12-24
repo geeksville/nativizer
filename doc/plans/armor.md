@@ -379,6 +379,54 @@ identical x86-64 code under Wine's ARM64EC layer (armada-proton).
 - Device restored afterwards: power profile Balanced, prefix `system.reg`/`system32` back to stock
   FEX state (from the backup), no changes to `steamapps/common`.
 
+### Stage 3 execution notes (2026-12-24)
+- **`proton run` drops Factorio's stdout** (it launches the game through Wine's `steam.exe` stub);
+  `proton runinprefix <factorio.exe> --version` / `--benchmark ...` runs wine directly and
+  forwards stdout/stderr. All runs use `runinprefix`; `DISPLAY`/`WAYLAND_DISPLAY` are unset and
+  Factorio goes headless (`Running in headless mode`, audio disabled).
+- Factorio reports **`Version: 2.1.28 (build 88205, win64, steam)`** — build `88205` is the
+  Factorio build (the Steam appmanifest `27438880` is the content build). `factorio.exe` sha256
+  `ae13b15a…7fe70f`.
+- The prefix already has `HKLM\Software\Microsoft\Wow64\{amd64,x86,arm}` (`libarm64ecfex.dll`,
+  `libwow64fex.dll`, `wowarmhw.dll`), so the switch is `reg.exe add ... /ve /d
+  libarm64ecarmor.dll` (+ `x86`) via `proton runinprefix`, plus copying the two Armor DLLs into
+  `pfx/drive_c/windows/system32`; fex = restore those two values and remove the Armor DLLs.
+  `system.reg` is backed up once as `system.reg.factorio-bench.orig`; state is restored to FEX on
+  exit. 4 Wine `reg.exe` calls per switch ≈ 8–12 s.
+- Engine identity verified from the guest's `/proc/<pid>/maps`: `libarm64ecfex.dll` for FEX,
+  `libarm64ecarmor.dll` for Armor (never both); checksum matched across engines for a given tick
+  count (100 ticks `4238788763`, 1000 ticks `3032546987`).
+- 100-tick single-run probe: FEX 76.7 UPS vs Armor-proven 47.4 UPS (1 s measurement window is
+  dominated by cold translation). 1000-tick single run: FEX 117.8 vs Armor-proven 98.2 UPS.
+  A 5-run FEX batch takes ~94 s wall (≈14 s load + 5 × (8.5 s measured + map reset)).
+- Harness: `tools/factorio_bench.py` (device copy `~/armor-game/factorio/`), save in
+  `~/armor-game/factorio/4c5f…zip`, DLLs in `~/armor-game/factorio/armor-dlls/`, benchwrap from
+  `~/armor/bench/bin/arm64/benchwrap`.
+
+### Stage 3 results (2026-12-24)
+Full writeup: **`doc/reports/odin3-armor-factorio.md`**. 3 AB/BA blocks × 3 engines (`fex`,
+`armor:proven`, `armor:game`) × 5 runs × 1000 ticks on the factoriobench map, Windows depot under
+armada-proton (Performance profile; prefix restored to FEX and Balanced profile restored
+afterwards); 27 measured runs, all `--benchmark-sanitize` passed, identical checksum `3032546987`:
+
+| engine | UPS best (median of blocks) | vs FEX | tick avg ms | cycles G | instr G | RSS MB |
+|---|---:|---:|---:|---:|---:|---:|
+| fex | 117.6 | — | 8.60 | 339.8 | 739.0 | 2123 |
+| armor-proven | 98.3 | −16.6 % | 10.40 | 363.4 | 744.5 | 2178 |
+| armor-game | 91.0 | −22.7 % | 11.18 | 370.6 | 777.4 | 2178 |
+
+**Verdict:** on Factorio, FEX beats Armor by ~17 % UPS (per-block −16.6 / −24.4 / −16.4 %; block 1
+had one 398 ms Armor tick hitch), and Armor's relaxed TSO (`game`) is worse. Armor executes almost
+the same instructions (+0.8 %) at lower IPC (+6–9 % batch cycles, +21 % tick time), peak RSS
++2.5 %. Correctness identical. This is the opposite of Stage 2's scalar CLI wins. Factorio
+`--benchmark` is headless (no graphics); factoriobench's own `benchmark.sh` cross-check (FEX, 1
+run, Balanced profile) produced 86.9 UPS with matching format/metrics. Harness
+`tools/factorio_bench.py`; raw data `artifacts/armor-game/factorio/`.
+
+Next: Stage 4 (optional: Factorio vs Machlator — needs the macOS depot re-download) or Stage 5
+(Armada per-title `translator: "armor"`); note the Stage 3 result is a negative one for Armor's
+Wine ARM64EC path on this workload.
+
 ---
 
 ## Stage 4 (later) — Factorio vs Machlator (macOS arm64 build)
