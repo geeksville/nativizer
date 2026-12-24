@@ -199,7 +199,21 @@ Ordered strictly by **expected impact / engineering effort** based on our PMU an
     1. **`inline_ras_ret` double branch (`lower.rs:15024, 15034`):** emits BOTH `cbnz x9, slow` (4.58 B) AND `cbz lr, slow` (4.58 B) = **9.16 B** `br_immed` branches. The second `cbz lr, slow` exists only to guard slot-0 `{RAS_EMPTY, 0}` on X64; initializing slot 0's host pointer to a 2-instruction `ras_underflow` stub (`add x23, x23, #16; b glue.ret`) eliminates **4.58 B branches** (27% of the surplus) with zero soundness loss!
     2. **`CALL` continuation trampoline (`cont: b next_region`, `lower.rs:12697`):** because Armor ends regions at every `CALL`, every single `ret x30` lands on an unconditional `b next_region` (**~4.3 B** extra taken branches + BTB entries). Continuing regions past `CALL` (or pushing `next_region` directly / leaf inlining) removes both the `cont:` jump and the extra `fp_entry` check on `is_call_cont` (`cache.rs:5365`).
     3. **Per-region prologue checks (`poll_entry` `cbnz` + `fp_entry` `cbz`):** entered on every backward branch/call and every `is_call_cont` / FP transition (**~2–3 B** `br_immed` branches).
-    4. **Out-of-line early side-exits (`lower.rs:3200`):** 2-hop taken branch (`b.cond cold_trap; b next_region`) instead of 1 (**~1 B** extra branches; `sideexit-cold` already confirmed `−2.1 G` `stall_fe` and `−11.2 M` `l1i_refill`).
+- **Tier-1 prototype tested (`odin3-tier1`: drop `cbz lr, slow` via `glue.ras_underflow` sentinel + inline `lower.rs:3200` side-exits; paired ABBA warm-cache Factorio 3×1000 ticks, checksum `3032546987`):**
+
+| Case | Wall (s) | Cycles | Instr | `br_retired` | `br_immed` | `stall_fe` | `l1i_refill` | `hot_kb` / `cold_kb` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `base-warm-1` | 64.83 | 219.3 G | 454.0 G | 71.19 G | 65.83 G | 54.56 G | 178.7 M | 24.0 / 38.9 MiB |
+| `base-warm-2` | 65.21 | 218.8 G | 454.5 G | 71.30 G | 65.91 G | 54.91 G | 179.4 M | 24.0 / 38.9 MiB |
+| `t1-warm-2` | **63.98** (−1.6%) | 219.9 G (+0.4%) | **450.6 G (−0.8%)** | **67.23 G (−4.0 B)** | **61.84 G (−4.0 B)** | 55.98 G (+1.2 G) | **166.9 M (−6.8%)** | 24.9 / 37.9 MiB |
+
+- **Takeaway (why −4.0 B not-taken branches didn't move `stall_fe`):**
+  - Removing `cbz lr, slow` cleanly cut **`4.0 billion` instructions and `4.0 billion` `br_immed` branches** (`65.9 → 61.8 B`) and inlining side-exits cut `l1i_refill` by **−6.8%** (`179 → 167 M`), yet **`stall_fe` did NOT drop** (`54.7 → 56.0 G`) and cycles stayed flat (`219.0 → 219.9 G`)!
+  - Why? **`cbz lr, slow` is a *not-taken* conditional branch** — on Oryon's 8-wide frontend, a predicted *not-taken* branch costs 0 fetch-redirect bubbles! What actually causes `stall_frontend` (`+21.3 G` vs FEX) is **TAKEN branches** (`b` / `bl` / `b.cond` taken / `ret`) — every *taken* branch ends the fetch block and injects a fetch-target bubble (or BTB capacity miss across Armor's `24.0 MiB` hot + `38.9 MiB` cold = `63 MiB` working set vs FEX's `26 MiB`).
+  - That narrows the **only** changes that can actually close the `+21.3 G` `stall_fe` gap to things that eliminate **taken** branches and shrink the total executed code footprint:
+    1. **Eliminate the `cont: b next_region` taken branch after every `CALL`** (`~4.3 B` *taken* unconditional branches + 4.3 B extra BTB redirects + `is_call_cont` prologue entry) by compiling regions past direct `CALL`s or inlining small leaf callees.
+    2. **Eliminate `poll_entry` / `fp_entry` prologue overhead** (`40–56 B/region × 119k = 5.5 MiB` of dead/rare bytes inside the hot L1I/BTB stream) and shrink total translated code (`63 MiB → ~26–30 MiB` like FEX) via larger multi-block / multi-call regions.
+  - Note: both of those are multi-day structural compiler changes in `armor-core` / `armor-runtime` (not small peepholes). Reverted `odin3-tier1` cleanly; keep the `ras_underflow` idea as a clean `-1 insn / -1 branch` cleanup whenever touching `inline_ras_ret`, but don't expect it to move Factorio UPS on its own.
 
 ### Priority 2 — Shrink Per-Region Code Footprint (`hot_kb` 24→16 MiB & `cold_kb` 39→15 MiB)
 - **Target gap:** **`l1i_cache_refill` 186 M → ~110 M**, **`br_retired` 71.2 G → ~58 G**, expected **+6% to +10% Factorio UPS** (stacks with Priority 1).
