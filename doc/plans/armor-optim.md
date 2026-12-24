@@ -157,19 +157,29 @@ Comparing `/proc/<pid>/smaps` of `factorio.exe` while actively running ticks:
 
 Ordered strictly by **expected impact / engineering effort** based on our PMU and profiler measurements. Target: close and beat FEX on Factorio (**`100 → 125+ UPS`**, `+25%` or more) while shrinking code-cache RAM by >2× and cutting `armor-linux` startup `sys_ns`.
 
-### Priority 1 — Separate Hot and Cold Arenas (Eliminate 1 MiB Window Interleaving)
-- **Target gap:** **`itlb_walk` 712 M → ~30 M (20× reduction)**, **`stall_frontend` 63.3 G → ~42 G**, expected **+12% to +18% Factorio UPS** (`~99 → 112–117 UPS`).
-- **Root cause (`crates/armor-runtime/src/cache.rs:83, 1007-1065`):**
-  - `Arena::take()` divides the arena into `WINDOW = 1 MiB` slices and packs hot code up from `window_start` and cold stubs down from `window_start + 1 MiB` so `b.cond`/`cbz`/`adr`/`ldr` literal stay within ±1 MiB.
-  - For Factorio (`24.1 MiB` hot + `39.1 MiB` cold = `63.2 MiB`), this scatters `24.1 MiB` of hot code across **64 × 1 MiB windows = 33–34 distinct 2 MiB huge pages**, overflowing Oryon's L2 iTLB and driving **712 M iTLB page walks**.
-- **Concrete design:**
-  1. **First add a 10-line breakdown counter** for `cold_bytes` (`335 B/region` avg) to measure the exact byte share of: unlinked direct exit stubs, `slow_stub` (24 B/region = 2.9 MiB), `ic_miss_stub`, trap/fault/x87 stubs, and IC literals.
-  2. **Split each arena into a contiguous `Hot` sub-region (e.g. first 64–96 MiB) and a contiguous `Cold` sub-region immediately after it (within ±128 MiB so unconditional `b`/`bl` reach directly).**
-     - Hot code packs densely into **~24 MiB = 12 contiguous 2 MiB huge pages** (matching FEX's 13 huge pages), fitting inside Oryon's L2 iTLB.
-  3. **Handle the ±1 MiB instructions (`b.cond`, `cbz`, `adr`, `ldr` literal):**
-     - Conditional hot→cold branches (`b.cond cold`, `cbz cold` for slow/trap paths): invert condition over a 1-instruction `b cold` (unconditional `b` reaches ±128 MiB; zero extra executed instructions on the hot not-taken path, +4 B only at conditional trap sites — or route through a tiny shared veneer).
-     - `adr`/`ldr` literal for `IcSite`: keep the 8-byte literal via `adrp + ldr` (±4 GiB) or in an inline/per-block literal pool.
-- **Success gate:** `itlb_walk` drops from `712 M` to `<80 M`, `stall_frontend` drops by `>15 G` cycles, Factorio UPS improves `≥ +10%`.
+### Priority 1 — Separate Hot and Cold Arenas (Eliminate 1 MiB Window Interleaving) — **TESTED & REFUTED (2026-12-24)**
+- **Experiment executed:** Implemented full 64 MiB hot/cold window split (`WINDOW = 64 MiB`, deduplicated hot→cold `b` trampolines for conditional branches, hot-tail IC literals, `adrp+add` cold→hot site addresses, prologue `cbnz`→`b slow`, `CODEGEN_REV=19`, all 282 unit tests passing, Factorio checksum `3032546987` verified), plus two control builds (`nosplit` contiguous regions, and `sideexit` keeping `lower.rs:3202` early side-exits inline in hot code).
+- **Measured PMU results on `odin3` (Factorio 3×1000 ticks, Performance profile):**
+
+| Build | Best 1k-tick (ms) | Cycles | `stall_fe` | `itlb_walk` | `l1i_refill` | `br_retired` | `hot_kb` / `cold_kb` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fex-default` | 8,350 | 204.8 G | 37.3 G | **27.0 M** | 93.0 M | 55.9 G | 26.3 MiB total |
+| `armor-base-warm` (1 MiB win) | 9,721 | 215.3 G | 60.6 G | 712.0 M | 180.9 M | 71.1 G | 24.2 / 39.1 MiB |
+| `armor-m1-warm` (64 MiB win) | 9,910 | 218.0 G | 62.0 G | **1,895.2 M (+2.66×!)** | 179.8 M | 73.8 G | 24.5 / 40.2 MiB |
+| `base-cold` (1 MiB win) | 9,838 | 235.5 G | 63.8 G | 545.1 M | 232.2 M | 83.8 G | 24.4 / 39.5 MiB |
+| `nosplit-cold` (inline cold) | 9,819 | 245.5 G | 63.2 G | 551.6 M | 301.1 M | 89.2 G | 24.4 / 39.5 MiB |
+| `sideexit-cold` (inline side-exit) | 9,953 | 236.0 G | **61.7 G** | **532.3 M** | **221.0 M (−4.8%)** | 83.3 G | 25.4 / 38.5 MiB |
+| `base-ras0` (`ARMOR_INLINE_RAS=0`) | 11,009 | 263.1 G | 71.8 G | **2,246.1 M (+4.1×!)** | 219.4 M | 92.3 G | — |
+
+- **Critical new insight (why `itlb_walk` jumped 2.66× with 64 MiB windows and 4.1× with `INLINE_RAS=0`):**
+  1. **The "cold" slab is NOT actually cold during Factorio execution!** Factorio takes **early side-exits** (`lower.rs:3200`, placed in `TrapBegin..TrapEnd` = cold!) and **polymorphic indirect-branch L1 probes** (`ic_l1_cold`, placed in `self.stubs` = cold!) continuously on hot ticks.
+  2. When hot and cold were separated by 64 MiB (`armor-m1`), every jump into a hot side-exit or `ic_l1_cold` jumped ~40 MiB away into a *different* 2 MiB huge page and then jumped back — **2.66× MORE `itlb_walk`s (`1.90 B` vs `712 M`)** and +2.6 G extra branches from the trampolines!
+  3. Moving just the `lower.rs:3200` early side-exits back into the hot stream (`sideexit-cold`) **immediately reduced `stall_fe` (−2.1 G), `l1i_refill` (−11.2 M / −4.8%), and `itlb_walk` (−13 M)** even though `hot_kb` grew by 1 MiB.
+  4. **Even bigger smoking gun (`base-ras0`):** disabling `ARMOR_INLINE_RAS` jumped `itlb_walk` by **+1.70 BILLION walks (`545 M → 2,246 M`, +4.1×)** while `l1i_refill` actually *dropped*! That means **`itlb_walk` on Oryon is being massively amplified by indirect branches / `br`/`ret`/glue bounces or crossing between `glue` (in 4 KiB pages at `lo - 4096`) and the 2 MiB THP arena**, OR Oryon's iTLB hardware prefetcher / huge-page predictor penalizes frequent jumps between the glue page (`GLUE_AREA = 4096` at the start of the `code_mem` VMA, which cannot be 2 MiB THP-aligned!) and the arena!
+     - **WAIT — check `armor.rs:hugepage_advise`:** `code_mem` starts with `GLUE_AREA = 4096`, and `lo = (addr + 2 MiB - 1) & !(2 MiB - 1)` skips the first partial 2 MiB page! Every glue routine (`glue.ret`, `glue.ras_push`, `glue.l2_probe`, `glue.indirect_exit`, `glue.arm_fp`) lives on a **4 KiB non-THP page**, AND every `br`/`ret` across the 64 MiB arena or into glue triggers page walks!
+- **Decision:** Discard the 64 MiB hot/cold split (`odin3-optim` deleted; branch clean). Re-prioritize around what the PMU data actually proved:
+  1. **Investigate the `itlb_walk` 27× mystery directly** (why does `base-ras0` add 1.7 B `itlb_walk`s when `l1i_refill` drops? Test `br_mis_pred` / `itlb_refill` / `l1i_tlb` / glue-page 2 MiB alignment / `ec_bitmap` / `L1` indirect jumps / `sideexit` + `ic_l1_cold` inline).
+  2. **Shrink total translated code size (`63.3 MiB → ~28 MiB`, matching FEX's `26.3 MiB`)** — specifically: compress/eliminate per-region `HEADER`+`PROLOGUE` (`5.5 MiB`), compress the `39.1 MiB` of cold stubs (335 B/region!), and keep actually-hot side-exits & polymorphic L1 probes local to their region.
 
 ### Priority 2 — Shrink Per-Region Code Footprint (`hot_kb` 24→16 MiB & `cold_kb` 39→15 MiB)
 - **Target gap:** **`l1i_cache_refill` 186 M → ~110 M**, **`br_retired` 71.2 G → ~58 G**, expected **+6% to +10% Factorio UPS** (stacks with Priority 1).
