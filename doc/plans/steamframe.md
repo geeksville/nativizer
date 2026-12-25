@@ -20,7 +20,7 @@ Prove the project on real ARM64 hardware, in this order:
    exercise the logged fallback.
 
 The harness must stop being "odin": it drives **any** remote target
-(`tools/target/target.sh`, `TARGET_*`, artifacts under `artifacts/target/`).
+(`tools/remote/nativizer-target.sh`, `TARGET_*`, artifacts under `artifacts/target/`).
 
 ## 2. Device facts (captured 2026-12-12)
 
@@ -81,7 +81,7 @@ These are real gaps the device exposes, not just harness plumbing:
 ### 4.2 Runtime provisioning
 
 ```bash
-tools/target/target.sh provision-java      # Temurin 17.0.21.1+2 aarch64 JRE
+tools/remote/nativizer-target.sh provision-java      # Temurin 17.0.21.1+2 aarch64 JRE
 ```
 
 Pinned release, SHA-256 checked on the device, extracted to
@@ -132,7 +132,7 @@ exactly where `resolve_runtime` looks first.
 
 ## 6. Findings log (first session, 2026-12-12)
 
-Harness: `tools/target/target.sh` works over ssh (`TARGET_HOST=frame`). Two
+Harness: `tools/remote/nativizer-target.sh` works over ssh (`TARGET_HOST=frame`). Two
 harness fixes were needed:
 
 * **SSH control master.** The first connection to the Frame costs ~14 s; every

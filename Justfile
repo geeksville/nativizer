@@ -74,9 +74,8 @@ test: build-sim build-launcher build-steam-stub
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
-    shellcheck --severity=warning tools/target/target.sh tools/target/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/*/scripts/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh mac-experiment/tools/*.sh tools/odin3-backup/odin3-backup.sh tools/armada-btrfs.sh
-    awk '/<<.MOUNTER_EOF./{f=1;next} /^MOUNTER_EOF$/{f=0} f' tools/armada-btrfs.sh > /tmp/sd-btrfs-mount.sh && shellcheck --severity=warning /tmp/sd-btrfs-mount.sh
-    python3 -c 'import ast, pathlib, sys; [ast.parse(p.read_text()) for p in map(pathlib.Path, sys.argv[1:])]' .clinerules/skills/benchmarking/scripts/*.py mac-experiment/tools/*.py tools/perf_capture.py tools/perf_capture_remote.py tools/odin3-backup/odin3_backup.py
+    shellcheck --severity=warning tools/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/*/scripts/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    python3 -c 'import ast, pathlib, sys; [ast.parse(p.read_text(), filename=str(p)) for p in map(pathlib.Path, sys.argv[1:])]' .clinerules/skills/benchmarking/scripts/*.py
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \
     swapper/target/release/nativizer --measure --json --ignore-start=0 --fps=off --report "$report" \
@@ -205,30 +204,32 @@ run-n-swapped timeout="30" java="" *args: build-launcher
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; if (($#)); then set -- -- "$@"; fi; if [[ -n "{{java}}" ]]; then export NATIVIZER_JAVA="{{java}}"; fi; NATIVIZER_FORCE_SWAP=1 bin/run-necesse.sh --timeout "{{timeout}}" --nativizer {{launcher}} "$@"
 
 # --- Remote target recipes -------------------------------------------------
-# `tools/target/target.sh` drives any target: TARGET_HOST (default `frame`),
+# `tools/remote/nativizer-target.sh` wraps the armada-tools SSH harness
+# (tools/device/target/target.sh in the armada-tools repo) for nativizer flows:
+# TARGET_HOST (default `frame`),
 # TARGET_USER, TARGET_TIMEOUT, TARGET_LOCAL=1 for this container under qemu.
 # `ODIN_*` variables still work as legacy aliases.
 
 [doc('Probe the remote target (facts: OS, Steam, depot, sensors)')]
 target-check appid="1169040":
-    tools/target/target.sh check {{appid}}
+    tools/remote/nativizer-target.sh check {{appid}}
 
 [doc('Provision the pinned ARM64 Temurin JRE on the target')]
 target-java:
-    tools/target/target.sh provision-java
+    tools/remote/nativizer-target.sh provision-java
 
 [doc('Build + deploy + run necesse-sim on the target (just target-sim -- --headless --no-steam --no-audio)')]
 target-sim *args: build-sim
-    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; tools/target/target.sh deploy-run -- "$@"
+    set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; tools/remote/nativizer-target.sh deploy-run -- "$@"
 
 [doc('Run the ARM64 launcher on the target (default: version)')]
 target-launcher *args: build-launcher-arm
-    tools/target/target.sh launcher-run -- {{args}}
+    tools/remote/nativizer-target.sh launcher-run -- {{args}}
 
 [doc('Run the real depot through nativizer on the target (just target-game 1169040 120)')]
 target-game appid="1169040" timeout="120" *args: build-launcher-arm
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
-    TARGET_TIMEOUT={{timeout}} tools/target/target.sh game-run --appid {{appid}} -- "$@"
+    TARGET_TIMEOUT={{timeout}} tools/remote/nativizer-target.sh game-run --appid {{appid}} -- "$@"
 
 # Capture a suspected FEX-Emu bug on the target: FEX's own log, the game's
 # stdout/stderr and machine metadata land in ~/.local/state/nativizer/fex/ on
@@ -244,7 +245,7 @@ target-fex-debug appid="1169040" timeout="120" test="": build-launcher-arm
     else \
       export GAME_NATIVIZER_ARGS="--measure --fex-debug"; \
     fi; \
-    TARGET_TIMEOUT={{timeout}} tools/target/target.sh game-run --appid {{appid}}
+    TARGET_TIMEOUT={{timeout}} tools/remote/nativizer-target.sh game-run --appid {{appid}}
 
 # Same, but with the fake Steamworks JNI (steam-stub/) so a game that insists
 # on Steamworks can be looked at/measured without the ARM64 pair. No Steam
@@ -254,7 +255,7 @@ target-fex-debug appid="1169040" timeout="120" test="": build-launcher-arm
 target-game-stub appid="1169040" timeout="120" *args: build-launcher-arm
     set -- {{args}}; if [[ ${1:-} == "--" ]]; then shift; fi; \
     GAME_NATIVIZER_ARGS="--measure --steam-stub" TARGET_TIMEOUT={{timeout}} \
-      tools/target/target.sh game-run --appid {{appid}} -- "$@"
+      tools/remote/nativizer-target.sh game-run --appid {{appid}} -- "$@"
 
 # Cross-build the ARM64 launcher and run it on the target. With TARGET_LOCAL=1
 # (or the legacy ODIN_LOCAL=1) it runs under qemu-aarch64-static in this
@@ -265,4 +266,4 @@ target-game-stub appid="1169040" timeout="120" *args: build-launcher-arm
 #   just run-n-arm env                # on the device
 [doc('Run the ARM64 launcher: qemu locally (TARGET_LOCAL=1) or on TARGET_HOST')]
 run-n-arm *args: build-launcher-arm
-    tools/target/target.sh launcher-run -- {{args}}
+    tools/remote/nativizer-target.sh launcher-run -- {{args}}

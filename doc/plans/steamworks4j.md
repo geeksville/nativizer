@@ -103,7 +103,7 @@ Steam client (see below), so the callbacks/hook/networking do not rely on the
 game hitting those paths.
 
 The reusable method is written up as a skill:
-`.clinerules/skills/reverse-engineering/SKILL.md` (workflow, JNIEnv call-table
+`.clinerules/skills/reverse-engineering/SKILL.md` in the `armada-tools` repo (workflow, JNIEnv call-table
 indices, pitfalls, checklist, `scripts/disas.sh`).
 
 ## 4. Validation (Steam Frame, 2026-12-12)

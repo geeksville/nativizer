@@ -39,7 +39,7 @@ the SHA-NI/AES-NI intrinsics), `threads_atomics` (8×200k with `AtomicLong` and
 | guest, `-XX:TieredStopAtLevel=1` | same | `98ef1ad220231b6a` |
 
 Identical to the last digit, advisory libm included — so these idioms are *not*
-where Eden Crafters breaks. See `doc/plans/eden-fex-crash.md` §14.
+where Eden Crafters breaks. See `docs/plans/eden-fex-crash.md` §14 in the `armada-tools` repo.
 
 ## Running it
 

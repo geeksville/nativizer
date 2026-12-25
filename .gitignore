@@ -57,3 +57,6 @@ turnip-ai/**/mesa-*/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Temporary nested checkout of the new armada-tools repo (sorted out separately).
+/armada-tools/

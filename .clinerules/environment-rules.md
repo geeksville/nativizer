@@ -25,13 +25,17 @@ Run builds and tests directly in the container — **do not prefix commands with
 ```bash
 ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
 (cd swapper && cargo fmt --check && cargo clippy --all-targets && cargo test)
-tools/target/target.sh check                 # TARGET_LOCAL=1 runs it right here
+tools/remote/nativizer-target.sh check                 # TARGET_LOCAL=1 runs it right here
 ```
 
-`tools/target` drives any target over ssh: `TARGET_HOST` (default `frame`,
-i.e. `ssh steamos@frame`), `TARGET_USER`, `TARGET_TIMEOUT`, `TARGET_LOCAL=1`
-for the container, legacy `ODIN_*` aliases. The first connection to the Frame
-takes ~15 s (wifi); the default `ControlMaster` keeps later calls instant.
+`tools/remote/nativizer-target.sh` drives the nativizer flows on a target over ssh
+(wrapping the generic SSH harness in the armada-tools repo,
+`tools/device/target/target.sh`): `TARGET_HOST` (default `odin3`; set
+`TARGET_HOST=frame TARGET_USER=steamos` for the Steam Frame), `TARGET_USER`,
+`TARGET_TIMEOUT`, `TARGET_LOCAL=1` for the container, legacy `ODIN_*` aliases. The
+harness is located via `ARMADA_TOOLS_DIR`, `./armada-tools` or `../armada-tools`.
+The general skills live in armada-tools (`.clinerules/skills/`); this repo keeps
+the benchmarking `compare.py` copy and a pointer in `.clinerules/skills/README.md`.
 
 Container-local installs: prefer editing `.devcontainer/Dockerfile` and
 rebuilding. A throw-away `sudo apt-get install` inside the running container is

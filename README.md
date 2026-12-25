@@ -15,6 +15,16 @@ load, a crash in the first few seconds), the launcher quietly runs the game the
 old way instead. Ideally you never notice either path. The difference shows up
 in frame times and battery drain, not in dialogs.
 
+## Related: armada-tools
+
+The general ARM64/Armada tooling that grew out of this project — device operations
+(backup, SD-card automount), perf capture, translator/Machlator/Mesa build and
+debug tooling, benchmark suites, research docs and reusable AI skills — now lives
+in its own repository, **`armada-tools`** (GPL-3.0). The former submodules
+(`armada`, `armor`, `machlator`, `vela`) are cloned there with `install.py` into
+`projects/`; this repo keeps the runtime-swap project: `swapper/`, `probes/`,
+`steam-stub/`, `steamworks4j-build/`, `bin/` and `doc/` here.
+
 ## Status
 
 Early days, but the reproducer is real now. `probes/necesse-sim` is a small
@@ -22,8 +32,8 @@ Java + LWJGL + Steamworks app that mirrors Necesse's runtime stack, builds with
 a pinned Gradle wrapper, and was validated on Intel against the actual game
 libraries (including a real `SteamAPI.init()`). The devcontainer carries the
 toolchain and `bin/install-steam.sh` installs Steam on demand (the client needs
-an interactive login, so it is not baked into the image). `tools/target` deploys
-and runs the sim on an ARM64 target over SSH and collects the logs. `swapper/`
+an interactive login, so it is not baked into the image). `tools/remote/nativizer-target.sh` deploys and runs the sim on an ARM64 target over SSH
+(over the generic `armada-tools` SSH harness) and collects the logs. `swapper/`
 is the launcher: fingerprinter, runtime swap, watchdog/fallback and measurement.
 The launcher is **profile/inspection driven**, not Necesse-specific: it reads the
 Steam appmanifest, the game's JRE, its jars/Packr `config.json`, and decides from
@@ -71,7 +81,8 @@ bin/                       helper scripts: install-steam.sh, run-necesse.sh,
                            run-steam-game.sh (generic app-id harness)
 probes/inspect-necesse.sh  read-only recon script (APPID= selects any game)
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
-tools/target/                deploy/run/collect harness for the ARM64 target
+tools/remote/                nativizer device flows (sim/launcher/depot) on top of the
+                           armada-tools SSH harness (`tools/device/target/target.sh`)
 swapper/                   the launcher itself (Rust; profiles, swap, watchdog, measurement)
 swapper/native-overrides/  ARM64 LibGDX payloads staged for Space Haven
 steam-proxy/               fallback bridge for x86-only Steam clients (maybe never needed)
@@ -163,7 +174,9 @@ and `--fps=off` gives an untouched baseline. Full details:
 
 A/B results (native ARM64 vs. the legacy FEX path) live in `doc/benchmarks.md`.
 The run/validate/record procedure and `just compare-reports legacy.json
-native.json` are described in `.clinerules/skills/benchmarking/SKILL.md`.
+native.json` are described in the `armada-tools` repository
+(`.clinerules/skills/benchmarking/SKILL.md`); the headless Class B/C results and
+the rest of the general ARM64/Armada tooling live there too.
 
 ## Building and testing
 
@@ -181,7 +194,7 @@ Without the wrapper:
 ```bash
 ./probes/necesse-sim/gradlew -p probes/necesse-sim installDist
 (cd swapper && cargo test)
-tools/target/target.sh check
+tools/remote/nativizer-target.sh check
 ```
 
 Without a devcontainer, nothing works by design — the Bazzite host never gets
@@ -190,7 +203,7 @@ the target harness in this same container, so the deploy/run/collect loop can
 be exercised without the Odin 3:
 
 ```bash
-TARGET_LOCAL=1 tools/target/target.sh deploy-run -- --headless --no-steam
+TARGET_LOCAL=1 tools/remote/nativizer-target.sh deploy-run -- --headless --no-steam
 ```
 
 Steam is not baked into the image (it needs an interactive login and ~700 MB of

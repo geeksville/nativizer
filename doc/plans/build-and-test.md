@@ -385,7 +385,7 @@ Host frame
 Then:
 
 ```bash
-tools/target/target.sh check
+tools/remote/nativizer-target.sh check
 ```
 
 This prints the device facts the wrapper cares about: OS, kernel, `uname -m`
@@ -397,20 +397,20 @@ Everything is saved under `artifacts/target/<timestamp>-check/facts.txt`.
 
 ```bash
 # build + deploy + run, default args (--steam --seconds 5)
-tools/target/target.sh deploy-run
+tools/remote/nativizer-target.sh deploy-run
 
 # explicit args; -- separates target.sh options from sim options
-tools/target/target.sh deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
+tools/remote/nativizer-target.sh deploy-run -- --steam --seconds 10 --fullscreen --require-gamepad
 
 # the FEX baseline: the game's own x86 JRE and jars
-SIM_RUNTIME=depot SIM_MODE=depot tools/target/target.sh deploy-run -- --headless --no-steam
+SIM_RUNTIME=depot SIM_MODE=depot tools/remote/nativizer-target.sh deploy-run -- --headless --no-steam
 
 # verify the steam-init hang is detected
-TARGET_TIMEOUT=20 tools/target/target.sh run -- --steam-init-fail
+TARGET_TIMEOUT=20 tools/remote/nativizer-target.sh run -- --steam-init-fail
 ```
 
 Artifacts (`console.log`, `exit-code`, `result.json`, `last-run/`) land in
-`artifacts/target/`. `tools/target/target.sh logs` tails the newest run.
+`artifacts/target/`. `tools/remote/nativizer-target.sh logs` tails the newest run.
 
 ### 6.3 The launcher binary
 
@@ -420,7 +420,7 @@ just run-n-arm env             # any nativizer subcommand
 TARGET_LOCAL=1 just run-n-arm    # same flow in this container, via qemu
 ```
 
-The recipes call `tools/target/target.sh launcher-run`, which copies
+The recipes call `tools/remote/nativizer-target.sh launcher-run`, which copies
 `swapper/target/aarch64-unknown-linux-gnu/release/nativizer` to
 `$TARGET_WORKDIR/nativizer/` and runs it with a timeout (`TARGET_TIMEOUT`), keeping
 `console.log`/`exit-code` under `artifacts/target/<timestamp>-launcher/`. In
@@ -500,8 +500,8 @@ Run these in order on a new target; each one has an artifact directory.
 
 | # | Command | Pass criteria |
 | --- | --- | --- |
-| 1 | `tools/target/target.sh check` | `machine aarch64`, ARM64 `java`, `app-dir` + `app-buildid=27112537`, `sdkarm64` present, `/dev/dri` non-empty |
-| 2 | `tools/target/target.sh deploy-run -- --headless --no-audio --steam` | `SIM_RESULT steam=PASS` with SteamID/AppBuildId 27112537 |
+| 1 | `tools/remote/nativizer-target.sh check` | `machine aarch64`, ARM64 `java`, `app-dir` + `app-buildid=27112537`, `sdkarm64` present, `/dev/dri` non-empty |
+| 2 | `tools/remote/nativizer-target.sh deploy-run -- --headless --no-audio --steam` | `SIM_RESULT steam=PASS` with SteamID/AppBuildId 27112537 |
 | 3 | `deploy-run -- --seconds 10 --fullscreen --gamepad-seconds 5` | `window/gl/gamepad/audio=PASS`; GL_RENDERER is Freedreno or Zink |
 | 4 | `ssh frame 'drm_info'` while (3) runs | direct scanout of the sim's buffer |
 | 5 | `TARGET_TIMEOUT=20 run -- --steam-init-fail` | exit 124, log ends at the `SIM_FAULT` hang marker |
@@ -548,7 +548,7 @@ natives. That is the next Phase 1 task.
 2. Ship the pair as `SIM_PREEXTRACT` natives (or a shadow jar) and re-run the
    sim with `--steam` on the device.
 3. Add the watchdog/fallback to `swapper/` and drive it from
-   `tools/target/target.sh` using the fault-injection flags.
+   `tools/remote/nativizer-target.sh` using the fault-injection flags.
 4. Add CI for the parts that do not need a device (Rust tests, sim build,
    fingerprint against a mock depot); the devcontainer is already in place for
    the job.

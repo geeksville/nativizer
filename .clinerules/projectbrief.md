@@ -92,7 +92,7 @@ nativizer/                        # repo root
 ## Success Criteria
 
 - `necesse-sim` passes all four subsystems natively on ARM64 (OpenGL rendering + direct scanout, GLFW gamepad + OpenAL audio, official ARM64 Steamworks init + SteamID/stats/UGC) and is measurably faster than the same probe under FEX-Emu.
-- `tools/target/target.sh deploy-run` proves those runs on the device from the Intel workstation, with logs/results collected automatically under `artifacts/target/`.
+- `tools/remote/nativizer-target.sh deploy-run` proves those runs on the device from the Intel workstation, with logs/results collected automatically under `artifacts/target/`.
 - Real, unmodified `Necesse.jar` launches natively, loads worlds, accepts controller input, plays audio, and shares save data with the FEX fallback path.
 - Deliberate failures (`--crash-early`, `--bad-jni`, `--steam-init-fail`) result in an automatic, logged fallback to FEX-Emu within the watchdog window (~10 s).
 - Steam file tree byte-identical after native launches (verifiable via Steam "verify integrity").

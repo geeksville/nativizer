@@ -328,7 +328,7 @@ Rerun the same game through the same launch route with one override at a time:
 The SMC/L2/disk-cache tests matter most for **JVMs**: HotSpot rewrites generated
 code constantly (inline caches, nmethods), so FEX's invalidation path
 (write-protect the guest page, discard the host translation, re-translate) is
-exercised thousands of times per minute. See `doc/plans/eden-fex-crash.md` for a
+exercised thousands of times per minute. See `docs/plans/eden-fex-crash.md` in the `armada-tools` repo for a
 worked example where the faulting guest `rip` sits inside one of FEX's own SMC
 intervals.
 
@@ -378,7 +378,7 @@ On an ARM64 host nativizer looks for a runtime in this order:
 
 For the verified ARM64 target the directory should hold a Temurin
 `17.0.21.1+2` aarch64 JRE; on a handheld with no system JVM,
-`tools/target/target.sh provision-java` installs that pinned build
+`tools/remote/nativizer-target.sh provision-java` installs that pinned build
 (SHA-256 checked) into this exact directory. If the runtime is missing or
 reports the wrong architecture, nativizer falls back to Steam's original
 command rather than risking the game.

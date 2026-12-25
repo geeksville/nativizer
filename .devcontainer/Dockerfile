@@ -34,7 +34,7 @@ USER root
 # build-essential  C/C++ for the future aarch64 libsteamworks4j.so JNI shim
 # rsync/openssh    tools/odin deploy/run/collect over ssh
 # jq               parses the sim's result.json in odin.sh
-# shellcheck       lints tools/target/target.sh and probes/*.sh
+# shellcheck       lints tools/remote/nativizer-target.sh and probes/*.sh
 # ripgrep/file     everyday code and ELF inspection
 # python3          throw-away analysis/glue scripts (with pip + venv)
 RUN apt-get update && apt-get -y install --no-install-recommends \

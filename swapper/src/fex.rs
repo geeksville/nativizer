@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(FexTest::parse("none"), Some(FexTest::None));
         assert_eq!(FexTest::parse("nope"), None);
         assert_eq!(FexTest::Jit.as_str(), "jit");
-        // JVM/SMC triage (Proton/arm64ec): see doc/plans/eden-fex-crash.md.
+        // JVM/SMC triage (Proton/arm64ec): see armada-tools docs/plans/eden-fex-crash.md.
         assert_eq!(FexTest::parse("mtrack"), Some(FexTest::SmcMtrack));
         assert_eq!(FexTest::parse("smc"), Some(FexTest::SmcMtrack));
         assert_eq!(FexTest::parse("mprotect"), Some(FexTest::SmcMprotect));
