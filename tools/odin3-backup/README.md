@@ -2,9 +2,10 @@
 
 `odin3_backup.py` copies everything we customised on the Odin 3 (Armada OS) to the
 **SD card** (`/run/media/armada/sd1tb/odin3-backup/`; the card is btrfs with
-`compress=zstd:3`), so the device can be re-partitioned / re-flashed and then
-brought back to (almost) this exact state. It runs **on the device**
-(standard-library Python 3, GNU tar archives) and elevates itself with `sudo`.
+`compress=zstd:3`, set up by `tools/armada-btrfs.sh`), so the device can be
+re-partitioned / re-flashed and then brought back to (almost) this exact state.
+It runs **on the device** (standard-library Python 3, GNU tar archives) and
+elevates itself with `sudo`.
 
 Steam and games are **not** backed up (you reinstall those yourself) — the SD
 card's own `steamapps/` tree and `libraryfolder.vdf` are left untouched.
@@ -23,7 +24,7 @@ owners, modes, symlinks) + a `manifest.json` (sizes, sha256, entry counts).
 
 | Group | Contents | ~Size |
 | --- | --- | --- |
-| `etc` | `/etc/armada` (game-tweaks, panel, rgb, power, sleep, input-calibration…), `/etc/hostname` (odin3), `localtime`/`locale.conf`/`vconsole.conf`, `/etc/systemd/system/{plugin_loader.service,vela-npu-boot.service}` + the `multi-user.target.wants` links for `vela-npu*.service`, `/etc/sudoers.d/vela-npu-update`; the btrfs SD-card automount (`/etc/systemd/system/run-media-armada-sd1tb.mount`, `/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules`, `/etc/tmpfiles.d/armada-sd1tb.conf` — the stock Armada automount only accepts ext4); the `%wheel NOPASSWD` fact is recorded in the manifest and re-applied as `/etc/sudoers.d/10-wheel-nopasswd` | tiny |
+| `etc` | `/etc/armada` (game-tweaks, panel, rgb, power, sleep, input-calibration…, plus the btrfs SD-card mounter `sd-btrfs-mount.sh`), `/etc/hostname` (odin3), `localtime`/`locale.conf`/`vconsole.conf`, `/etc/systemd/system/{plugin_loader.service,vela-npu-boot.service}` + the `multi-user.target.wants` links for `vela-npu*.service`, `/etc/sudoers.d/vela-npu-update`, the btrfs SD-card udev rule `/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules` (the stock Armada automount only accepts ext4; `tools/armada-btrfs.sh` installs the mounter + rule); the `%wheel NOPASSWD` fact is recorded in the manifest and re-applied as `/etc/sudoers.d/10-wheel-nopasswd` | tiny |
 | `accounts` | `/etc/sudoers`, `/etc/sudoers.d/*`, `/etc/passwd`, `/etc/group`, `/etc/gshadow`, `/etc/shadow`. Restore installs the sudoers files (each validated with `visudo -c`), **restores `armada`'s password hash** (`usermod -p`; the only `/etc/shadow` line that differs from the image default — `--keep-password` skips it), and only *reports* on passwd/group/gshadow (they are byte-identical to the image defaults; nothing is overwritten) | tiny |
 | `ssh` | `~/.ssh`, sshd config, the host keys (`/etc/ssh/ssh_host_*_key*`). Note: logins to odin3 today are **Tailscale SSH** (no `authorized_keys`); this group is the belt-and-braces part | tiny |
 | `tailscale` | `/var/lib/tailscale` (auth/node state → resumes the node under its old name in the tailnet) + the `multi-user.target.wants/tailscaled.service` enable link. Tailscale is in the base Armada image, but a fresh install leaves `tailscaled` **disabled** and has no state: restore enables it and applies `tailscale set --ssh=true --operator=armada` | 60 KB |
@@ -80,8 +81,8 @@ card in the device** (the backup and the `steamapps/` library live on it).
 1. **Boot the fresh Armada**, finish the first-boot setup, join wifi (or plug
    ethernet). The stock Armada automount only handles **ext4**, so the btrfs SD
    card (`label sd1tb`) is not mounted automatically on a virgin install —
-   mount it by hand (the restored `etc` group installs the mount unit/udev rule
-   that takes over on the next boot):
+   mount it by hand (the restored `etc` group installs the btrfs mounter +
+   udev rule; the restore reloads udev and triggers it):
 
    ```bash
    sudo mkdir -p /run/media/armada/sd1tb
@@ -121,7 +122,7 @@ card in the device** (the backup and the `steamapps/` library live on it).
    ssh odin3 'systemctl is-active plugin_loader vela-npu tailscaled sshd'
    ```
 4. **Steam is yours to reinstall.** Once the card mounts at
-   `/run/media/armada/sd1tb` (after a reboot, via the restored mount unit),
+   `/run/media/armada/sd1tb` (via the restored mounter + udev rule),
    Steam auto-detects it as a library — it watches `/run/media` and picks up the
    drive's `libraryfolder.vdf` + `steamapps/` (both untouched) without needing
    "Add Drive". Restart Steam once and `machlator-dev` shows up in the

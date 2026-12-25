@@ -60,17 +60,15 @@ class Group:
 def group_defs() -> list[Group]:
     """Canonical order: `etc` first so the restore puts the hostname back early."""
     return [
-        Group("etc", "our /etc customisations: /etc/armada, hostname+locale, vela-npu units/sudoers, decky plugin_loader.service, "
-                      "the btrfs SD-card mount unit/udev rule/tmpfiles",
+        Group("etc", "our /etc customisations: /etc/armada (incl. the btrfs SD-card mounter), hostname+locale, "
+                      "vela-npu units/sudoers, decky plugin_loader.service, the btrfs SD-card udev rule",
               ["/etc/armada", "/etc/hostname", "/etc/localtime", "/etc/locale.conf", "/etc/vconsole.conf",
                "/etc/systemd/system/plugin_loader.service",
                "/etc/systemd/system/vela-npu-boot.service",
                "/etc/systemd/system/multi-user.target.wants/vela-npu.service",
                "/etc/systemd/system/multi-user.target.wants/vela-npu-boot.service",
                "/etc/sudoers.d/vela-npu-update",
-               "/etc/systemd/system/run-media-armada-sd1tb.mount",
-               "/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules",
-               "/etc/tmpfiles.d/armada-sd1tb.conf"]),
+               "/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules"]),
         Group("accounts", "/etc/sudoers + /etc/sudoers.d, passwd/group/gshadow/shadow "
                           "(restore re-applies sudoers and armada's password hash; the others are "
                           "compared, not overwritten)",
@@ -305,8 +303,9 @@ so mount it first if it is not under /run/media yet:
     sudo mkdir -p /run/media/armada/sd1tb
     sudo mount -t btrfs -o noatime,compress=zstd:3 /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
 
-The restore re-installs the mount unit/udev rule/tmpfiles that mount it
-automatically from the next boot on.
+The restore re-installs the btrfs mounter (/etc/armada/sd-btrfs-mount.sh) and
+its udev rule, then reloads udev and triggers the card, so it is mounted
+automatically from then on (also at boot and when the card is inserted).
 
 That restores /etc customisations (hostname odin3, /etc/armada tweaks, vela-npu
 units), /etc/sudoers + armada's password hash, sshd, wifi, the Vela NPU system
@@ -320,8 +319,9 @@ state in /var/lib/tailscale and runs `tailscale set --ssh=true --operator=armada
 works again from the tailnet.
 
 Steam and games are NOT in this backup (the SD card's own steamapps/ tree and
-libraryfolder.vdf are untouched); reinstall Steam yourself and add the SD card
-library. Remove this directory with `odin3_backup.py uninstall --yes`.
+libraryfolder.vdf are untouched); reinstall Steam yourself - it auto-adds the
+mounted SD card as a library. Remove this directory with
+`odin3_backup.py uninstall --yes`.
 
 The backup contains secrets (tailscale node state, wifi PSK, ssh host keys).
 """
@@ -495,18 +495,19 @@ def post_restore(name: str, man: dict, args) -> None:
             print("  [dry-run] systemctl daemon-reload")
         else:
             run(["systemctl", "daemon-reload"], check=False)
-        # btrfs SD card: mount point + compat symlink + udev rule that pulls the mount unit in
-        if os.path.isfile("/etc/tmpfiles.d/armada-sd1tb.conf"):
+        # btrfs SD card: /etc/armada/sd-btrfs-mount.sh + the udev rule that runs it
+        if os.path.isfile("/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules"):
             if dry:
-                print("  [dry-run] systemd-tmpfiles --create /etc/tmpfiles.d/armada-sd1tb.conf; "
-                      "udevadm control --reload; udevadm trigger --action=add --sysname-match=mmcblk0p1")
+                print("  [dry-run] udevadm control --reload; "
+                      "udevadm trigger --action=add --sysname-match='mmcblk*p*'")
             else:
-                run(["systemd-tmpfiles", "--create", "/etc/tmpfiles.d/armada-sd1tb.conf"], check=False)
                 run(["udevadm", "control", "--reload"], check=False)
-                run(["udevadm", "trigger", "--action=add", "--sysname-match=mmcblk0p1"], check=False)
-                st = subprocess.run(["systemctl", "is-active", "run-media-armada-sd1tb.mount"],
-                                    capture_output=True, text=True).stdout.strip()
-                print(f"  run-media-armada-sd1tb.mount: {st or 'unknown'}")
+                run(["udevadm", "trigger", "--action=add", "--sysname-match=mmcblk*p*"], check=False)
+                time.sleep(2)
+                out = subprocess.run(["findmnt", "-rn", "-o", "TARGET"],
+                                     capture_output=True, text=True).stdout
+                mps = [m for m in out.splitlines() if m.startswith("/run/media/armada/")]
+                print("  btrfs SD card mount: " + (", ".join(mps) if mps else "not mounted"))
         if man.get("wheel_nopasswd"):
             _sudoers_dropin(dry)
     elif name == "ssh":
