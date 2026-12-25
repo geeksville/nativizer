@@ -301,7 +301,7 @@ The SD card is btrfs, and a virgin Armada's stock automount only accepts ext4,
 so mount it first if it is not under /run/media yet:
 
     sudo mkdir -p /run/media/armada/sd1tb
-    sudo mount -t btrfs -o noatime,compress=zstd:3 /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
+    sudo mount -t btrfs -o noatime,compress=zstd:3,discard=async,nodev,nosuid /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
 
 The restore re-installs the btrfs mounter (/etc/armada/sd-btrfs-mount.sh) and
 its udev rule, then reloads udev and triggers the card, so it is mounted

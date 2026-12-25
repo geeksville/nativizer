@@ -22,9 +22,9 @@
 #        /etc/udev/rules.d/99-zz-armada-sd-btrfs.rules
 #      reloads udev and triggers the card. The mounter handles ANY btrfs SD card
 #      (not UUID-bound): it mounts /dev/mmcblk*p* at /run/media/armada/<label>
-#      with noatime,compress=zstd:3,discard=async, makes the root a writable
-#      Steam library and adds the /run/media/<label> compat symlink. Armada's
-#      stock automount (steamos-automount.sh) only accepts ext4.
+#      with noatime,compress=zstd:3,discard=async,nodev,nosuid, makes the
+#      root a writable Steam library and adds the /run/media/<label> compat
+#      symlink. Armada's stock automount (steamos-automount.sh) only accepts ext4.
 #
 # Usage: armada-btrfs.sh [--yes] [--label LABEL] [--device /dev/mmcblk0] [--dry-run]
 #   -y, --yes       do not ask for confirmation before formatting
@@ -191,8 +191,8 @@ write_mounter() {
 #
 #   /etc/armada/sd-btrfs-mount.sh add|remove <devbase>
 #
-# add:    mount /dev/<devbase> at /run/media/armada/<label> with zstd:3
-#         compression, make the root a writable Steam library (root +
+# add:    mount /dev/<devbase> at /run/media/armada/<label> with the SD-card
+#         options below, make the root a writable Steam library (root +
 #         steamapps/ owned by uid 1000) and add the /run/media/<label> link.
 # remove: unmount it and drop stale /run/media symlinks.
 set -u
@@ -205,7 +205,24 @@ if [[ -z "$ACTION" || -z "$DEVBASE" ]]; then
 fi
 
 DEVICE="/dev/${DEVBASE}"
-MOUNT_OPTS="noatime,compress=zstd:3,discard=async"
+# Mount options for a removable SD card used as a Steam library:
+#   noatime       - do not write inode access times (it implies nodiratime);
+#                   game files are read constantly, so atime updates would be
+#                   pure write amplification and flash wear
+#   compress=...  - zstd:3 for new data (the root subvolume's `compression`
+#                   property is set to the same); plain `compress` skips
+#                   incompressible assets (audio/video/textures) instead of
+#                   wasting CPU, and reads stay fast (zstd decompression is)
+#   discard=async - batched background TRIM; SD cards expose discard (on odin3:
+#                   104 MiB max / 4 MiB granularity).  Use nodiscard if a
+#                   particular card's discard implementation is slow or buggy
+#   nodev,nosuid  - hardening for removable media; noexec is deliberately NOT
+#                   set because Steam runs games directly from this mount
+# The kernel adds `ssd` (the card is non-rotational) and `space_cache=v2`
+# itself.  Keep the btrfs defaults: checksums (datacow/datasum) stay on because
+# they catch SD bit rot; no autodefrag (extra writes); barriers on and
+# commit=30 (raising commit= writes less often but loses more on power loss).
+MOUNT_OPTS="noatime,compress=zstd:3,discard=async,nodev,nosuid"
 OWNER_UID=1000
 OWNER_GID=1000
 

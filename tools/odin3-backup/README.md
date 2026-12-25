@@ -86,7 +86,7 @@ card in the device** (the backup and the `steamapps/` library live on it).
 
    ```bash
    sudo mkdir -p /run/media/armada/sd1tb
-   sudo mount -t btrfs -o noatime,compress=zstd:3 /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
+   sudo mount -t btrfs -o noatime,compress=zstd:3,discard=async,nodev,nosuid /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
    ```
 
 2. **Restore from the SD card, on the device** — there is no ssh yet, so open
