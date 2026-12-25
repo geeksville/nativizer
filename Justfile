@@ -74,7 +74,7 @@ test: build-sim build-launcher build-steam-stub
     cd swapper && cargo fmt --check
     cd swapper && cargo clippy --all-targets
     cd swapper && cargo test
-    shellcheck --severity=warning tools/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/*/scripts/*.sh tools/check-no-pii.sh probes/inspect-necesse.sh
+    shellcheck --severity=warning tools/remote/*.sh bin/*.sh steam-stub/build.sh steamworks4j-build/*.sh .clinerules/skills/*/scripts/*.sh tools/check-no-pii.sh
     python3 -c 'import ast, pathlib, sys; [ast.parse(p.read_text(), filename=str(p)) for p in map(pathlib.Path, sys.argv[1:])]' .clinerules/skills/benchmarking/scripts/*.py
     java -cp '{{sim_dist}}/lib/*' nativizer.sim.NecesseSim --headless --no-steam --no-audio
     report="$(mktemp -d)"; trap 'rm -rf "$report"' EXIT; \

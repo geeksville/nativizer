@@ -578,8 +578,8 @@ it will likewise be the user's real home.
 All commands are read-only against the Steam depot.
 
 ```bash
-# Full recon report (the script that produced this document)
-probes/inspect-necesse.sh --hashes --symbols
+# Full recon report (the script that produced this document; armada-tools repo)
+tools/probes/inspect-steam-game.sh --hashes --symbols
 
 # Capture Steam's live launch contract (launches the game; kill it afterwards)
 steam -applaunch 1169040
@@ -597,7 +597,7 @@ G=~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common/Necesse
 mkdir -p ~/.cache/nj-steamprobe
 javac \
   -cp "$G/lib/steamworks4j-1.10.2-FAIR.jar:$G/lib/lwjgl-3.4.1.jar" \
-  -d ~/.cache/nj-steamprobe probes/SteamInitProbe.java
+  -d ~/.cache/nj-steamprobe tools/probes/SteamInitProbe.java   # armada-tools repo
 
 # success (Steam running, SteamAppId set)
 (cd "$G" && SteamAppId=1169040 SteamGameId=1169040 \
@@ -633,6 +633,6 @@ mkdir -p /tmp/necesse-initfail /tmp/nosteam-home2
 | `doc/plans/recon/steamworks-sdk-linuxarm64.txt` | Official ARM64 SDK 1.63/1.64/1.65 hashes, BuildIDs, interfaces, 14-symbol JNI coverage, Armada evidence |
 | `doc/plans/steamworks-arm64-recon.md` | Full ARM64 Steamworks / Steam Frame / Armada write-up and plan changes |
 
-Captured with: `probes/inspect-necesse.sh` plus a live Steam launch on
+Captured with: `tools/probes/inspect-steam-game.sh` (armada-tools repo) plus a live Steam launch on
 2026-12-12. Re-run the script after every game/Steam update; the fingerprint
 should key off `buildid` + LWJGL + steamworks4j versions.

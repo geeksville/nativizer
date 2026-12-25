@@ -106,7 +106,7 @@ if [[ -n "$NATIVIZER" ]]; then
   [[ -n "$NATIVIZER" ]] || die "cannot resolve the nativizer path"
 fi
 
-# --- Steam discovery (same precedence as probes/inspect-necesse.sh) ----------
+# --- Steam discovery (same precedence as armada-tools tools/probes/inspect-steam-game.sh) ----------
 
 find_steam_root() {
   local c

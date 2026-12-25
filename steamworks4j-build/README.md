@@ -15,7 +15,7 @@ so `nativizer` can run Necesse with **real** Steamworks on ARM64.
   gamepad text input, Steam Input action-set layers, SteamApps callback,
   networking debug hook, and SteamNetworkingMessages (send/receive/sessions +
   callbacks). Their behavior was reconstructed from the Intel FAIR JNI
-  (`r2`/`objdump`) and is exercised by `probes/NetworkingProbe.java`.
+  (`r2`/`objdump`) and is exercised by `tools/probes/NetworkingProbe.java` (armada-tools repo).
 
 ## Build
 

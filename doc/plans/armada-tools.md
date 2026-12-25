@@ -781,6 +781,10 @@ Implementation notes beyond the plan:
   clones (`projects/armor` `odin3`, `projects/armada`
   `backup/h2-overlay-bandwidth-with-preset2`, machlator `pr-presentation`/`pr-zomboid`
   etc.); push them from a clone if they should exist on the forks.
+- **Probes (2026-12-25 later):** `probes/fex-cpu-probe/`, `probes/NetworkingProbe.java`,
+  `probes/SteamInitProbe.java` and `probes/inspect-necesse.sh` (renamed
+  `tools/probes/inspect-steam-game.sh`) moved to armada-tools `tools/probes/`;
+  nativizer keeps only `probes/necesse-sim/` (its reproducer/test app).
 - `just test` passes in both repos; `tools/device/target/target.sh` was exercised
   with `TARGET_LOCAL=1` (`check`, `exec`, `script`, `push`, `pull`). Building the
   new devcontainer image itself still needs the owner (`Dev Containers: Rebuild

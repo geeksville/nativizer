@@ -98,7 +98,7 @@ x86-64 `libsteamworks4j.so` shipped with the depot:
   `(messagePointer, direct ByteBuffer over m_pData/m_cbSize, size, m_nChannel,
   peerSteamID)` and `free()` calls `releaseMessage(messagePointer)`.
 
-`probes/NetworkingProbe.java` exercises the result directly against a real
+`tools/probes/NetworkingProbe.java` in the armada-tools repo exercises the result directly against a real
 Steam client (see below), so the callbacks/hook/networking do not rely on the
 game hitting those paths.
 
@@ -120,7 +120,7 @@ GAME_DISPLAY=:1 GAME_XDG_RUNTIME_DIR=/run/user/1000 just target-game 1169040 60
 * measured 1.18 cores, 2.49 GB RSS (50 s); earlier stub runs: 1.14 cores,
   2.10 GB, 11.5 W.
 
-Direct probe of the new natives on the Frame (`probes/NetworkingProbe.java`,
+Direct probe of the new natives on the Frame (`tools/probes/NetworkingProbe.java` in the armada-tools repo,
 real Steam client, `SteamAppId=1169040`):
 
 ```text

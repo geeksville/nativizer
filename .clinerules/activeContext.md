@@ -26,6 +26,11 @@ and pushed to `github.com/geeksville/armada-tools`; plan/record:
   `logs`; default `TARGET_HOST=odin3`); `just target-*` here call
   `tools/remote/nativizer-target.sh`, which finds the harness via `ARMADA_TOOLS_DIR`,
   `./armada-tools` or `../armada-tools`.
+- **Probes moved (2026-12-25 later):** `probes/fex-cpu-probe/`, `probes/NetworkingProbe.java`,
+  `probes/SteamInitProbe.java` and `probes/inspect-necesse.sh` (renamed
+  `inspect-steam-game.sh`) moved to armada-tools `tools/probes/`; nativizer keeps only
+  `probes/necesse-sim/` (the reproducer/test app). The `just test` shellcheck entry
+  and the probe paths in docs were updated; fex-cpu-probe ignore entries removed.
 - **Published (2026-12-25):** `https://github.com/geeksville/armada-tools` (`main`, via
   `gh repo create --source . --push`); the checkout still lives in the git-ignored
   `nativizer/armada-tools/` (owner may move it out; then remove `/armada-tools/` from

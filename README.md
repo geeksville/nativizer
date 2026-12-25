@@ -20,7 +20,9 @@ in frame times and battery drain, not in dialogs.
 The general ARM64/Armada tooling that grew out of this project — device operations
 (backup, SD-card automount), perf capture, translator/Machlator/Mesa build and
 debug tooling, benchmark suites, research docs and reusable AI skills — now lives
-in its own repository, **`armada-tools`** (GPL-3.0). The former submodules
+in its own repository, **`armada-tools`** (GPL-3.0). That repo also holds the
+standalone probe experiments (`tools/probes/`: `fex-cpu-probe`, `NetworkingProbe`,
+`SteamInitProbe`, the generic Steam-install recon script `inspect-steam-game.sh`). The former submodules
 (`armada`, `armor`, `machlator`, `vela`) are cloned there with `install.py` into
 `projects/`; this repo keeps the runtime-swap project: `swapper/`, `probes/`,
 `steam-stub/`, `steamworks4j-build/`, `bin/` and `doc/` here.
@@ -79,7 +81,6 @@ See `doc/plans/steamworks4j.md`.
 .devcontainer/             dev container: JDK 17, Rust, aarch64 cross toolchain, qemu
 bin/                       helper scripts: install-steam.sh, run-necesse.sh,
                            run-steam-game.sh (generic app-id harness)
-probes/inspect-necesse.sh  read-only recon script (APPID= selects any game)
 probes/necesse-sim/        the reproducer: Java + LWJGL 3.4.1 + steamworks4j
 tools/remote/                nativizer device flows (sim/launcher/depot) on top of the
                            armada-tools SSH harness (`tools/device/target/target.sh`)

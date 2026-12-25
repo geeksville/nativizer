@@ -179,7 +179,7 @@ Inside Armada's Game Mode (`gamescope-session-plus@steam.service`), the wrapper 
 
 ### Phase 0: Target Reconnaissance — ✅ COMPLETE (2026-12-12)
 
-`probes/inspect-necesse.sh` and `probes/SteamInitProbe.java` were run against a real installation; results are pinned in `doc/plans/target-spec-necesse.md`, raw artifacts in `doc/plans/recon/`.
+`probes/inspect-necesse.sh` and `probes/SteamInitProbe.java` (both now in armada-tools `tools/probes/` as `inspect-steam-game.sh` and `SteamInitProbe.java`) were run against a real installation; results are pinned in `doc/plans/target-spec-necesse.md`, raw artifacts in `doc/plans/recon/`.
 
 * **Depot & launch contract:** AppID **1169040**, Linux depot **1169045**, build **27112537**, game **1.4.0**; `<install>/jre/bin/java <9 flags> -jar Necesse.jar`, cwd = install dir, main class `StartSteamClient`; exact G1/heap flags captured; **`-datadir`** works (single dash, after the jar), **no `--nosteam`**.
 * **Dependency matrix:** **Temurin 17.0.21.1+2**; **LWJGL 3.4.1+2** (`lwjgl`, `glfw`, `opengl`, `openal`, `stb`); **steamworks4j 1.10.2-FAIR** (custom build, 369 JNI symbols, `libsteam_api.so` interface list captured).
