@@ -20,13 +20,11 @@
 #   4. Installs/updates the generic mounter in /etc:
 #        /etc/armada/sd-btrfs-mount.sh
 #        /etc/udev/rules.d/99-zz-armada-sd-btrfs.rules
-#      (removing the legacy UUID-hardwired /etc/systemd/system/run-media-armada-
-#      sd1tb.mount + /etc/tmpfiles.d/armada-sd1tb.conf if present), reloads
-#      udev and triggers the card. The mounter handles ANY btrfs SD card (not
-#      UUID-bound): it mounts /dev/mmcblk*p* at /run/media/armada/<label> with
-#      noatime,compress=zstd:3,discard=async, makes the root a writable Steam
-#      library and adds the /run/media/<label> compat symlink. Armada's stock
-#      automount (steamos-automount.sh) only accepts ext4.
+#      reloads udev and triggers the card. The mounter handles ANY btrfs SD card
+#      (not UUID-bound): it mounts /dev/mmcblk*p* at /run/media/armada/<label>
+#      with noatime,compress=zstd:3,discard=async, makes the root a writable
+#      Steam library and adds the /run/media/<label> compat symlink. Armada's
+#      stock automount (steamos-automount.sh) only accepts ext4.
 #
 # Usage: armada-btrfs.sh [--yes] [--label LABEL] [--device /dev/mmcblk0] [--dry-run]
 #   -y, --yes       do not ask for confirmation before formatting
@@ -40,8 +38,6 @@ OWNER_UID=1000
 OWNER_GID=1000
 MOUNTER="/etc/armada/sd-btrfs-mount.sh"
 RULE="/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules"
-LEGACY_UNIT="/etc/systemd/system/run-media-armada-sd1tb.mount"
-LEGACY_TMPFILES="/etc/tmpfiles.d/armada-sd1tb.conf"
 
 LABEL="sdcard"
 YES=0
@@ -52,7 +48,7 @@ say() { echo "armada-btrfs: $*"; }
 die() { echo "armada-btrfs: error: $*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 ORIG_ARGS=("$@")
@@ -161,14 +157,8 @@ unmount_card() {
     done < <(printf '%s\n' "$mounts" | awk 'NF' | sort -u)
 }
 
-remove_legacy() {
-    if [[ -e "$LEGACY_UNIT" || -e "$LEGACY_TMPFILES" ]]; then
-        say "removing the legacy UUID-hardwired mount config ($(basename "$LEGACY_UNIT"), $(basename "$LEGACY_TMPFILES"))"
-        systemctl stop "$(basename "$LEGACY_UNIT")" 2>/dev/null || true
-        rm -f "$LEGACY_UNIT" "$LEGACY_TMPFILES"
-        systemctl daemon-reload 2>/dev/null || true
-    fi
-    # drop broken /run/media compat symlinks left over from a previous label
+# drop broken /run/media compat symlinks left over from a previous label
+cleanup_stale_links() {
     find /run/media -maxdepth 1 -xdev -xtype l -exec rm -f -- {} + 2>/dev/null || true
 }
 
@@ -225,11 +215,13 @@ if [[ ! "$DEVBASE" =~ ^mmcblk[0-9]+p[0-9]+$ ]]; then
 fi
 DISK="${DEVBASE%p*}"
 
-# must be a real SD card, not the eMMC/boot device
-if [[ ! -r "/sys/block/${DISK}/device/type" ]]; then
-    exit 0
-fi
-if [[ "$(cat "/sys/block/${DISK}/device/type")" != "SD" ]]; then
+# must be a real SD card, not the eMMC/boot device (on a real removal the sysfs
+# node may already be gone, so only the add path requires it)
+if [[ -r "/sys/block/${DISK}/device/type" ]]; then
+    if [[ "$(cat "/sys/block/${DISK}/device/type")" != "SD" ]]; then
+        exit 0
+    fi
+elif [[ "$ACTION" == "add" ]]; then
     exit 0
 fi
 
@@ -271,6 +263,17 @@ do_add() {
     [[ -n "$label" ]] || label="$DEVBASE"
     label="${label//\//_}"
     mp="/run/media/armada/${label}"
+    # a card pulled without a clean remove event can leave a stale mount here;
+    # unmount it before mounting the fresh card
+    if findmnt -rn -o TARGET --mountpoint "$mp" >/dev/null 2>&1; then
+        local cur_src
+        cur_src="$(findmnt -rn -o SOURCE --mountpoint "$mp" 2>/dev/null | head -n1)" || cur_src=""
+        if [[ -z "$cur_src" || "$cur_src" == "<missing disk>" || ! -b "$cur_src" ]]; then
+            umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+        else
+            exit 0
+        fi
+    fi
     mkdir -p "$mp"
     if ! mount -t btrfs -o "$MOUNT_OPTS" "$DEVICE" "$mp"; then
         echo "sd-btrfs-mount: failed to mount ${DEVICE} at ${mp}" >&2
@@ -294,15 +297,30 @@ do_add() {
 }
 
 do_remove() {
-    local mp fstype
+    local mp fstype target src
+    # udev remove while the device still exists (eject / udevadm trigger): unmount by source
     mp="$(mount_point)"
     if [[ -n "$mp" ]]; then
         fstype="$(findmnt -rn -o FSTYPE --source "$DEVICE" 2>/dev/null | head -n1)" || fstype=""
         if [[ "$fstype" == "btrfs" ]]; then
             umount "$mp" 2>/dev/null || umount -l "$mp" 2>/dev/null || true
+            echo "sd-btrfs-mount: unmounted ${mp}"
         fi
         find /run/media -maxdepth 1 -xdev -type l -lname "$mp" -exec rm -f -- {} + 2>/dev/null || true
     fi
+    # real card removal: the /dev node is gone and btrfs reports the source as
+    # "<missing disk>", so findmnt --source cannot match; unmount any stale
+    # btrfs mount under /run/media/armada that no longer has a device
+    while read -r target; do
+        [[ -n "$target" ]] || continue
+        [[ "$target" == /run/media/armada/* ]] || continue
+        src="$(findmnt -rn -o SOURCE --mountpoint "$target" 2>/dev/null | head -n1)" || src=""
+        if [[ -z "$src" || "$src" == "<missing disk>" || ! -b "$src" ]]; then
+            umount "$target" 2>/dev/null || umount -l "$target" 2>/dev/null || true
+            echo "sd-btrfs-mount: unmounted stale ${target}"
+            find /run/media -maxdepth 1 -xdev -type l -lname "$target" -exec rm -f -- {} + 2>/dev/null || true
+        fi
+    done < <(findmnt -rn -o TARGET -t btrfs 2>/dev/null)
     find /run/media -maxdepth 1 -xdev -xtype l -exec rm -f -- {} + 2>/dev/null || true
 }
 
@@ -420,12 +438,12 @@ main() {
         else
             say "[dry-run] card is not btrfs: would FORMAT /dev/$DISK (GPT + mkfs.btrfs -L $LABEL) after confirmation"
         fi
-        say "[dry-run] would install $MOUNTER + $RULE (removing the legacy UUID unit if present), write steamapps/ metadata and trigger the mount"
+        say "[dry-run] would install $MOUNTER + $RULE, write steamapps/ metadata and trigger the mount"
         return 0
     fi
     if (( is_btrfs )); then
         say "card is already btrfs (label: $(blkid -o value -s LABEL "$VOL" 2>/dev/null || echo none)); skipping format"
-        remove_legacy
+        cleanup_stale_links
         unmount_card
     else
         echo
@@ -441,7 +459,7 @@ main() {
                 *) die "aborted, nothing was changed (pass --yes to format unattended)" ;;
             esac
         fi
-        remove_legacy
+        cleanup_stale_links
         unmount_card
         format_card
     fi

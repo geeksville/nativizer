@@ -252,6 +252,11 @@ podman system df; podman images               # images and reclaimable
   create `steamapps/` owned 1000:1000, add the `/run/media/<label>` symlink;
   remove unmounts and cleans symlinks) triggered by
   `/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules` (`systemd-run` on add/remove).
+  On a **physical pull** the `/dev` node and sysfs `device/type` are gone and
+  btrfs shows the mount source as `<missing disk>`, so `findmnt --source` cannot
+  match; the `remove` handler therefore also unmounts stale btrfs mounts under
+  `/run/media/armada/*` with a missing device, and `add` lazily unmounts a stale
+  mount at the target path before mounting the fresh card.
   `tools/armada-btrfs.sh` on the device formats a non-btrfs card (with a warning
   + confirmation), skips the format when already btrfs, writes the Steam
   `steamapps/` skeleton + ownership + zstd:3 property, installs/enables the
