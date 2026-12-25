@@ -60,13 +60,17 @@ class Group:
 def group_defs() -> list[Group]:
     """Canonical order: `etc` first so the restore puts the hostname back early."""
     return [
-        Group("etc", "our /etc customisations: /etc/armada, hostname+locale, vela-npu units/sudoers, decky plugin_loader.service",
+        Group("etc", "our /etc customisations: /etc/armada, hostname+locale, vela-npu units/sudoers, decky plugin_loader.service, "
+                      "the btrfs SD-card mount unit/udev rule/tmpfiles",
               ["/etc/armada", "/etc/hostname", "/etc/localtime", "/etc/locale.conf", "/etc/vconsole.conf",
                "/etc/systemd/system/plugin_loader.service",
                "/etc/systemd/system/vela-npu-boot.service",
                "/etc/systemd/system/multi-user.target.wants/vela-npu.service",
                "/etc/systemd/system/multi-user.target.wants/vela-npu-boot.service",
-               "/etc/sudoers.d/vela-npu-update"]),
+               "/etc/sudoers.d/vela-npu-update",
+               "/etc/systemd/system/run-media-armada-sd1tb.mount",
+               "/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules",
+               "/etc/tmpfiles.d/armada-sd1tb.conf"]),
         Group("accounts", "/etc/sudoers + /etc/sudoers.d, passwd/group/gshadow/shadow "
                           "(restore re-applies sudoers and armada's password hash; the others are "
                           "compared, not overwritten)",
@@ -195,7 +199,7 @@ def resolve_backup_root(arg_dest) -> str:
     cands = sdcard_candidates()
     extra = ("; mounted volumes: " + ", ".join(c[0] for c in cands)) if cands else ""
     sys.exit(f"no {BACKUP_NAME}/ backup found on a mounted SD card{extra}. "
-             f"Pass --dest <dir> (e.g. --dest /run/media/{USER}/sd512/{BACKUP_NAME}).")
+             f"Pass --dest <dir> (e.g. --dest /run/media/{USER}/sd1tb/{BACKUP_NAME}).")
 
 
 def resolve_new_backup_root(arg_dest) -> str:
@@ -293,7 +297,16 @@ Written by tools/odin3-backup/odin3_backup.py (see the repo's README.md).
 After the flash is wiped and Armada is reinstalled, from a terminal on the
 device (Desktop Mode -> Konsole) or over ssh:
 
-    sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py restore
+    sudo python3 /run/media/armada/sd1tb/odin3-backup/odin3_backup.py restore
+
+The SD card is btrfs, and a virgin Armada's stock automount only accepts ext4,
+so mount it first if it is not under /run/media yet:
+
+    sudo mkdir -p /run/media/armada/sd1tb
+    sudo mount -t btrfs -o noatime,compress=zstd:3 /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
+
+The restore re-installs the mount unit/udev rule/tmpfiles that mount it
+automatically from the next boot on.
 
 That restores /etc customisations (hostname odin3, /etc/armada tweaks, vela-npu
 units), /etc/sudoers + armada's password hash, sshd, wifi, the Vela NPU system
@@ -482,6 +495,18 @@ def post_restore(name: str, man: dict, args) -> None:
             print("  [dry-run] systemctl daemon-reload")
         else:
             run(["systemctl", "daemon-reload"], check=False)
+        # btrfs SD card: mount point + compat symlink + udev rule that pulls the mount unit in
+        if os.path.isfile("/etc/tmpfiles.d/armada-sd1tb.conf"):
+            if dry:
+                print("  [dry-run] systemd-tmpfiles --create /etc/tmpfiles.d/armada-sd1tb.conf; "
+                      "udevadm control --reload; udevadm trigger --action=add --sysname-match=mmcblk0p1")
+            else:
+                run(["systemd-tmpfiles", "--create", "/etc/tmpfiles.d/armada-sd1tb.conf"], check=False)
+                run(["udevadm", "control", "--reload"], check=False)
+                run(["udevadm", "trigger", "--action=add", "--sysname-match=mmcblk0p1"], check=False)
+                st = subprocess.run(["systemctl", "is-active", "run-media-armada-sd1tb.mount"],
+                                    capture_output=True, text=True).stdout.strip()
+                print(f"  run-media-armada-sd1tb.mount: {st or 'unknown'}")
         if man.get("wheel_nopasswd"):
             _sudoers_dropin(dry)
     elif name == "ssh":

@@ -242,6 +242,19 @@ podman system df; podman images               # images and reclaimable
   post-reinstall restore runbook (`restore [--dry-run]`, `--groups`, Tailscale
   node state + SSH, NM profiles, sysext refresh). Backup files hold secrets
   (shadow hash, wifi PSK, tailscale state) and are `0700`/`0600` root.
+- **The SD card is btrfs (`label sd1tb`, `compress=zstd:3`, GPT) mounted at
+  `/run/media/armada/sd1tb`** (plus `/run/media/sd1tb` compat symlink). Armada's
+  stock automount (`/usr/lib/hwsupport/steamos-automount.sh`) **only accepts
+  ext4** and logs `wrong fstype: btrfs` (harmless), so the card is mounted by an
+  `/etc` setup: `/etc/systemd/system/run-media-armada-sd1tb.mount`
+  (`DefaultDependencies=no`, `After/Wants=systemd-tmpfiles-setup.service`,
+  `noatime,compress=zstd:3,discard=async`, `What=/dev/disk/by-uuid/…`),
+  `/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules` (`SYSTEMD_WANTS` on add) and
+  `/etc/tmpfiles.d/armada-sd1tb.conf` (mount point + symlink). Root subvol and
+  `steamapps/` are owned by `armada:armada` and carry the `compression` property
+  (inherited). Steam auto-adds the library when `<mount>/steamapps` appears; the
+  three `/etc` files are in the `odin3-backup` `etc` group. Root subvol
+  `libraryfolder.vdf` holds the Steam contentid.
 - **Leave the device in its stock state after experiments:** `armada-power profile
   balanced`; stock FEX prefix (`system.reg`/`system32`, see the `armor-translator`
   skill); stock `/usr/bin/gamescope` and `/usr/bin/mangoapp` (remove any

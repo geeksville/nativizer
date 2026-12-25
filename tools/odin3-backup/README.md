@@ -1,10 +1,10 @@
 # odin3-backup — back up the hand-made parts of odin3 before wiping its flash
 
 `odin3_backup.py` copies everything we customised on the Odin 3 (Armada OS) to the
-**SD card** (`/run/media/armada/sd512/odin3-backup/`), so the device can be
-re-partitioned / re-flashed and then brought back to (almost) this exact state.
-It runs **on the device** (standard-library Python 3, GNU tar archives) and
-elevates itself with `sudo`.
+**SD card** (`/run/media/armada/sd1tb/odin3-backup/`; the card is btrfs with
+`compress=zstd:3`), so the device can be re-partitioned / re-flashed and then
+brought back to (almost) this exact state. It runs **on the device**
+(standard-library Python 3, GNU tar archives) and elevates itself with `sudo`.
 
 Steam and games are **not** backed up (you reinstall those yourself) — the SD
 card's own `steamapps/` tree and `libraryfolder.vdf` are left untouched.
@@ -23,7 +23,7 @@ owners, modes, symlinks) + a `manifest.json` (sizes, sha256, entry counts).
 
 | Group | Contents | ~Size |
 | --- | --- | --- |
-| `etc` | `/etc/armada` (game-tweaks, panel, rgb, power, sleep, input-calibration…), `/etc/hostname` (odin3), `localtime`/`locale.conf`/`vconsole.conf`, `/etc/systemd/system/{plugin_loader.service,vela-npu-boot.service}` + the `multi-user.target.wants` links for `vela-npu*.service`, `/etc/sudoers.d/vela-npu-update`; the `%wheel NOPASSWD` fact is recorded in the manifest and re-applied as `/etc/sudoers.d/10-wheel-nopasswd` | tiny |
+| `etc` | `/etc/armada` (game-tweaks, panel, rgb, power, sleep, input-calibration…), `/etc/hostname` (odin3), `localtime`/`locale.conf`/`vconsole.conf`, `/etc/systemd/system/{plugin_loader.service,vela-npu-boot.service}` + the `multi-user.target.wants` links for `vela-npu*.service`, `/etc/sudoers.d/vela-npu-update`; the btrfs SD-card automount (`/etc/systemd/system/run-media-armada-sd1tb.mount`, `/etc/udev/rules.d/99-zz-armada-sd-btrfs.rules`, `/etc/tmpfiles.d/armada-sd1tb.conf` — the stock Armada automount only accepts ext4); the `%wheel NOPASSWD` fact is recorded in the manifest and re-applied as `/etc/sudoers.d/10-wheel-nopasswd` | tiny |
 | `accounts` | `/etc/sudoers`, `/etc/sudoers.d/*`, `/etc/passwd`, `/etc/group`, `/etc/gshadow`, `/etc/shadow`. Restore installs the sudoers files (each validated with `visudo -c`), **restores `armada`'s password hash** (`usermod -p`; the only `/etc/shadow` line that differs from the image default — `--keep-password` skips it), and only *reports* on passwd/group/gshadow (they are byte-identical to the image defaults; nothing is overwritten) | tiny |
 | `ssh` | `~/.ssh`, sshd config, the host keys (`/etc/ssh/ssh_host_*_key*`). Note: logins to odin3 today are **Tailscale SSH** (no `authorized_keys`); this group is the belt-and-braces part | tiny |
 | `tailscale` | `/var/lib/tailscale` (auth/node state → resumes the node under its old name in the tailnet) + the `multi-user.target.wants/tailscaled.service` enable link. Tailscale is in the base Armada image, but a fresh install leaves `tailscaled` **disabled** and has no state: restore enables it and applies `tailscale set --ssh=true --operator=armada` | 60 KB |
@@ -68,7 +68,7 @@ The backup dir is self-contained: `manifest.json`, `README.txt`, `odin3_backup.p
 ## Before the wipe
 
 ```bash
-tools/odin3-backup/odin3-backup.sh backup        # writes /run/media/armada/sd512/odin3-backup
+tools/odin3-backup/odin3-backup.sh backup        # writes /run/media/armada/sd1tb/odin3-backup
 tools/odin3-backup/odin3-backup.sh status --verify
 ```
 
@@ -78,13 +78,22 @@ card in the device** (the backup and the `steamapps/` library live on it).
 ## After the virgin Armada is up — the fixup runbook
 
 1. **Boot the fresh Armada**, finish the first-boot setup, join wifi (or plug
-   ethernet). The SD card auto-mounts at `/run/media/armada/sd512`.
+   ethernet). The stock Armada automount only handles **ext4**, so the btrfs SD
+   card (`label sd1tb`) is not mounted automatically on a virgin install —
+   mount it by hand (the restored `etc` group installs the mount unit/udev rule
+   that takes over on the next boot):
+
+   ```bash
+   sudo mkdir -p /run/media/armada/sd1tb
+   sudo mount -t btrfs -o noatime,compress=zstd:3 /dev/disk/by-label/sd1tb /run/media/armada/sd1tb
+   ```
+
 2. **Restore from the SD card, on the device** — there is no ssh yet, so open
    Desktop Mode → Konsole and run:
 
    ```bash
-   sudo ls /run/media/armada/sd512/odin3-backup/manifest.json   # sanity check
-   sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py restore
+   sudo ls /run/media/armada/sd1tb/odin3-backup/manifest.json   # sanity check
+   sudo python3 /run/media/armada/sd1tb/odin3-backup/odin3_backup.py restore
    ```
 
    (If the fresh install asks for a sudo password, type armada's password.)
@@ -111,10 +120,12 @@ card in the device** (the backup and the `steamapps/` library live on it).
    ```bash
    ssh odin3 'systemctl is-active plugin_loader vela-npu tailscaled sshd'
    ```
-4. **Steam is yours to reinstall.** When it is back, add the SD card library
-   (Steam → Settings → Storage → Add Drive → `/run/media/armada/sd512`; its
-   top-level `libraryfolder.vdf` + `steamapps/` are untouched). Restart Steam
-   once and `machlator-dev` shows up in the compatibility-tool list again.
+4. **Steam is yours to reinstall.** Once the card mounts at
+   `/run/media/armada/sd1tb` (after a reboot, via the restored mount unit),
+   Steam auto-detects it as a library — it watches `/run/media` and picks up the
+   drive's `libraryfolder.vdf` + `steamapps/` (both untouched) without needing
+   "Add Drive". Restart Steam once and `machlator-dev` shows up in the
+   compatibility-tool list again.
    The Vela upscale plugin's kits (`homebrew/settings/upscale/kits/`) and the
    `upscale` plugin itself are already restored, so per-game FSR4 kits and the
    tuned `/etc/armada/game-tweaks.json` come back with them.
@@ -123,7 +134,7 @@ card in the device** (the backup and the `steamapps/` library live on it).
    from the SD card:
 
    ```bash
-   sudo python3 /run/media/armada/sd512/odin3-backup/odin3_backup.py uninstall --yes
+   sudo python3 /run/media/armada/sd1tb/odin3-backup/odin3_backup.py uninstall --yes
    ```
 
 ## Notes / assumptions
