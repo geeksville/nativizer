@@ -1,8 +1,11 @@
 # Plan: `armada-tools` — a shareable ARM64 / Armada development toolbox
 
 **Date:** 2026-12-25
-**Status:** **Implemented (Phases 0–6; Phase 7 = owner moves the nested repo out and
-publishes it).** Decisions and deviations are recorded in §11.1.
+**Status:** **Implemented (Phases 0–7).** The repo is published at
+<https://github.com/geeksville/armada-tools> (`main`), currently still checked out in
+the git-ignored nested `nativizer/armada-tools/` directory (move it out to its own
+checkout when convenient and drop `/armada-tools/` from nativizer `.gitignore`).
+Decisions and deviations are recorded in §11.1.
 **Audience:** Kevin (owner) + coding agents; eventually other Armada OS / ARM64 handheld
 developers.
 **Inputs:** this repo as of `a2a9ede` (`nativizer`), its submodules `armada`, `armor`,
@@ -752,7 +755,7 @@ Defaults are what the plan assumes if you don't say otherwise.
 | --- | --- |
 | 1 | **Yes:** `geeksville/armada-tools`, public, GPL-3.0. |
 | 2 | Default: **fresh history** in the new repo (the moved files' history stays in nativizer's log). |
-| 3 | Default: bootstrapped as nested, git-ignored **`nativizer/armada-tools/`**; Phase 7 (move out + `gh repo create` + push) left to the owner. |
+| 3 | Default: bootstrapped as nested, git-ignored **`nativizer/armada-tools/`**; **published** as `geeksville/armada-tools` (2026-12-25, `gh repo create … --push`); moving the nested checkout out is left to the owner. |
 | 4 | **All seven projects** in `projects.json` (armada, armor, machlator, vela, gamescope, mangohud, mesa). `./install.py` clones all but `mesa` by default (`auto: false`); `--all` or `--only mesa` includes it. |
 | 5 | Default: benchmarking skill moved; nativizer keeps a pointer (`.clinerules/skills/README.md`) plus a local copy of `compare.py`/`fetch-report.sh` for `just compare-reports`. |
 | 6 | Default: **`--network=host`** only in `runArgs`; `~/.ssh` mounted **read-only** (simpler than the agent socket for keys; the agent-mount alternative is documented in `docs/devcontainer.md`). Everything else removed (`--privileged`, IPC, seccomp, userns, X11/audio/dbus). Docker/Podman for container builds is opt-in and documented. |

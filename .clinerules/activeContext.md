@@ -26,9 +26,11 @@ and pushed to `github.com/geeksville/armada-tools`; plan/record:
   `logs`; default `TARGET_HOST=odin3`); `just target-*` here call
   `tools/remote/nativizer-target.sh`, which finds the harness via `ARMADA_TOOLS_DIR`,
   `./armada-tools` or `../armada-tools`.
-- **Not done (owner):** move `nativizer/armada-tools/` to its own checkout and create/push
-  the GitHub repo (Phase 7 in the plan); push the local-only branches that were in the
-  old checkouts if they should exist on the forks (`projects/armor` `odin3`, etc.).
+- **Published (2026-12-25):** `https://github.com/geeksville/armada-tools` (`main`, via
+  `gh repo create --source . --push`); the checkout still lives in the git-ignored
+  `nativizer/armada-tools/` (owner may move it out; then remove `/armada-tools/` from
+  `.gitignore`). Still open: push local-only branches from the old checkouts if they
+  should exist on the forks (`projects/armor` `odin3`, etc.).
 
 ## Current Focus (as of 2026-12-12)
 
